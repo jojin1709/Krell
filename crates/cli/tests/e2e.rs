@@ -414,3 +414,21 @@ fn e2e_examples_structs_and_arrays() {
         "4\n[10, 25, 30, 40]\n105\nAda\nGrace\n"
     );
 }
+
+#[test]
+fn e2e_review_return_empty_string_array() {
+    let src = r#"
+fun empty_strs() -> [string] {
+    return []
+}
+fun main() {
+    let xs = empty_strs()
+    push(xs, "hello")
+    push(xs, "world")
+    say(xs)
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "[\"hello\", \"world\"]\n");
+}

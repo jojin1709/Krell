@@ -342,6 +342,15 @@ fn ensure_runtime_built() -> Result<PathBuf, String> {
     find_runtime_lib()
 }
 
+fn linker_extra_args(is_gnu: bool) -> &'static [&'static str] {
+    if is_gnu {
+        &["link-arg=-lmingwex", "link-arg=-lmsvcrt"]
+    } else {
+        // On windows-msvc, rustc automatically links the MSVC CRT.
+        &[]
+    }
+}
+
 fn link_exe(obj_path: &Path, exe_path: &Path) -> Result<(), String> {
     let runtime = ensure_runtime_built()?;
     let _runtime_dir = runtime
@@ -380,11 +389,10 @@ fn main() {
         .arg("-C")
         .arg(format!("link-arg={}", obj_path.display()))
         .arg("-C")
-        .arg(format!("link-arg={}", runtime.display()))
-        .arg("-C")
-        .arg("link-arg=-lmingwex")
-        .arg("-C")
-        .arg("link-arg=-lmsvcrt");
+        .arg(format!("link-arg={}", runtime.display()));
+    for extra in linker_extra_args(cfg!(target_env = "gnu")) {
+        cmd.arg("-C").arg(extra);
+    }
 
     let output = cmd
         .output()
@@ -476,5 +484,19 @@ fn cmd_run(path: &str) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(status.code().unwrap_or(1) as u8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::linker_extra_args;
+
+    #[test]
+    fn linker_flags_match_target_env() {
+        assert_eq!(
+            linker_extra_args(true),
+            &["link-arg=-lmingwex", "link-arg=-lmsvcrt"]
+        );
+        assert!(linker_extra_args(false).is_empty());
     }
 }

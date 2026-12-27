@@ -277,3 +277,50 @@ fn m2_let_blocks_name_reassign_only() {
     assert_eq!(err.line, 3);
     assert!(err.help.contains("var"));
 }
+
+#[test]
+fn review_rejects_float_remainder() {
+    let err = check_src("fun main() {\n    let x = 5.5 % 2.0\n}").unwrap_err();
+    assert!(err.message.contains("'%'"), "got: {}", err.message);
+    assert_eq!(err.line, 2);
+}
+
+#[test]
+fn review_rejects_duplicate_function_names() {
+    let src = "fun f() -> int { return 1 }\nfun f() -> int { return 2 }\nfun main() {}";
+    let err = check_src(src).unwrap_err();
+    assert!(
+        err.message.contains("already defined"),
+        "got: {}",
+        err.message
+    );
+    assert_eq!(err.line, 2);
+}
+
+#[test]
+fn review_rejects_duplicate_parameter_names() {
+    let src = "fun f(x: int, x: int) -> int { return x }\nfun main() {}";
+    let err = check_src(src).unwrap_err();
+    assert!(
+        err.message.contains("duplicate parameter") || err.message.contains("already declared"),
+        "got: {}",
+        err.message
+    );
+    assert_eq!(err.line, 1);
+}
+
+#[test]
+fn review_rejects_missing_return_paths() {
+    let err1 = check_src("fun f() -> int {\n    let x = 1\n}\nfun main() {}").unwrap_err();
+    assert!(err1.message.contains("return"), "got: {}", err1.message);
+
+    let err2 = check_src("fun f(a: bool) -> int {\n    if (a) { return 1 }\n}\nfun main() {}")
+        .unwrap_err();
+    assert!(err2.message.contains("return"), "got: {}", err2.message);
+
+    // Valid: both if and else return.
+    assert!(check_src(
+        "fun f(a: bool) -> int {\n    if (a) { return 1 } else { return 2 }\n}\nfun main() {}"
+    )
+    .is_ok());
+}

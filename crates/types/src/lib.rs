@@ -77,6 +77,7 @@ struct StructInfo {
 
 struct Checker {
     scopes: Vec<HashMap<String, Binding>>,
+    func_defs: Vec<Function>,
     funcs: HashMap<String, Function>,
     struct_defs: Vec<StructDef>,
     structs: HashMap<String, StructInfo>,
@@ -84,16 +85,27 @@ struct Checker {
 
 impl Checker {
     fn new(program: &Program) -> Checker {
-        let mut funcs = HashMap::new();
-        for f in &program.functions {
-            funcs.insert(f.name.clone(), f.clone());
-        }
         Checker {
             scopes: vec![HashMap::new()],
-            funcs,
+            func_defs: program.functions.clone(),
+            funcs: HashMap::new(),
             struct_defs: program.structs.clone(),
             structs: HashMap::new(),
         }
+    }
+
+    fn register_functions(&mut self) -> Result<(), Diagnostic> {
+        for f in &self.func_defs {
+            if self.funcs.contains_key(&f.name) {
+                return Err(diag(
+                    f.name_span,
+                    format!("function '{}' is already defined", f.name),
+                    "Give each function a unique name.",
+                ));
+            }
+            self.funcs.insert(f.name.clone(), f.clone());
+        }
+        Ok(())
     }
 
     fn resolve_type(&self, t: &TypeName, span: Span) -> Result<Type, Diagnostic> {
@@ -206,6 +218,7 @@ impl Checker {
 
     fn check_program(&mut self) -> Result<(), Diagnostic> {
         self.register_structs()?;
+        self.register_functions()?;
         let names: Vec<String> = self.funcs.keys().cloned().collect();
         for name in names {
             if let Some(f) = self.funcs.get(&name).cloned() {
@@ -243,10 +256,34 @@ impl Checker {
         None
     }
 
+    fn block_always_returns(stmts: &[Stmt]) -> bool {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Return { .. } => return true,
+                StmtKind::If {
+                    then,
+                    else_branch: Some(else_stmts),
+                    ..
+                } if Self::block_always_returns(then) && Self::block_always_returns(else_stmts) => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn check_function(&mut self, f: &Function) -> Result<(), Diagnostic> {
         self.scopes.clear();
         self.scopes.push(HashMap::new());
         for (name, ty, sp) in &f.params {
+            if self.scopes.last().is_some_and(|sc| sc.contains_key(name)) {
+                return Err(diag(
+                    *sp,
+                    format!("duplicate parameter '{}' in function '{}'", name, f.name),
+                    "Give each parameter in a function a unique name.",
+                ));
+            }
             let resolved = self.resolve_type(ty, *sp)?;
             self.declare(
                 name.clone(),
@@ -261,10 +298,23 @@ impl Checker {
             None => None,
         };
         let mut ctx = FnCtx {
-            declared,
+            declared: declared.clone(),
             inferred: None,
         };
         self.check_block(&f.body, &mut ctx)?;
+        if let Some(ret_ty) = declared {
+            if ret_ty != Type::None && !Self::block_always_returns(&f.body) {
+                return Err(diag(
+                    f.name_span,
+                    format!(
+                        "function '{}' must return a value of type {} on all paths",
+                        f.name,
+                        ret_ty.display_name()
+                    ),
+                    "Add a `return` statement covering every branch of the function.",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -736,7 +786,22 @@ impl Checker {
                             ))
                         }
                     }
-                    BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                    BinOp::Rem => {
+                        if lt == Type::Int && rt == Type::Int {
+                            Ok(Type::Int)
+                        } else {
+                            Err(diag(
+                                e.span,
+                                format!(
+                                    "operator '%' requires two ints, found {} and {}",
+                                    lt.display_name(),
+                                    rt.display_name()
+                                ),
+                                "Use '%' only with integer values.",
+                            ))
+                        }
+                    }
+                    BinOp::Sub | BinOp::Mul | BinOp::Div => {
                         if (lt == Type::Int && rt == Type::Int)
                             || (lt == Type::Float && rt == Type::Float)
                         {

@@ -175,3 +175,29 @@ fn m2_releases_heap_vars_on_block_exit() {
         release_count
     );
 }
+
+#[test]
+fn review_return_empty_array_preserves_elem_kind() {
+    let src = r#"
+fun empty_strs() -> [string] {
+    return []
+}
+fun main() {
+    let xs = empty_strs()
+    say(len(xs))
+}
+"#;
+    let p = lower_src(src);
+    let f = p.functions.iter().find(|f| f.name == "empty_strs").unwrap();
+    assert!(
+        f.instrs.iter().any(|i| matches!(
+            i,
+            Instr::NewArray {
+                len: 0,
+                elem_kind: ir::ValKind::Heap
+            }
+        )),
+        "expected NewArray with ValKind::Heap, got: {:?}",
+        f.instrs
+    );
+}

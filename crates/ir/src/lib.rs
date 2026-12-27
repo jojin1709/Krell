@@ -152,6 +152,7 @@ struct Lowerer {
     types: HashMap<usize, ValType>,
     func_ret: HashMap<String, ValType>,
     func_param_types: HashMap<String, Vec<ValType>>,
+    cur_ret: Option<ValType>,
     next_slot: usize,
     instrs: Vec<Instr>,
     lines: Vec<usize>,
@@ -173,6 +174,7 @@ impl Lowerer {
             types: HashMap::new(),
             func_ret: HashMap::new(),
             func_param_types: HashMap::new(),
+            cur_ret: None,
             next_slot: 0,
             instrs: Vec::new(),
             lines: Vec::new(),
@@ -334,6 +336,11 @@ impl Lowerer {
         self.cur_line = f.name_span.line.max(1);
         self.next_slot = 0;
         self.local_types.clear();
+        self.cur_ret = self
+            .func_ret
+            .get(&f.name)
+            .cloned()
+            .filter(|t| *t != ValType::Void);
 
         let mut params = Vec::new();
         let mut param_types = Vec::new();
@@ -576,7 +583,8 @@ impl Lowerer {
             }
             StmtKind::Return { expr } => {
                 if let Some(e) = expr {
-                    self.lower_expr_expect(e, None)?;
+                    let expected = self.cur_ret.clone();
+                    self.lower_expr_expect(e, expected.as_ref())?;
                     // Codegen releases all heap locals before returning the owned value.
                     self.emit(Instr::Return);
                 } else {

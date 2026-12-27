@@ -619,7 +619,10 @@ fn define_function(
                 let (lhs, lty) = pop_typed(&mut stack, &mut tstack, &mut builder);
                 let is_float = lty == Ty::Float || rty == Ty::Float;
                 if is_float {
-                    if matches!(op, BinOp::Div | BinOp::Rem) {
+                    if *op == BinOp::Rem {
+                        return Err("operator '%' is only supported for integers".to_string());
+                    }
+                    if *op == BinOp::Div {
                         let zero_f = builder.ins().f64const(0.0);
                         let is_zero = builder.ins().fcmp(FloatCC::Equal, rhs, zero_f);
                         let trap_blk = builder.create_block();
@@ -1042,7 +1045,7 @@ fn emit_float_binop(
         BinOp::Sub => (builder.ins().fsub(lhs, rhs), Ty::Float),
         BinOp::Mul => (builder.ins().fmul(lhs, rhs), Ty::Float),
         BinOp::Div => (builder.ins().fdiv(lhs, rhs), Ty::Float),
-        BinOp::Rem => (builder.ins().fdiv(lhs, rhs), Ty::Float),
+        BinOp::Rem => (builder.ins().f64const(0.0), Ty::Float), // rejected before calling emit_float_binop
         BinOp::Eq => {
             let v = builder.ins().fcmp(FloatCC::Equal, lhs, rhs);
             (b2i(builder, v), Ty::Bool)
