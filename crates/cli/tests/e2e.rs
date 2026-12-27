@@ -388,3 +388,29 @@ fn e2e_m2_oob_and_div_zero_errors() {
     assert!(err.contains(":4"), "expected line 4, stderr: {err}");
     assert!(err.contains("overflow"), "stderr: {err}");
 }
+
+#[test]
+fn e2e_examples_structs_and_arrays() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    let structs_src = fs::read_to_string(root.join("examples/structs.ks")).expect("read structs");
+    let (out, err, code, _) = run_ks(&structs_src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "origin\n3\n4\nPoint { x: 3, y: 4, label: \"origin\" }\n"
+    );
+
+    let arrays_src = fs::read_to_string(root.join("examples/arrays.ks")).expect("read arrays");
+    let (out, err, code, _) = run_ks(&arrays_src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "4\n[10, 25, 30, 40]\n105\nAda\nGrace\n"
+    );
+}

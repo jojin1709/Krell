@@ -8,19 +8,21 @@
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20x86__64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x86_64">
-  <img src="https://img.shields.io/badge/Status-Milestone%201%20Complete-238636?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-Milestone%202%20Complete-238636?style=flat-square" alt="Status">
   <br>
   <a href="https://github.com/jojin1709/kestrel"><img src="https://img.shields.io/github/stars/jojin1709/kestrel?style=social" alt="GitHub stars"></a>
   <a href="https://github.com/sponsors/jojin1709"><img src="https://img.shields.io/github/sponsors/jojin1709?style=social&label=Sponsor" alt="GitHub Sponsors"></a>
 </p>
 
-<p align="center">Pure Rust + Cranelift · Native executables · Explicit refcounting (no GC) · Friendly errors with carets</p>
+<p align="center">Pure Rust + Cranelift · Native executables · Structs &amp; arrays · Explicit refcounting (no GC) · Friendly errors</p>
 
 <p align="center">
   <a href="spec/grammar.md">Language Spec</a> ·
   <a href="docs/PLAN.md">Build Plan</a> ·
   <a href="docs/DESIGN.md">Design Notes</a> ·
   <a href="examples/hello.ks">Hello Example</a> ·
+  <a href="examples/structs.ks">Structs</a> ·
+  <a href="examples/arrays.ks">Arrays</a> ·
   <a href="https://github.com/jojin1709/kestrel/issues">Issues</a>
 </p>
 
@@ -30,15 +32,18 @@
 
 ## Why Kestrel
 
-- **Clean, Readable Syntax** — Small keyword surface, type inference for `let`/`var`, no semicolons, and clear `if`/`else`/`while` control flow.
+- **Clean, Readable Syntax** — Small keyword surface, type inference for `let`/`var`, no semicolons, `struct`, `for-in`, `if`/`else`, and `while`.
 - **Native Speed via Cranelift** — Compiles straight to native `x86_64` COFF object code and links a standalone `.exe` — no interpreter or VM overhead.
-- **No Garbage Collector** — `int`, `float`, and `bool` are native Cranelift values (`i64`/`f64`/`i64`). Heap values (`string` in M1; `struct` and `[T]` in M2) use explicit reference counting with deterministic release.
-- **Compiler Never Panics** — Errors report file, line, column, caret, plain-English explanation, and a suggested fix. Supports `NO_COLOR` and `--json` for editor/tooling integration.
+- **No Garbage Collector** — `int`, `float`, and `bool` are native Cranelift values (`i64`/`f64`/`i64`). Heap values (`string`, `struct`, `[T]`) live in a single reference-counted runtime `Store` with **iterative** release (explicit work stack, safe at 100,000+ depth).
+- **Safe Runtime Errors** — Array out-of-bounds, integer/float divide by zero, integer modulo by zero, and `i64::MIN / -1` print a friendly message with file and line and exit with code `1` — never a crash.
+- **Compiler Never Panics** — Compile errors report file, line, column, caret, plain-English explanation, and a suggested fix. Supports `NO_COLOR` and `--json` for tooling.
 - **Simple, Modular Workspace** — Seven focused Rust crates (`lexer` → `parser` → `types` → `ir` → `codegen` → `runtime` → `cli`).
 
 ---
 
-## Example
+## Examples
+
+### Hello (`examples/hello.ks`)
 
 ```kestrel
 fun add(a: int, b: int) -> int {
@@ -53,12 +58,67 @@ fun main() {
 }
 ```
 
-Output:
+### Structs (`examples/structs.ks`)
 
-```text
-Hello, Jojin
-5
+```kestrel
+struct Point {
+    x: int,
+    y: int,
+    label: string,
+}
+
+fun move_point(p: Point, dx: int, dy: int) {
+    p.x = p.x + dx
+    p.y = p.y + dy
+}
+
+fun main() {
+    let origin = Point { label: "origin", y: 0, x: 0 }
+    let same = origin
+    move_point(same, 3, 4)
+
+    say(origin.label)
+    say(origin.x)
+    say(origin.y)
+    say(origin)
+}
 ```
+
+### Arrays & `for-in` (`examples/arrays.ks`)
+
+```kestrel
+fun sum_all(xs: [int]) -> int {
+    var total = 0
+    for x in xs {
+        total = total + x
+    }
+    return total
+}
+
+fun main() {
+    let nums = [10, 20, 30]
+    nums[1] = 25
+    push(nums, 40)
+
+    say(len(nums))
+    say(nums)
+    say(sum_all(nums))
+
+    let names: [string] = []
+    push(names, "Ada")
+    push(names, "Grace")
+    for name in names {
+        say(name)
+    }
+}
+```
+
+### Key rules
+
+- `let` vs `var`: `let` prevents **reassigning the variable name** (`x = ...`). Struct and array **contents** (`p.x = ...`, `xs[i] = ...`, `push(xs, ...)`) are mutable through both `let` and `var` bindings, including function parameters.
+- **Shared references**: assigning `let b = a` shares the same array or struct (refcounted, not deep-copied).
+- **`for-in` snapshot**: `for x in xs { ... }` snapshots the array handle and initial length once, so pushing inside the loop never causes an infinite loop or use-after-free.
+- **`say()`**: prints primitives, strings, arrays (`[10, 25, 30, 40]`), and structs (`Point { x: 3, y: 4, label: "origin" }`) using an iterative, cycle-safe formatter (`<cycle>`).
 
 ---
 
@@ -67,14 +127,17 @@ Hello, Jojin
 > **Requirements:** Rust toolchain (`cargo` / `rustc`) and MSVC Build Tools on Windows (`x86_64`).
 
 ```powershell
-# Run the test suite
+# Run the full test suite (all 7 crates + E2E tests)
 cargo test --all
 
-# Check the example (pretty diagnostics, or pass --json)
-cargo run -p cli -- check examples/hello.ks
+# Check a file (pretty diagnostics, or pass --json)
+cargo run -p cli -- check examples/structs.ks
+cargo run -p cli -- check --json examples/arrays.ks
 
-# Compile and run examples/hello.ks as a native executable
+# Compile and run examples as native executables
 cargo run -p cli -- run examples/hello.ks
+cargo run -p cli -- run examples/structs.ks
+cargo run -p cli -- run examples/arrays.ks
 ```
 
 ### CLI Commands
@@ -84,7 +147,15 @@ cargo run -p cli -- run examples/hello.ks
 | `kestrel new <name>` | Create a new project folder with a starter `hello.ks` file. |
 | `kestrel check [--json] <file>` | Lex, parse, and type-check a file without emitting an executable. |
 | `kestrel build <file>` | Compile to native object code and link `<name>.exe` with the runtime. |
-| `kestrel run <file>` | Build and execute the resulting native executable. |
+| `kestrel run <file>` | Build and execute the resulting native executable (set `KESTREL_CHECK_LEAKS=1` to verify zero live heap objects at exit). |
+
+---
+
+## Known Limitations
+
+- **Reference cycles**: Kestrel uses pure reference counting with no cycle collector yet. Non-cyclic data is freed immediately when refcounts reach zero; deliberate reference cycles (e.g. via `struct Node { children: [Node] }` pointing back to an ancestor) are not automatically collected until the later memory-management milestone. `say()` detects cycles safely and prints `<cycle>`.
+- **Direct struct self-containment**: `struct A { next: A }` (or mutual direct cycles `A -> B -> A`) is a compile error. Use array indirection (`[Node]`).
+- **Platform**: currently targets Windows `x86_64`.
 
 ---
 
@@ -93,8 +164,8 @@ cargo run -p cli -- run examples/hello.ks
 | Milestone | Scope | Status |
 | --- | --- | --- |
 | **Milestone 1** | Pipeline + `hello.ks`: `int`, `float`, `bool`, `string`, `let`/`var`, block scoping, `if`/`else`, `while`, functions, `say()`, refcounted strings, CLI, E2E tests. | **Done** |
-| **Milestone 2** | Structs & arrays: struct defs/literals/field access, array literals/indexing/`len`/`push`, `for-in` loops, iterative refcount release, cycle-safe `say()`, checked out-of-bounds & divide-by-zero runtime errors. | **In progress** (`lexer` done; `parser` → `cli` next) |
-| **Later** | Cycle collection / weak refs, Resource Contracts, stdlib, web, AI agents, mobile, self-hosting. | Planned |
+| **Milestone 2** | Structs & arrays: struct defs/literals/field access, array literals/indexing/`len`/`push`, `for-in` loops (snapshotted), iterative refcount release, cycle-safe `say()`, checked out-of-bounds & divide-by-zero runtime errors, zero-leak E2E checks. | **Done** |
+| **Later** | Cycle collection / weak refs, Resource Contracts, stdlib, and future language features (not yet implemented). | Out of scope until requested |
 
 ---
 
@@ -115,11 +186,11 @@ flowchart LR
 | Crate | Responsibility |
 | --- | --- |
 | [`crates/lexer`](crates/lexer) | `logos`-based tokenizer with `line`/`col` positions, comments, and string escapes. |
-| [`crates/parser`](crates/parser) | Recursive-descent + Pratt expression parser producing a spanned AST without panicking. |
-| [`crates/types`](crates/types) | Type checker with lexical block scoping, inference, function checks, and spanned diagnostics. |
-| [`crates/ir`](crates/ir) | Linear stack-machine IR with compile-time string concatenation folding. |
-| [`crates/codegen`](crates/codegen) | Cranelift (`cranelift-object`) lowering to Windows `x86_64` COFF object exporting `kestrel_entry`. |
-| [`crates/runtime`](crates/runtime) | Rust `staticlib` providing refcounted heap storage, string ops, and `say_*` builtins. |
+| [`crates/parser`](crates/parser) | Recursive-descent + Pratt expression parser producing a spanned AST with nesting-depth guard (`MAX_DEPTH = 128`). |
+| [`crates/types`](crates/types) | Type checker with lexical block scoping, struct cycle detection, inference, builtins (`say`/`len`/`push`), and spanned diagnostics. |
+| [`crates/ir`](crates/ir) | Linear stack-machine IR with struct/array ops, `for-in` snapshot, block-exit cleanup, source lines, and string folding. |
+| [`crates/codegen`](crates/codegen) | Cranelift (`cranelift-object`) lowering to Windows `x86_64` COFF object with checked div/mod/overflow and startup struct metadata. |
+| [`crates/runtime`](crates/runtime) | Rust `staticlib` with unified refcounted `Store`, iterative release, cycle-safe `say_heap`, and friendly OOB/div-zero errors. |
 | [`crates/cli`](crates/cli) | `clap` CLI (`new`, `check [--json]`, `build`, `run`), pretty error formatter (`NO_COLOR`), and linker shim. |
 
 ---

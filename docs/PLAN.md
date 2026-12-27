@@ -29,84 +29,68 @@
 - [x] `examples/hello.ks`; `kestrel run examples/hello.ks` prints `Hello, Jojin` and `5`.
 - [x] End-to-end tests: hello, recursion (fib), float math, 10M loop + string concat, dead-string no-growth, string UAF cases.
 
-### Milestone 2 — structs and arrays (design only, awaiting OK)
+### Milestone 2 — structs and arrays (done)
 
-Scope: **structs and arrays only**. No compiler code written yet.
+Scope: **structs and arrays only**. All 7 crates implemented, tested, and verified with `KESTREL_CHECK_LEAKS=1`.
 
 Design details live in `spec/grammar.md`. Build order:
 
 1. **`lexer`**
-   - [ ] Add keywords: `struct`, `for`, `in`.
-   - [ ] Add symbols: `[` (`LBracket`), `]` (`RBracket`), `.` (`Dot`).
-   - [ ] Unit tests for new tokens and positions.
+   - [x] Add keywords: `struct`, `for`, `in`.
+   - [x] Add symbols: `[` (`LBracket`), `]` (`RBracket`), `.` (`Dot`).
+   - [x] Unit tests for new tokens and positions.
 
 2. **`parser`**
-   - [ ] Extend `TypeName` to represent `Named(String)` and `Array(Box<TypeName>)`.
-   - [ ] Add `StructDef { name, fields, span }` to `Program`.
-   - [ ] Add optional `: type` annotation on `let` / `var` (`let xs: [int] = []`).
-   - [ ] Add `StmtKind::ForIn { var_name, iterable, body, span }`.
-   - [ ] Add general lvalue assignment (`AssignTarget`: var / field / index chain).
-   - [ ] Add `ExprKind::StructLit`, `ExprKind::ArrayLit`, `ExprKind::Field`, `ExprKind::Index`.
-   - [ ] Tests: struct defs, nested literals, chained `a[0].x`, `for-in`, empty array with annotation, malformed syntax errors.
+   - [x] Extend `TypeName` to represent `Named(String)` and `Array(Box<TypeName>)`.
+   - [x] Add `StructDef { name, fields, span }` to `Program`.
+   - [x] Add optional `: type` annotation on `let` / `var` (`let xs: [int] = []`).
+   - [x] Add `StmtKind::ForIn { var_name, iterable, body, span }`.
+   - [x] Add general lvalue assignment (`AssignPath`).
+   - [x] Add `ExprKind::StructLit`, `ExprKind::ArrayLit`, `ExprKind::Field`, `ExprKind::Index`.
+   - [x] Tests: struct defs, nested literals, chained `a[0].x`, `for-in`, empty array with annotation, malformed syntax errors, and `MAX_DEPTH = 128` nesting guard.
 
 3. **`types`**
-   - [ ] Extend `Type` with `Struct(String)` and `Array(Box<Type>)`.
-   - [ ] Register top-level `struct` definitions; reject duplicates, duplicate fields, and unknown field types.
-   - [ ] Check struct literals (missing/unknown/duplicate fields, field type match).
-   - [ ] Check array literals (homogeneous element types; empty `[]` requires expected type annotation/context).
-   - [ ] Check field read/write and index read/write (`int` index, matching element type).
-   - [ ] Check `struct` definitions for direct self-containment cycles (`struct A { next: A }`, or `A -> B -> A` without array indirection).
-   - [ ] Allow field writes (`p.x = v`), index writes (`xs[i] = v`), and `push(xs, v)` through both `let` and `var` bindings (including function parameters); enforce `var` only for reassigning a variable name (`x = v`).
-   - [ ] Check builtins `len(xs) -> int`, `push(xs, val) -> void`, and `say(x)` for any type including structs and arrays.
-   - [ ] Check `for x in xs { ... }` (iterable is `[T]`, `x` is immutable `T` scoped to loop body).
-   - [ ] Preserve `Span` on every diagnostic; add tests for all valid and invalid cases.
+   - [x] Extend `Type` with `Struct(String)` and `Array(Box<Type>)`.
+   - [x] Register top-level `struct` definitions; reject duplicates, duplicate fields, and unknown field types.
+   - [x] Check struct literals (missing/unknown/duplicate fields, field type match).
+   - [x] Check array literals (homogeneous element types; empty `[]` requires expected type annotation/context).
+   - [x] Check field read/write and index read/write (`int` index, matching element type).
+   - [x] Check `struct` definitions for direct self-containment cycles (`struct A { next: A }`, or `A -> B -> A` without array indirection).
+   - [x] Allow field writes (`p.x = v`), index writes (`xs[i] = v`), and `push(xs, v)` through both `let` and `var` bindings (including function parameters); enforce `var` only for reassigning a variable name (`x = v`).
+   - [x] Check builtins `len(xs) -> int`, `push(xs, val) -> void`, and `say(x)` for any type including structs and arrays.
+   - [x] Check `for x in xs { ... }` (iterable is `[T]`, `x` is immutable `T` scoped to loop body).
+   - [x] Preserve `Span` on every diagnostic; add tests for all valid and invalid cases.
 
 4. **`ir`**
-   - [ ] Record `source_file: String` on `Program` and parallel `lines: Vec<usize>` on `FunctionInstr`.
-   - [ ] Record `struct_defs` field layouts (name → ordered `(field_name, ValType)`).
-   - [ ] Extend `ValType` with `Struct(usize)` (or `Struct`) and `Array` (plus helper `is_heap()`).
-   - [ ] Add instructions:
-     - `NewStruct { nfields, field_is_heap: Vec<bool> }`
-     - `GetField { offset, is_heap }`
-     - `SetField { offset, is_heap }`
-     - `NewArray { len, elem_is_heap }`
-     - `GetIndex { elem_is_heap }`
-     - `SetIndex { elem_is_heap }`
-     - `ArrayLen`
-     - `ArrayPush`
-     - `Release` (for discarding/exiting block-scoped heap locals)
-   - [ ] Lower `for x in xs { ... }` using hidden local slots: snapshot `arr` (retained once), snapshot `len`, index `i = 0..len`, bind/release `x` each iteration, release `arr` on exit and early `return`.
-   - [ ] Lower block-exit cleanup so heap locals declared in a block are released and zeroed when leaving the block (and on `Return` / `ReturnVoid`).
-   - [ ] Update IR tests for structs, arrays, `for-in`, line tracking, and cleanup.
+   - [x] Record `source_file: String` on `Program` and parallel `lines: Vec<usize>` on `FunctionInstr`.
+   - [x] Record `struct_defs` field layouts (name → ordered `(field_name, ValType)`).
+   - [x] Extend `ValType` with `Struct(usize)` and `Array` (plus helpers `is_heap()` and `val_kind()`).
+   - [x] Add instructions: `NewStruct`, `GetField`, `SetField`, `NewArray`, `GetIndex`, `SetIndex`, `ArrayLen`, `ArrayPush`, `ReleaseVar`.
+   - [x] Lower `for x in xs { ... }` using hidden local slots: snapshot `arr` (retained once), snapshot `len`, index `i = 0..len`, bind/release `x` each iteration, release `arr` on exit and early `return`.
+   - [x] Lower block-exit cleanup so heap locals declared in a block are released and zeroed when leaving the block (and on `Return` / `ReturnVoid`).
+   - [x] Update IR tests for structs, arrays, `for-in`, line tracking, and cleanup.
 
 5. **`runtime`**
-   - [ ] Unify `Store` to hold `HeapObj::Str(String)`, `HeapObj::Array { elem_is_heap, items }`, and `HeapObj::Struct { field_is_heap, fields }` with one handle space (handle `0` reserved as null) and one free-list.
-   - [ ] Add generic `kestrel_rt_retain(h)` / `kestrel_rt_release(h)` with **iterative** release (explicit work stack `Vec<i64>`, no recursion) for arrays and structs.
-   - [ ] Store `StructMeta` (type name, field names, `ValKind`s) and `ValKind` on arrays so `say()` formats structs/arrays cleanly (cycle-safe with `<cycle>`).
-   - [ ] Add `kestrel_rt_array_new`, `kestrel_rt_array_get(h, idx, file_ptr, file_len, line)`, `kestrel_rt_array_set(h, idx, val, file_ptr, file_len, line)`, `kestrel_rt_array_len(h)`, `kestrel_rt_array_push(h, val)`.
-   - [ ] Add `kestrel_rt_struct_new(struct_id)`, `kestrel_rt_struct_get(h, offset)`, `kestrel_rt_struct_set(h, offset, val)`.
-   - [ ] Add `kestrel_rt_panic_div_zero(file_ptr, file_len, line)` and `kestrel_rt_panic_oob(file_ptr, file_len, line, idx, len)` printing friendly stderr message with file:line and calling `std::process::exit(1)`.
-   - [ ] Runtime unit tests: refcount aliasing, iterative release of a **100,000-deep chain**, `say()` formatting on structs/arrays/cycles, ID reuse, self-assign safety.
+   - [x] Unify `Store` to hold `HeapObj::Str(String)`, `HeapObj::Array { elem_kind, items }`, and `HeapObj::Struct { struct_id, fields }` with one handle space (handle `0` reserved as null) and one free-list.
+   - [x] Add generic `kestrel_rt_retain(h)` / `kestrel_rt_release(h)` with **iterative** release (explicit work stack `Vec<i64>`, no recursion) for arrays and structs.
+   - [x] Store `StructMeta` (type name, field names, `ValKind`s) and `ValKind` on arrays so `say()` formats structs/arrays cleanly (cycle-safe with `<cycle>`).
+   - [x] Add `kestrel_rt_array_new`, `kestrel_rt_array_push_init`, `kestrel_rt_array_push`, `kestrel_rt_array_len`, `kestrel_rt_array_get`, `kestrel_rt_array_set`.
+   - [x] Add `kestrel_rt_struct_new`, `kestrel_rt_struct_init_field`, `kestrel_rt_struct_get`, `kestrel_rt_struct_set`.
+   - [x] Add `kestrel_rt_panic_div_zero`, `kestrel_rt_panic_overflow`, and `kestrel_rt_panic_oob` printing friendly stderr message with file:line and calling `std::process::exit(1)`.
+   - [x] Runtime unit tests: refcount aliasing, iterative release of a **100,000-deep chain**, `say()` formatting on structs/arrays/cycles, ID reuse, self-assign safety.
 
 6. **`codegen`**
-   - [ ] Embed `program.source_file` as a local data symbol (`__kestrel_src_file`).
-   - [ ] Declare new runtime externs and pass `(file_ptr, file_len, line)` where runtime errors can happen.
-   - [ ] Emit checked `BinOp::Div` / `BinOp::Rem` (int `rhs == 0`, float `rhs == 0.0`, and `i64::MIN / -1` / `% -1` trap guard) calling `kestrel_rt_panic_div_zero`.
-   - [ ] Lower struct/array IR instructions with retain-on-read, release-old-on-write, release-on-Pop, release-on-Return/ReturnVoid.
-   - [ ] Pass `source_file` from `cli` into `ir::lower`.
+   - [x] Embed `program.source_file` as a local data symbol (`__kestrel_src_file`).
+   - [x] Declare new runtime externs and pass `(file_ptr, file_len, line)` where runtime errors can happen.
+   - [x] Emit checked `BinOp::Div` / `BinOp::Rem` (int `rhs == 0`, float `rhs == 0.0`, and `i64::MIN / -1` / `% -1` trap guard) calling `kestrel_rt_panic_div_zero` / `kestrel_rt_panic_overflow`.
+   - [x] Lower struct/array IR instructions with retain-on-read, release-old-on-write, release-on-Pop, release-on-Return/ReturnVoid.
+   - [x] Pass `source_file` from `cli` into `ir::lower_with_file`.
 
 7. **`cli` & end-to-end verification**
-   - [ ] Pass input filename to `ir::lower`.
-   - [ ] Add E2E tests:
-     - struct create / read / write / nested struct
-     - array literal / index read / index write / `len` / `push` / empty array `var xs: [int] = []`
-     - `for-in` loop (including nested loops, early `return`, mutating array during iteration without UAF or infinite loop)
-     - aliasing (`var b = a; b[0] = 99; say(a[0])` prints `99`; same for structs)
-     - self-assignment (`a = a`, `a[0] = a[0]`, `p.x = p.x`)
-     - dead arrays/structs/strings in a tight loop (no unbounded memory growth)
-     - out-of-bounds read/write (negative and `>= len`) -> non-zero exit + friendly error with file & line
-     - int divide by zero, int modulo by zero, float divide by zero -> non-zero exit + friendly error with file & line
-   - [ ] Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all`, update `AGENTS.md`, commit.
+   - [x] Pass input filename to `ir::lower_with_file`.
+   - [x] Add E2E tests (structs, nested arrays, array of structs, `push`, `len`, `for-in`, early return, aliasing, self-assign, OOB, div/mod zero, float div zero, `i64::MIN / -1`).
+   - [x] Add `examples/structs.ks` and `examples/arrays.ks`.
+   - [x] Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all`, update `AGENTS.md`, `README.md`, commit, and push.
 
 ### Later (only on request)
 
