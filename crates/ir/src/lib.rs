@@ -31,12 +31,16 @@ pub enum ValType {
     Str,
     Struct(usize),
     Array(Box<ValType>),
+    Map(Box<ValType>, Box<ValType>),
     Void,
 }
 
 impl ValType {
     pub fn is_heap(&self) -> bool {
-        matches!(self, ValType::Str | ValType::Struct(_) | ValType::Array(_))
+        matches!(
+            self,
+            ValType::Str | ValType::Struct(_) | ValType::Array(_) | ValType::Map(_, _)
+        )
     }
 
     pub fn val_kind(&self) -> ValKind {
@@ -44,7 +48,9 @@ impl ValType {
             ValType::Int => ValKind::Int,
             ValType::Float => ValKind::Float,
             ValType::Bool => ValKind::Bool,
-            ValType::Str | ValType::Struct(_) | ValType::Array(_) => ValKind::Heap,
+            ValType::Str | ValType::Struct(_) | ValType::Array(_) | ValType::Map(_, _) => {
+                ValKind::Heap
+            }
             ValType::Void => ValKind::Int,
         }
     }
@@ -127,6 +133,36 @@ pub enum Instr {
     ArrayLen,
     /// Pop value and array handle, append value (consuming it), release array handle.
     ArrayPush,
+    /// Pop `len` (key, val) pairs and push a new map handle.
+    NewMap {
+        len: usize,
+        key_kind: ValKind,
+        val_kind: ValKind,
+    },
+    /// Pop key and map handle, look up key (zero-alloc on hit), store err into `err_slot`, push value.
+    MapGet {
+        key_is_heap: bool,
+        val_kind: ValKind,
+        err_slot: usize,
+    },
+    /// Pop value, key, and map handle, insert/overwrite, release old value if overwritten, release map handle.
+    MapSet {
+        key_is_heap: bool,
+        val_is_heap: bool,
+    },
+    /// Pop key and map handle, push bool if key exists, release both.
+    MapHas {
+        key_is_heap: bool,
+    },
+    /// Pop key and map handle, remove entry if present (releasing old key/val), push bool, release both.
+    MapRemove {
+        key_is_heap: bool,
+        val_is_heap: bool,
+    },
+    /// Pop map handle, push its entry count as int, release map handle.
+    MapLen,
+    /// Pop map handle, push a new `[K]` array of keys in insertion order, release map handle.
+    MapKeys,
     /// Return from the current function. If the function returns a value,
     /// the value must already be on the stack (and will be consumed by codegen).
     /// Codegen releases all heap locals before returning.
@@ -226,6 +262,10 @@ impl Lowerer {
                 Ok(ValType::Struct(id))
             }
             TypeName::Array(inner) => Ok(ValType::Array(Box::new(self.resolve_type(inner)?))),
+            TypeName::Map(k, v) => Ok(ValType::Map(
+                Box::new(self.resolve_type(k)?),
+                Box::new(self.resolve_type(v)?),
+            )),
         }
     }
 
@@ -421,7 +461,7 @@ impl Lowerer {
                         self.emit(Instr::PushInt(0));
                         let _ = id;
                     }
-                    ValType::Array(_) => self.emit(Instr::PushInt(0)),
+                    ValType::Array(_) | ValType::Map(_, _) => self.emit(Instr::PushInt(0)),
                     ValType::Void => {}
                 }
                 self.emit(Instr::Return);
@@ -498,15 +538,26 @@ impl Lowerer {
                 }
                 ExprKind::Index { object, index } => {
                     let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
-                    let Some(ValType::Array(elem_ty)) = obj_ty else {
-                        return Err("internal error: index write on non-array".to_string());
-                    };
-                    self.lower_expr_expect(index, None)?;
-                    self.lower_expr_expect(expr, Some(&elem_ty))?;
-                    self.emit(Instr::SetIndex {
-                        elem_is_heap: elem_ty.is_heap(),
-                    });
-                    Ok(())
+                    match obj_ty {
+                        Some(ValType::Array(elem_ty)) => {
+                            self.lower_expr_expect(index, None)?;
+                            self.lower_expr_expect(expr, Some(&elem_ty))?;
+                            self.emit(Instr::SetIndex {
+                                elem_is_heap: elem_ty.is_heap(),
+                            });
+                            Ok(())
+                        }
+                        Some(ValType::Map(key_ty, val_ty)) => {
+                            self.lower_expr_expect(index, Some(&key_ty))?;
+                            self.lower_expr_expect(expr, Some(&val_ty))?;
+                            self.emit(Instr::MapSet {
+                                key_is_heap: key_ty.is_heap(),
+                                val_is_heap: val_ty.is_heap(),
+                            });
+                            Ok(())
+                        }
+                        _ => Err("internal error: index write on non-array/non-map".to_string()),
+                    }
                 }
                 _ => Err("internal error: invalid AssignPath target".to_string()),
             },
@@ -587,9 +638,19 @@ impl Lowerer {
                 ..
             } => {
                 // Evaluate iterable once and snapshot both handle and initial length.
+                // For maps, snapshot keys into a fresh `[K]` array in insertion order.
                 let (_k, iter_ty) = self.lower_expr_expect(iterable, None)?;
-                let Some(ValType::Array(elem_ty)) = iter_ty else {
-                    return Err("internal error: for-in iterable must be an array".to_string());
+                let elem_ty = match iter_ty {
+                    Some(ValType::Array(et)) => et,
+                    Some(ValType::Map(kt, _)) => {
+                        self.emit(Instr::MapKeys);
+                        kt
+                    }
+                    _ => {
+                        return Err(
+                            "internal error: for-in iterable must be an array or map".to_string()
+                        );
+                    }
                 };
                 let arr_slot = self.fresh_slot(ValType::Array(elem_ty.clone()));
                 self.emit(Instr::SetVar(arr_slot));
@@ -813,6 +874,47 @@ impl Lowerer {
                 });
                 Ok((None, Some(ValType::Array(Box::new(final_elem_ty)))))
             }
+            ExprKind::MapLit { entries } => {
+                let (exp_k, exp_v) = match expected {
+                    Some(ValType::Map(k, v)) => {
+                        (Some(k.as_ref().clone()), Some(v.as_ref().clone()))
+                    }
+                    _ => (None, None),
+                };
+                if entries.is_empty() {
+                    let kt = exp_k.unwrap_or(ValType::Str);
+                    let vt = exp_v.unwrap_or(ValType::Int);
+                    self.emit(Instr::NewMap {
+                        len: 0,
+                        key_kind: kt.val_kind(),
+                        val_kind: vt.val_kind(),
+                    });
+                    return Ok((None, Some(ValType::Map(Box::new(kt), Box::new(vt)))));
+                }
+                let mut kt = exp_k;
+                let mut vt = exp_v;
+                for (ke, ve) in entries {
+                    let (_kk, k_inferred) = self.lower_expr_expect(ke, kt.as_ref())?;
+                    if kt.is_none() {
+                        kt = k_inferred;
+                    }
+                    let (_vk, v_inferred) = self.lower_expr_expect(ve, vt.as_ref())?;
+                    if vt.is_none() {
+                        vt = v_inferred;
+                    }
+                }
+                let final_kt = kt.unwrap_or(ValType::Str);
+                let final_vt = vt.unwrap_or(ValType::Int);
+                self.emit(Instr::NewMap {
+                    len: entries.len(),
+                    key_kind: final_kt.val_kind(),
+                    val_kind: final_vt.val_kind(),
+                });
+                Ok((
+                    None,
+                    Some(ValType::Map(Box::new(final_kt), Box::new(final_vt))),
+                ))
+            }
             ExprKind::Field { object, name } => {
                 let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
                 let Some(ValType::Struct(struct_id)) = obj_ty else {
@@ -883,9 +985,47 @@ impl Lowerer {
                     _ => return Err("internal error: non-name call".to_string()),
                 };
                 if name == "len" && args.len() == 1 {
-                    self.lower_expr_expect(&args[0], None)?;
-                    self.emit(Instr::ArrayLen);
+                    let (_k, arg_ty) = self.lower_expr_expect(&args[0], None)?;
+                    if matches!(arg_ty, Some(ValType::Map(_, _))) {
+                        self.emit(Instr::MapLen);
+                    } else {
+                        self.emit(Instr::ArrayLen);
+                    }
                     return Ok((None, Some(ValType::Int)));
+                }
+                if name == "has" && args.len() == 2 {
+                    let (_k, map_ty) = self.lower_expr_expect(&args[0], None)?;
+                    let (key_ty, key_is_heap) = match map_ty {
+                        Some(ValType::Map(kt, _)) => (Some(*kt.clone()), kt.is_heap()),
+                        _ => (None, false),
+                    };
+                    self.lower_expr_expect(&args[1], key_ty.as_ref())?;
+                    self.emit(Instr::MapHas { key_is_heap });
+                    return Ok((None, Some(ValType::Bool)));
+                }
+                if name == "remove" && args.len() == 2 {
+                    let (_k, map_ty) = self.lower_expr_expect(&args[0], None)?;
+                    let (key_ty, key_is_heap, val_is_heap) = match map_ty {
+                        Some(ValType::Map(kt, vt)) => {
+                            (Some(*kt.clone()), kt.is_heap(), vt.is_heap())
+                        }
+                        _ => (None, false, false),
+                    };
+                    self.lower_expr_expect(&args[1], key_ty.as_ref())?;
+                    self.emit(Instr::MapRemove {
+                        key_is_heap,
+                        val_is_heap,
+                    });
+                    return Ok((None, Some(ValType::Bool)));
+                }
+                if name == "keys" && args.len() == 1 {
+                    let (_k, map_ty) = self.lower_expr_expect(&args[0], None)?;
+                    let key_ty = match map_ty {
+                        Some(ValType::Map(kt, _)) => *kt,
+                        _ => ValType::Str,
+                    };
+                    self.emit(Instr::MapKeys);
+                    return Ok((None, Some(ValType::Array(Box::new(key_ty)))));
                 }
                 if name == "push" && args.len() == 2 {
                     let (_k, arr_ty) = self.lower_expr_expect(&args[0], None)?;
@@ -1017,6 +1157,20 @@ impl Lowerer {
     }
 
     fn lower_fallible_call(&mut self, expr: &Expr) -> Result<(usize, ValType), String> {
+        if let ExprKind::Index { object, index } = &expr.kind {
+            let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
+            let Some(ValType::Map(key_ty, val_ty)) = obj_ty else {
+                return Err("internal error: expected map lookup in fallible context".to_string());
+            };
+            self.lower_expr_expect(index, Some(&key_ty))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::MapGet {
+                key_is_heap: key_ty.is_heap(),
+                val_kind: val_ty.val_kind(),
+                err_slot,
+            });
+            return Ok((err_slot, *val_ty));
+        }
         let ExprKind::Call { callee, args } = &expr.kind else {
             return Err("internal error: expected fallible function call".to_string());
         };

@@ -42,6 +42,14 @@ struct RtFuncs {
     array_len: FuncId,
     array_get: FuncId,
     array_set: FuncId,
+    map_new: FuncId,
+    map_set_init: FuncId,
+    map_set: FuncId,
+    map_get: FuncId,
+    map_has: FuncId,
+    map_remove: FuncId,
+    map_len: FuncId,
+    map_keys: FuncId,
     panic_div_zero: FuncId,
     panic_overflow: FuncId,
     panic_error: FuncId,
@@ -74,7 +82,7 @@ fn map_ty(t: &ValType) -> Ty {
         ValType::Float => Ty::Float,
         ValType::Bool => Ty::Bool,
         ValType::Str => Ty::Str,
-        ValType::Struct(_) | ValType::Array(_) => Ty::Heap,
+        ValType::Struct(_) | ValType::Array(_) | ValType::Map(_, _) => Ty::Heap,
         ValType::Void => Ty::Void,
     }
 }
@@ -337,6 +345,39 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
             &[i64t, i64t, i64t, i64t, ptr, i64t, i64t],
             None,
         )?,
+        map_new: mk(module, "kestrel_rt_map_new", &[i64t, i64t], Some(i64t))?,
+        map_set_init: mk(
+            module,
+            "kestrel_rt_map_set_init",
+            &[i64t, i64t, i64t, i64t, i64t],
+            None,
+        )?,
+        map_set: mk(
+            module,
+            "kestrel_rt_map_set",
+            &[i64t, i64t, i64t, i64t, i64t],
+            None,
+        )?,
+        map_get: mk(
+            module,
+            "kestrel_rt_map_get",
+            &[i64t, i64t, i64t, i64t, ptr],
+            Some(i64t),
+        )?,
+        map_has: mk(
+            module,
+            "kestrel_rt_map_has",
+            &[i64t, i64t, i64t],
+            Some(i64t),
+        )?,
+        map_remove: mk(
+            module,
+            "kestrel_rt_map_remove",
+            &[i64t, i64t, i64t, i64t],
+            Some(i64t),
+        )?,
+        map_len: mk(module, "kestrel_rt_map_len", &[i64t], Some(i64t))?,
+        map_keys: mk(module, "kestrel_rt_map_keys", &[i64t], Some(i64t))?,
         panic_div_zero: mk(
             module,
             "kestrel_rt_panic_div_zero",
@@ -1095,6 +1136,142 @@ fn define_function(
                 let raw = to_raw_i64(&mut builder, val, vty);
                 let push_fn = module.declare_func_in_func(rt.array_push, builder.func);
                 builder.ins().call(push_fn, &[arr, raw]);
+            }
+            Instr::NewMap {
+                len,
+                key_kind,
+                val_kind,
+            } => {
+                let mut pairs: Vec<(
+                    (cranelift_codegen::ir::Value, Ty),
+                    (cranelift_codegen::ir::Value, Ty),
+                )> = Vec::new();
+                for _ in 0..*len {
+                    let v = pop_typed(&mut stack, &mut tstack, &mut builder);
+                    let k = pop_typed(&mut stack, &mut tstack, &mut builder);
+                    pairs.push((k, v));
+                }
+                pairs.reverse();
+                let kk_v = builder.ins().iconst(types::I64, val_kind_code(*key_kind));
+                let vk_v = builder.ins().iconst(types::I64, val_kind_code(*val_kind));
+                let new_fn = module.declare_func_in_func(rt.map_new, builder.func);
+                let call = builder.ins().call(new_fn, &[kk_v, vk_v]);
+                let handle = builder.inst_results(call)[0];
+                let set_fn = module.declare_func_in_func(rt.map_set_init, builder.func);
+                let k_heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *key_kind == ValKind::Heap { 1 } else { 0 });
+                let v_heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *val_kind == ValKind::Heap { 1 } else { 0 });
+                for ((kv, kt), (vv, vt)) in pairs {
+                    let k_raw = to_raw_i64(&mut builder, kv, kt);
+                    let v_raw = to_raw_i64(&mut builder, vv, vt);
+                    builder
+                        .ins()
+                        .call(set_fn, &[handle, k_raw, v_raw, k_heap_v, v_heap_v]);
+                }
+                stack.push(handle);
+                tstack.push(Ty::Heap);
+            }
+            Instr::MapGet {
+                key_is_heap,
+                val_kind,
+                err_slot,
+            } => {
+                let (key, kty) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (map_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let k_raw = to_raw_i64(&mut builder, key, kty);
+                let k_heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *key_is_heap { 1 } else { 0 });
+                let v_heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *val_kind == ValKind::Heap { 1 } else { 0 });
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let get_fn = module.declare_func_in_func(rt.map_get, builder.func);
+                let call = builder
+                    .ins()
+                    .call(get_fn, &[map_h, k_raw, k_heap_v, v_heap_v, err_ptr]);
+                let raw = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                let (val, ty) = from_raw_i64(&mut builder, raw, *val_kind);
+                stack.push(val);
+                tstack.push(ty);
+            }
+            Instr::MapSet {
+                key_is_heap,
+                val_is_heap,
+            } => {
+                let (val, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (key, kty) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (map_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let k_raw = to_raw_i64(&mut builder, key, kty);
+                let v_raw = to_raw_i64(&mut builder, val, vty);
+                let k_heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *key_is_heap { 1 } else { 0 });
+                let v_heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *val_is_heap { 1 } else { 0 });
+                let set_fn = module.declare_func_in_func(rt.map_set, builder.func);
+                builder
+                    .ins()
+                    .call(set_fn, &[map_h, k_raw, v_raw, k_heap_v, v_heap_v]);
+            }
+            Instr::MapHas { key_is_heap } => {
+                let (key, kty) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (map_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let k_raw = to_raw_i64(&mut builder, key, kty);
+                let k_heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *key_is_heap { 1 } else { 0 });
+                let has_fn = module.declare_func_in_func(rt.map_has, builder.func);
+                let call = builder.ins().call(has_fn, &[map_h, k_raw, k_heap_v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Bool);
+            }
+            Instr::MapRemove {
+                key_is_heap,
+                val_is_heap,
+            } => {
+                let (key, kty) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (map_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let k_raw = to_raw_i64(&mut builder, key, kty);
+                let k_heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *key_is_heap { 1 } else { 0 });
+                let v_heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *val_is_heap { 1 } else { 0 });
+                let rem_fn = module.declare_func_in_func(rt.map_remove, builder.func);
+                let call = builder
+                    .ins()
+                    .call(rem_fn, &[map_h, k_raw, k_heap_v, v_heap_v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Bool);
+            }
+            Instr::MapLen => {
+                let (map_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let len_fn = module.declare_func_in_func(rt.map_len, builder.func);
+                let call = builder.ins().call(len_fn, &[map_h]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
+            }
+            Instr::MapKeys => {
+                let (map_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let keys_fn = module.declare_func_in_func(rt.map_keys, builder.func);
+                let call = builder.ins().call(keys_fn, &[map_h]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
             }
             Instr::Return => {
                 let (v, _vty) = pop_typed(&mut stack, &mut tstack, &mut builder);

@@ -32,6 +32,7 @@ pub enum TypeName {
     String,
     Named(String),
     Array(Box<TypeName>),
+    Map(Box<TypeName>, Box<TypeName>),
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +68,9 @@ pub enum ExprKind {
     },
     ArrayLit {
         elements: Vec<Expr>,
+    },
+    MapLit {
+        entries: Vec<(Expr, Expr)>,
     },
     Field {
         object: Box<Expr>,
@@ -386,6 +390,13 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Ident(name) => {
                     p.advance();
+                    if name == "map" && p.eat(&TokenKind::LBracket) {
+                        let key_ty = p.expect_type()?;
+                        p.expect(&TokenKind::Comma)?;
+                        let val_ty = p.expect_type()?;
+                        p.expect(&TokenKind::RBracket)?;
+                        return Ok(TypeName::Map(Box::new(key_ty), Box::new(val_ty)));
+                    }
                     Ok(TypeName::Named(name))
                 }
                 TokenKind::LBracket => {
@@ -647,6 +658,7 @@ impl<'a> Parser<'a> {
                     | TokenKind::KwTry
                     | TokenKind::LParen
                     | TokenKind::LBracket
+                    | TokenKind::LBrace
             )
         )
     }
@@ -910,6 +922,24 @@ impl<'a> Parser<'a> {
                 Ok(Expr {
                     span: sp,
                     kind: ExprKind::ArrayLit { elements },
+                })
+            }
+            TokenKind::LBrace => {
+                self.advance();
+                let mut entries = Vec::new();
+                while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+                    let k = self.parse_expr()?;
+                    self.expect(&TokenKind::Colon)?;
+                    let v = self.parse_expr()?;
+                    entries.push((k, v));
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RBrace)?;
+                Ok(Expr {
+                    span: sp,
+                    kind: ExprKind::MapLit { entries },
                 })
             }
             TokenKind::LParen => {

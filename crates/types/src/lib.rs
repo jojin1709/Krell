@@ -26,6 +26,7 @@ pub enum Type {
     String,
     Struct(String),
     Array(Box<Type>),
+    Map(Box<Type>, Box<Type>),
     Fallible(Box<Type>),
     None,
 }
@@ -39,6 +40,7 @@ impl Type {
             Type::String => "string".to_string(),
             Type::Struct(name) => name.clone(),
             Type::Array(inner) => format!("[{}]", inner.display_name()),
+            Type::Map(k, v) => format!("map[{}, {}]", k.display_name(), v.display_name()),
             Type::Fallible(inner) => {
                 if **inner == Type::None {
                     "!".to_string()
@@ -123,6 +125,10 @@ impl Checker {
         Ok(())
     }
 
+    fn is_valid_map_key(t: &Type) -> bool {
+        matches!(t, Type::Int | Type::Bool | Type::String)
+    }
+
     fn resolve_type(&self, t: &TypeName, span: Span) -> Result<Type, Diagnostic> {
         match t {
             TypeName::Int => Ok(Type::Int),
@@ -143,6 +149,18 @@ impl Checker {
             TypeName::Array(inner) => {
                 let inner_ty = self.resolve_type(inner, span)?;
                 Ok(Type::Array(Box::new(inner_ty)))
+            }
+            TypeName::Map(k, v) => {
+                let kt = self.resolve_type(k, span)?;
+                if !Self::is_valid_map_key(&kt) {
+                    return Err(diag(
+                        span,
+                        format!("type {} cannot be used as a map key", kt.display_name()),
+                        "Map keys must be int, bool, or string.",
+                    ));
+                }
+                let vt = self.resolve_type(v, span)?;
+                Ok(Type::Map(Box::new(kt), Box::new(vt)))
             }
         }
     }
@@ -463,8 +481,58 @@ impl Checker {
             StmtKind::AssignPath { target, expr } => {
                 // Allowed on both `let` and `var` bindings (and function parameters):
                 // `let`/`var` only restricts reassigning the variable name itself.
-                let target_ty = self.check_expr(target)?;
+                // Map write `m[k] = v` inserts/overwrites and is NOT fallible.
+                let target_ty = if let ExprKind::Index { object, index } = &target.kind {
+                    let ot = self.check_expr(object)?;
+                    match ot {
+                        Type::Map(kty, vty) => {
+                            let it = self.check_expr_expect(index, Some(&kty))?;
+                            if it != *kty {
+                                return Err(diag(
+                                    index.span,
+                                    format!(
+                                        "map key has type {}, expected {}",
+                                        it.display_name(),
+                                        kty.display_name()
+                                    ),
+                                    "Use a key matching the map's key type.",
+                                ));
+                            }
+                            *vty
+                        }
+                        Type::Array(elem_ty) => {
+                            let it = self.check_expr(index)?;
+                            if it != Type::Int {
+                                return Err(diag(
+                                    index.span,
+                                    format!(
+                                        "array index must be an int, found {}",
+                                        it.display_name()
+                                    ),
+                                    "Use an integer expression for the array index.",
+                                ));
+                            }
+                            *elem_ty
+                        }
+                        other => {
+                            return Err(diag(
+                                target.span,
+                                format!("cannot index into type {}", other.display_name()),
+                                "Indexing `xs[i]` only works on arrays and maps.",
+                            ));
+                        }
+                    }
+                } else {
+                    self.check_expr(target)?
+                };
                 let rhs_ty = self.check_expr_expect(expr, Some(&target_ty))?;
+                if matches!(rhs_ty, Type::Fallible(_)) {
+                    return Err(diag(
+                        expr.span,
+                        format!("unhandled fallible value of type {}", rhs_ty.display_name()),
+                        "Handle the error with `try`, `or <fallback>`, or `catch err { ... }`.",
+                    ));
+                }
                 if target_ty != rhs_ty {
                     return Err(diag(
                         expr.span,
@@ -549,18 +617,25 @@ impl Checker {
                 ..
             } => {
                 let it = self.check_expr(iterable)?;
-                let Type::Array(elem_ty) = it else {
-                    return Err(diag(
-                        iterable.span,
-                        format!("'for-in' expects an array, found {}", it.display_name()),
-                        "Loop over an array value like `for x in items { ... }`.",
-                    ));
+                let elem_ty = match it {
+                    Type::Array(elem) => *elem,
+                    Type::Map(k, _) => *k,
+                    other => {
+                        return Err(diag(
+                            iterable.span,
+                            format!(
+                                "'for-in' expects an array or map, found {}",
+                                other.display_name()
+                            ),
+                            "Loop over an array or map value like `for x in items { ... }`.",
+                        ));
+                    }
                 };
                 self.push_scope();
                 self.declare(
                     var_name.clone(),
                     Binding {
-                        ty: *elem_ty,
+                        ty: elem_ty,
                         mutable: false,
                     },
                 );
@@ -824,24 +899,139 @@ impl Checker {
                 };
                 Ok(fty.clone())
             }
-            ExprKind::Index { object, index } => {
-                let ot = self.check_expr(object)?;
-                let Type::Array(elem_ty) = ot else {
+            ExprKind::MapLit { entries } => {
+                if entries.is_empty() {
+                    if let Some(Type::Map(k, v)) = expected {
+                        return Ok(Type::Map(k.clone(), v.clone()));
+                    }
                     return Err(diag(
                         e.span,
-                        format!("cannot index into non-array type {}", ot.display_name()),
-                        "Indexing `xs[i]` only works on array values.",
-                    ));
-                };
-                let it = self.check_expr(index)?;
-                if it != Type::Int {
-                    return Err(diag(
-                        index.span,
-                        format!("array index must be an int, found {}", it.display_name()),
-                        "Use an integer expression for the array index.",
+                        "cannot infer type of empty map '{}'",
+                        "Add a type annotation, like `let m: map[string, int] = {}`.",
                     ));
                 }
-                Ok(*elem_ty)
+                let (exp_k, exp_v) = match expected {
+                    Some(Type::Map(k, v)) => (Some(k.as_ref()), Some(v.as_ref())),
+                    _ => (None, None),
+                };
+                let (k0_expr, v0_expr) = &entries[0];
+                let kt = match exp_k {
+                    Some(ek) => {
+                        let got = self.check_expr_expect(k0_expr, Some(ek))?;
+                        if &got != ek {
+                            return Err(diag(
+                                k0_expr.span,
+                                format!(
+                                    "map key has type {}, expected {}",
+                                    got.display_name(),
+                                    ek.display_name()
+                                ),
+                                "All keys in a map must have the same type.",
+                            ));
+                        }
+                        ek.clone()
+                    }
+                    None => self.check_expr(k0_expr)?,
+                };
+                if !Self::is_valid_map_key(&kt) {
+                    return Err(diag(
+                        k0_expr.span,
+                        format!("type {} cannot be used as a map key", kt.display_name()),
+                        "Map keys must be int, bool, or string.",
+                    ));
+                }
+                let vt = match exp_v {
+                    Some(ev) => {
+                        let got = self.check_expr_expect(v0_expr, Some(ev))?;
+                        if &got != ev {
+                            return Err(diag(
+                                v0_expr.span,
+                                format!(
+                                    "map value has type {}, expected {}",
+                                    got.display_name(),
+                                    ev.display_name()
+                                ),
+                                "All values in a map must have the same type.",
+                            ));
+                        }
+                        ev.clone()
+                    }
+                    None => {
+                        let got = self.check_expr(v0_expr)?;
+                        if got == Type::None || matches!(got, Type::Fallible(_)) {
+                            return Err(diag(
+                                v0_expr.span,
+                                format!("cannot store {} in a map", got.display_name()),
+                                "Map values must be plain non-void values.",
+                            ));
+                        }
+                        got
+                    }
+                };
+                for (ke, ve) in &entries[1..] {
+                    let got_k = self.check_expr_expect(ke, Some(&kt))?;
+                    if got_k != kt {
+                        return Err(diag(
+                            ke.span,
+                            format!(
+                                "map key has type {}, expected {}",
+                                got_k.display_name(),
+                                kt.display_name()
+                            ),
+                            "All keys in a map must have the same type.",
+                        ));
+                    }
+                    let got_v = self.check_expr_expect(ve, Some(&vt))?;
+                    if got_v != vt {
+                        return Err(diag(
+                            ve.span,
+                            format!(
+                                "map value has type {}, expected {}",
+                                got_v.display_name(),
+                                vt.display_name()
+                            ),
+                            "All values in a map must have the same type.",
+                        ));
+                    }
+                }
+                Ok(Type::Map(Box::new(kt), Box::new(vt)))
+            }
+            ExprKind::Index { object, index } => {
+                let ot = self.check_expr(object)?;
+                match ot {
+                    Type::Array(elem_ty) => {
+                        let it = self.check_expr(index)?;
+                        if it != Type::Int {
+                            return Err(diag(
+                                index.span,
+                                format!("array index must be an int, found {}", it.display_name()),
+                                "Use an integer expression for the array index.",
+                            ));
+                        }
+                        Ok(*elem_ty)
+                    }
+                    Type::Map(kty, vty) => {
+                        let it = self.check_expr_expect(index, Some(&kty))?;
+                        if it != *kty {
+                            return Err(diag(
+                                index.span,
+                                format!(
+                                    "map key has type {}, expected {}",
+                                    it.display_name(),
+                                    kty.display_name()
+                                ),
+                                "Use a key matching the map's key type.",
+                            ));
+                        }
+                        // Missing key is explicit and must be handled with try / or / catch.
+                        Ok(Type::Fallible(vty))
+                    }
+                    other => Err(diag(
+                        e.span,
+                        format!("cannot index into non-array type {}", other.display_name()),
+                        "Indexing `xs[i]` only works on arrays and maps.",
+                    )),
+                }
             }
             ExprKind::Unary { op, operand } => {
                 let t = self.check_expr(operand)?;
@@ -936,7 +1126,7 @@ impl Checker {
                                 "Compare values of the same type.",
                             ));
                         }
-                        if matches!(lt, Type::Struct(_) | Type::Array(_)) {
+                        if matches!(lt, Type::Struct(_) | Type::Array(_) | Type::Map(_, _)) {
                             return Err(diag(
                                 e.span,
                                 format!(
@@ -1015,14 +1205,98 @@ impl Checker {
                         ));
                     }
                     let at = self.check_expr(&args[0])?;
-                    if !matches!(at, Type::Array(_)) {
+                    if !matches!(at, Type::Array(_) | Type::Map(_, _)) {
                         return Err(diag(
                             args[0].span,
                             format!("'len' expects an array, found {}", at.display_name()),
-                            "Pass an array value to `len(...)`.",
+                            "Pass an array or map value to `len(...)`.",
                         ));
                     }
                     return Ok(Type::Int);
+                }
+                if name == "has" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'has' expects 2 arguments, found {}", args.len()),
+                            "Call it like `has(map, key)`.",
+                        ));
+                    }
+                    let mt = self.check_expr(&args[0])?;
+                    let Type::Map(kty, _) = mt else {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "first argument to 'has' must be a map, found {}",
+                                mt.display_name()
+                            ),
+                            "Call it like `has(map, key)`.",
+                        ));
+                    };
+                    let kt = self.check_expr_expect(&args[1], Some(&kty))?;
+                    if kt != *kty {
+                        return Err(diag(
+                            args[1].span,
+                            format!(
+                                "map key has type {}, expected {}",
+                                kt.display_name(),
+                                kty.display_name()
+                            ),
+                            "Pass a key matching the map's key type.",
+                        ));
+                    }
+                    return Ok(Type::Bool);
+                }
+                if name == "remove" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'remove' expects 2 arguments, found {}", args.len()),
+                            "Call it like `remove(map, key)`.",
+                        ));
+                    }
+                    let mt = self.check_expr(&args[0])?;
+                    let Type::Map(kty, _) = mt else {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "first argument to 'remove' must be a map, found {}",
+                                mt.display_name()
+                            ),
+                            "Call it like `remove(map, key)`.",
+                        ));
+                    };
+                    let kt = self.check_expr_expect(&args[1], Some(&kty))?;
+                    if kt != *kty {
+                        return Err(diag(
+                            args[1].span,
+                            format!(
+                                "map key has type {}, expected {}",
+                                kt.display_name(),
+                                kty.display_name()
+                            ),
+                            "Pass a key matching the map's key type.",
+                        ));
+                    }
+                    return Ok(Type::Bool);
+                }
+                if name == "keys" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'keys' expects 1 argument, found {}", args.len()),
+                            "Call it like `keys(map)`.",
+                        ));
+                    }
+                    let mt = self.check_expr(&args[0])?;
+                    let Type::Map(kty, _) = mt else {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'keys' expects a map, found {}", mt.display_name()),
+                            "Pass a map value to `keys(...)`.",
+                        ));
+                    };
+                    return Ok(Type::Array(kty));
                 }
                 if name == "push" {
                     if args.len() != 2 {

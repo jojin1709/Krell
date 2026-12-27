@@ -8,7 +8,7 @@
 //! using an explicit work stack, never recursion.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Kind codes passed across the C ABI (matches `ir::ValKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,10 +36,30 @@ struct StructMeta {
     field_kinds: Vec<ValKind>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum MapKey {
+    Int(i64),
+    Bool(bool),
+    Str(String),
+}
+
 enum HeapObj {
     Str(String),
-    Array { elem_kind: ValKind, items: Vec<i64> },
-    Struct { struct_id: usize, fields: Vec<i64> },
+    Array {
+        elem_kind: ValKind,
+        items: Vec<i64>,
+    },
+    Struct {
+        struct_id: usize,
+        fields: Vec<i64>,
+    },
+    Map {
+        key_kind: ValKind,
+        val_kind: ValKind,
+        /// Preserves insertion order.
+        entries: Vec<(i64, i64)>,
+        index: HashMap<MapKey, usize>,
+    },
 }
 
 struct Entry {
@@ -160,6 +180,21 @@ impl Store {
                                     {
                                         stack.push(child);
                                     }
+                                }
+                            }
+                        }
+                        HeapObj::Map {
+                            key_kind,
+                            val_kind,
+                            entries,
+                            ..
+                        } => {
+                            for (k, v) in entries {
+                                if key_kind == ValKind::Heap && k > 0 {
+                                    stack.push(k);
+                                }
+                                if val_kind == ValKind::Heap && v > 0 {
+                                    stack.push(v);
                                 }
                             }
                         }
@@ -317,11 +352,113 @@ impl Store {
                             }
                             stack.push(Frame::Text(format!("{} {{ ", name)));
                         }
+                        HeapObj::Map {
+                            key_kind,
+                            val_kind,
+                            entries,
+                            ..
+                        } => {
+                            if entries.is_empty() {
+                                out.push_str("{}");
+                                continue;
+                            }
+                            active.insert(id);
+                            stack.push(Frame::Exit(id));
+                            stack.push(Frame::Text("}".to_string()));
+                            for i in (0..entries.len()).rev() {
+                                let (raw_k, raw_v) = entries[i];
+                                match val_kind {
+                                    ValKind::Heap => stack.push(Frame::Enter {
+                                        id: raw_v,
+                                        quote_str: true,
+                                    }),
+                                    ValKind::Int => stack.push(Frame::Text(raw_v.to_string())),
+                                    ValKind::Float => {
+                                        let f = f64::from_bits(raw_v as u64);
+                                        stack.push(Frame::Text(format_float(f)));
+                                    }
+                                    ValKind::Bool => {
+                                        stack.push(Frame::Text(if raw_v != 0 {
+                                            "true".to_string()
+                                        } else {
+                                            "false".to_string()
+                                        }));
+                                    }
+                                }
+                                stack.push(Frame::Text(": ".to_string()));
+                                match key_kind {
+                                    ValKind::Heap => stack.push(Frame::Enter {
+                                        id: raw_k,
+                                        quote_str: true,
+                                    }),
+                                    ValKind::Int => stack.push(Frame::Text(raw_k.to_string())),
+                                    ValKind::Bool => {
+                                        stack.push(Frame::Text(if raw_k != 0 {
+                                            "true".to_string()
+                                        } else {
+                                            "false".to_string()
+                                        }));
+                                    }
+                                    ValKind::Float => {
+                                        stack.push(Frame::Text("<float>".to_string()))
+                                    }
+                                }
+                                if i > 0 {
+                                    stack.push(Frame::Text(", ".to_string()));
+                                }
+                            }
+                            stack.push(Frame::Text("{".to_string()));
+                        }
                     }
                 }
             }
         }
         out
+    }
+
+    fn make_map_key(&self, key_kind: ValKind, raw: i64) -> MapKey {
+        match key_kind {
+            ValKind::Bool => MapKey::Bool(raw != 0),
+            ValKind::Heap => MapKey::Str(self.get_str_ref(raw).unwrap_or("").to_string()),
+            _ => MapKey::Int(raw),
+        }
+    }
+
+    fn map_set_inner(&mut self, h: i64, key: i64, val: i64, key_is_heap: bool, val_is_heap: bool) {
+        let key_kind = match self.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Map { key_kind, .. }) => *key_kind,
+            _ => {
+                if key_is_heap {
+                    self.release(key);
+                }
+                if val_is_heap {
+                    self.release(val);
+                }
+                return;
+            }
+        };
+        let mk = self.make_map_key(key_kind, key);
+        let mut to_release_val = 0i64;
+        let mut to_release_key = 0i64;
+        if let Some(entry) = self.get_mut(h) {
+            if let HeapObj::Map { entries, index, .. } = &mut entry.obj {
+                if let Some(&pos) = index.get(&mk) {
+                    to_release_val = entries[pos].1;
+                    entries[pos].1 = val;
+                    to_release_key = key;
+                } else {
+                    let pos = entries.len();
+                    entries.push((key, val));
+                    index.insert(mk, pos);
+                }
+            }
+        }
+        if key_is_heap && to_release_key != 0 {
+            self.release(to_release_key);
+        }
+        if val_is_heap && to_release_val != 0 {
+            self.release(to_release_val);
+        }
     }
 
     #[inline]
@@ -668,6 +805,232 @@ pub unsafe extern "C" fn kestrel_rt_array_set(
     }
 }
 
+// ---------- Map operations ----------
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_map_new(key_kind: i64, val_kind: i64) -> i64 {
+    let kk = ValKind::from_i64(key_kind);
+    let vk = ValKind::from_i64(val_kind);
+    with_store(|s| {
+        s.insert(HeapObj::Map {
+            key_kind: kk,
+            val_kind: vk,
+            entries: Vec::new(),
+            index: HashMap::new(),
+        })
+    })
+}
+
+/// Insert/overwrite entry (consumes key & val, releases old val if overwritten), releases `h`.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_map_set(
+    h: i64,
+    key: i64,
+    val: i64,
+    key_is_heap: i64,
+    val_is_heap: i64,
+) {
+    with_store(|s| {
+        s.map_set_inner(h, key, val, key_is_heap != 0, val_is_heap != 0);
+        s.release(h);
+    });
+}
+
+/// Insert/overwrite while building a map literal (does NOT release `h`).
+#[no_mangle]
+pub extern "C" fn kestrel_rt_map_set_init(
+    h: i64,
+    key: i64,
+    val: i64,
+    key_is_heap: i64,
+    val_is_heap: i64,
+) {
+    with_store(|s| s.map_set_inner(h, key, val, key_is_heap != 0, val_is_heap != 0));
+}
+
+/// Map lookup with zero heap allocation on hit.
+/// On miss, writes an owned `"key not found"` string handle to `*err_out` and returns `0`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_map_get(
+    h: i64,
+    key: i64,
+    key_is_heap: i64,
+    val_is_heap: i64,
+    err_out: *mut i64,
+) -> i64 {
+    with_store(|s| {
+        let key_kind = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Map { key_kind, .. }) => *key_kind,
+            _ => {
+                if key_is_heap != 0 {
+                    s.release(key);
+                }
+                s.release(h);
+                if !err_out.is_null() {
+                    let msg = s.insert(HeapObj::Str("key not found".to_string()));
+                    unsafe { *err_out = msg };
+                }
+                return 0;
+            }
+        };
+        let mk = s.make_map_key(key_kind, key);
+        let found = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Map { entries, index, .. }) => index
+                .get(&mk)
+                .and_then(|&pos| entries.get(pos).map(|e| e.1)),
+            _ => None,
+        };
+        if key_is_heap != 0 {
+            s.release(key);
+        }
+        match found {
+            Some(val) => {
+                if val_is_heap != 0 {
+                    s.retain(val);
+                }
+                s.release(h);
+                if !err_out.is_null() {
+                    unsafe { *err_out = 0 };
+                }
+                val
+            }
+            None => {
+                s.release(h);
+                if !err_out.is_null() {
+                    let msg = s.insert(HeapObj::Str("key not found".to_string()));
+                    unsafe { *err_out = msg };
+                }
+                0
+            }
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_map_has(h: i64, key: i64, key_is_heap: i64) -> i64 {
+    with_store(|s| {
+        let key_kind = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Map { key_kind, .. }) => *key_kind,
+            _ => {
+                if key_is_heap != 0 {
+                    s.release(key);
+                }
+                s.release(h);
+                return 0;
+            }
+        };
+        let mk = s.make_map_key(key_kind, key);
+        let has = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Map { index, .. }) => index.contains_key(&mk),
+            _ => false,
+        };
+        if key_is_heap != 0 {
+            s.release(key);
+        }
+        s.release(h);
+        if has {
+            1
+        } else {
+            0
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_map_remove(
+    h: i64,
+    key: i64,
+    key_is_heap: i64,
+    val_is_heap: i64,
+) -> i64 {
+    with_store(|s| {
+        let key_kind = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Map { key_kind, .. }) => *key_kind,
+            _ => {
+                if key_is_heap != 0 {
+                    s.release(key);
+                }
+                s.release(h);
+                return 0;
+            }
+        };
+        let mk = s.make_map_key(key_kind, key);
+        let removed = match s.get_mut(h).map(|e| &mut e.obj) {
+            Some(HeapObj::Map { entries, index, .. }) => {
+                if let Some(pos) = index.remove(&mk) {
+                    let (old_k, old_v) = entries.remove(pos);
+                    for idx in index.values_mut() {
+                        if *idx > pos {
+                            *idx -= 1;
+                        }
+                    }
+                    Some((old_k, old_v))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if key_is_heap != 0 {
+            s.release(key);
+        }
+        s.release(h);
+        if let Some((old_k, old_v)) = removed {
+            if key_is_heap != 0 {
+                s.release(old_k);
+            }
+            if val_is_heap != 0 {
+                s.release(old_v);
+            }
+            1
+        } else {
+            0
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_map_len(h: i64) -> i64 {
+    with_store(|s| {
+        let len = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Map { entries, .. }) => entries.len() as i64,
+            _ => 0,
+        };
+        s.release(h);
+        len
+    })
+}
+
+/// Return a new owned array `[K]` containing keys in insertion order, and release `h`.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_map_keys(h: i64) -> i64 {
+    with_store(|s| {
+        let (key_kind, raw_keys) = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Map {
+                key_kind, entries, ..
+            }) => (
+                *key_kind,
+                entries.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            ),
+            _ => (ValKind::Int, Vec::new()),
+        };
+        if key_kind == ValKind::Heap {
+            for &k in &raw_keys {
+                s.retain(k);
+            }
+        }
+        let arr = s.insert(HeapObj::Array {
+            elem_kind: key_kind,
+            items: raw_keys,
+        });
+        s.release(h);
+        arr
+    })
+}
+
 // ---------- Runtime errors (friendly message, exit code 1, no crash) ----------
 
 /// Print a runtime error string handle to stderr and exit with code 1.
@@ -915,5 +1278,41 @@ mod tests {
         assert!(oob.contains("list.ks:12"));
         assert!(oob.contains("index 5"));
         assert!(oob.contains("length 3"));
+    }
+
+    #[test]
+    fn m3_map_insert_overwrite_remove_order_and_zero_leak() {
+        let m = kestrel_rt_map_new(3, 0); // string -> int
+        let k1 = unsafe { kestrel_rt_new_string(b"a".as_ptr() as i64, 1) };
+        let k2 = unsafe { kestrel_rt_new_string(b"b".as_ptr() as i64, 1) };
+        kestrel_rt_retain(m);
+        kestrel_rt_map_set(m, k1, 10, 1, 0);
+        kestrel_rt_retain(m);
+        kestrel_rt_map_set(m, k2, 20, 1, 0);
+
+        // Overwrite "a" -> preserves order ["a", "b"]
+        let k1_dup = unsafe { kestrel_rt_new_string(b"a".as_ptr() as i64, 1) };
+        kestrel_rt_retain(m);
+        kestrel_rt_map_set(m, k1_dup, 99, 1, 0);
+
+        assert_eq!(with_store(|s| s.format_heap(m)), "{\"a\": 99, \"b\": 20}");
+
+        // Hit does not allocate error
+        let mut err = 0i64;
+        let q = unsafe { kestrel_rt_new_string(b"a".as_ptr() as i64, 1) };
+        kestrel_rt_retain(m);
+        let got = unsafe { kestrel_rt_map_get(m, q, 1, 0, &mut err) };
+        assert_eq!(err, 0);
+        assert_eq!(got, 99);
+
+        // Miss writes error handle
+        let qm = unsafe { kestrel_rt_new_string(b"missing".as_ptr() as i64, 7) };
+        kestrel_rt_retain(m);
+        let _ = unsafe { kestrel_rt_map_get(m, qm, 1, 0, &mut err) };
+        assert_ne!(err, 0);
+        kestrel_rt_release(err);
+
+        kestrel_rt_release(m);
+        assert_eq!(kestrel_rt_live_count(), 0);
     }
 }

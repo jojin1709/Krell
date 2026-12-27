@@ -452,3 +452,54 @@ fun main() -> ! {
         e_catch.message
     );
 }
+
+#[test]
+fn m3_map_type_rules() {
+    assert!(check_src(
+        r#"
+fun lookup(m: map[string, int], k: string) -> int ! {
+    return try m[k]
+}
+fun main() {
+    let m = { "a": 1, "b": 2 }
+    m["c"] = 3
+    let empty: map[int, string] = {}
+    empty[1] = "one"
+    let x = m["a"] or 0
+    let y = lookup(m, "missing") catch err {
+        say(err)
+        return
+    }
+    say(x + y)
+    say(len(m))
+    say(has(m, "a"))
+    say(remove(m, "b"))
+    say(keys(m))
+    for k in m {
+        say(k)
+    }
+}
+"#
+    )
+    .is_ok());
+
+    let e_flt = check_src("fun main() { let m: map[float, int] = {} }").unwrap_err();
+    assert!(e_flt.message.contains("map key"), "got: {}", e_flt.message);
+
+    let e_arr = check_src("fun main() { let m: map[[int], int] = {} }").unwrap_err();
+    assert!(e_arr.message.contains("map key"), "got: {}", e_arr.message);
+
+    let e_empty = check_src("fun main() {\n    let m = {}\n}").unwrap_err();
+    assert!(
+        e_empty.message.contains("empty map"),
+        "got: {}",
+        e_empty.message
+    );
+
+    let e_get = check_src("fun main() { let m = { \"a\": 1 } say(m[\"a\"]) }").unwrap_err();
+    assert!(
+        e_get.message.contains("unhandled"),
+        "got: {}",
+        e_get.message
+    );
+}

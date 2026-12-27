@@ -636,3 +636,50 @@ fun main() -> ! {
     assert_eq!(code, 1, "expected exit 1, stderr: {err}");
     assert!(err.contains("something broke"), "stderr: {err}");
 }
+
+#[test]
+fn e2e_m3_maps_and_example() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    let maps_src = fs::read_to_string(root.join("examples/maps.ks")).expect("read maps.ks");
+    let (out, err, code, _) = run_ks(&maps_src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "3\ntrue\n{\"alice\": 15, \"bob\": 20, \"carol\": 30}\n20\n-1\nalice\nbob\ncarol\n[\"alice\", \"bob\", \"carol\"]\ntrue\n2\n"
+    );
+
+    // Nested map + missing key via try/catch + mutating during for-in (snapshot)
+    let nested = r#"
+fun fetch(m: map[string, [string]], k: string) -> [string] ! {
+    return try m[k]
+}
+fun main() {
+    let groups: map[string, [string]] = {}
+    groups["a"] = ["x", "y"]
+    groups["b"] = ["z"]
+    for k in groups {
+        groups["extra"] = ["e"]
+    }
+    say(len(groups))
+    let got = fetch(groups, "a") or []
+    say(got)
+    let miss = fetch(groups, "nope") catch err {
+        say("miss: " + err)
+        return
+    }
+    say(miss)
+}
+"#;
+    let (out, err, code, _) = run_ks(nested);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "3\n[\"x\", \"y\"]\nmiss: key not found\n"
+    );
+}
