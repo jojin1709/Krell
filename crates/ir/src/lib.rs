@@ -140,6 +140,13 @@ pub struct Program {
     pub functions: Vec<FunctionInstr>,
 }
 
+struct LoopCtx {
+    /// `scope_heap_slots.len()` right before pushing the loop body scope.
+    scope_depth: usize,
+    break_jumps: Vec<usize>,
+    continue_jumps: Vec<usize>,
+}
+
 struct Lowerer {
     source_file: String,
     string_table: Vec<String>,
@@ -148,7 +155,9 @@ struct Lowerer {
     struct_ids: HashMap<String, usize>,
     scopes: Vec<HashMap<String, usize>>,
     scope_heap_slots: Vec<Vec<usize>>,
-    known_strings: HashMap<String, Option<usize>>,
+    loop_stack: Vec<LoopCtx>,
+    /// Keyed by local variable slot ID (never name) so inner shadowing cannot corrupt outer slots.
+    known_strings: HashMap<usize, Option<usize>>,
     types: HashMap<usize, ValType>,
     func_ret: HashMap<String, ValType>,
     func_param_types: HashMap<String, Vec<ValType>>,
@@ -170,6 +179,7 @@ impl Lowerer {
             struct_ids: HashMap::new(),
             scopes: vec![HashMap::new()],
             scope_heap_slots: vec![Vec::new()],
+            loop_stack: Vec::new(),
             known_strings: HashMap::new(),
             types: HashMap::new(),
             func_ret: HashMap::new(),
@@ -211,6 +221,18 @@ impl Lowerer {
             for slot in slots.into_iter().rev() {
                 self.emit(Instr::ReleaseVar(slot));
             }
+        }
+    }
+
+    fn emit_releases_down_to(&mut self, scope_depth: usize) {
+        let mut to_release = Vec::new();
+        for scope in self.scope_heap_slots.iter().skip(scope_depth).rev() {
+            for &slot in scope.iter().rev() {
+                to_release.push(slot);
+            }
+        }
+        for slot in to_release {
+            self.emit(Instr::ReleaseVar(slot));
         }
     }
 
@@ -329,6 +351,7 @@ impl Lowerer {
         self.scopes.push(HashMap::new());
         self.scope_heap_slots.clear();
         self.scope_heap_slots.push(Vec::new());
+        self.loop_stack.clear();
         self.known_strings.clear();
         self.types.clear();
         self.instrs.clear();
@@ -349,7 +372,7 @@ impl Lowerer {
             let is_heap = vt.is_heap();
             let slot = self.fresh_slot(vt.clone());
             self.declare_name(name.clone(), slot, is_heap);
-            self.known_strings.insert(name.clone(), None);
+            self.known_strings.insert(slot, None);
             params.push(slot);
             param_types.push(vt);
         }
@@ -425,7 +448,7 @@ impl Lowerer {
                 let slot = self.fresh_slot(vt);
                 self.declare_name(name.clone(), slot, is_heap);
                 self.emit(Instr::SetVar(slot));
-                self.known_strings.insert(name.clone(), known);
+                self.known_strings.insert(slot, known);
                 Ok(())
             }
             StmtKind::Assign { name, expr } => {
@@ -435,7 +458,7 @@ impl Lowerer {
                 let expected = self.types.get(&slot).cloned();
                 let (known, _ty) = self.lower_expr_expect(expr, expected.as_ref())?;
                 self.emit(Instr::SetVar(slot));
-                self.known_strings.insert(name.clone(), known);
+                self.known_strings.insert(slot, known);
                 Ok(())
             }
             StmtKind::AssignPath { target, expr } => match &target.kind {
@@ -511,6 +534,12 @@ impl Lowerer {
                 self.lower_expr_expect(cond, None)?;
                 let jump_out = self.current();
                 self.emit(Instr::JumpIfFalse(usize::MAX));
+                let scope_depth = self.scope_heap_slots.len();
+                self.loop_stack.push(LoopCtx {
+                    scope_depth,
+                    break_jumps: Vec::new(),
+                    continue_jumps: Vec::new(),
+                });
                 self.push_scope();
                 for st in body {
                     self.lower_stmt(st)?;
@@ -519,6 +548,14 @@ impl Lowerer {
                 self.emit(Instr::Jump(start));
                 let end = self.current();
                 self.patch(jump_out, end);
+                if let Some(ctx) = self.loop_stack.pop() {
+                    for j in ctx.continue_jumps {
+                        self.patch(j, start);
+                    }
+                    for j in ctx.break_jumps {
+                        self.patch(j, end);
+                    }
+                }
                 self.invalidate_known();
                 Ok(())
             }
@@ -552,6 +589,13 @@ impl Lowerer {
                 let jump_out = self.current();
                 self.emit(Instr::JumpIfFalse(usize::MAX));
 
+                let scope_depth = self.scope_heap_slots.len();
+                self.loop_stack.push(LoopCtx {
+                    scope_depth,
+                    break_jumps: Vec::new(),
+                    continue_jumps: Vec::new(),
+                });
+
                 self.push_scope();
                 let elem_is_heap = elem_ty.is_heap();
                 let x_slot = self.fresh_slot((*elem_ty).clone());
@@ -562,13 +606,14 @@ impl Lowerer {
                     elem_kind: elem_ty.val_kind(),
                 });
                 self.emit(Instr::SetVar(x_slot));
-                self.known_strings.insert(var_name.clone(), None);
+                self.known_strings.insert(x_slot, None);
 
                 for st in body {
                     self.lower_stmt(st)?;
                 }
                 self.pop_scope_and_release();
 
+                let step = self.current();
                 self.emit(Instr::GetVar(idx_slot));
                 self.emit(Instr::PushInt(1));
                 self.emit(Instr::BinOp(BinOp::Add));
@@ -577,8 +622,40 @@ impl Lowerer {
 
                 let end = self.current();
                 self.patch(jump_out, end);
+                if let Some(ctx) = self.loop_stack.pop() {
+                    for j in ctx.continue_jumps {
+                        self.patch(j, step);
+                    }
+                    for j in ctx.break_jumps {
+                        self.patch(j, end);
+                    }
+                }
                 self.emit(Instr::ReleaseVar(arr_slot));
                 self.invalidate_known();
+                Ok(())
+            }
+            StmtKind::Break => {
+                let Some(depth) = self.loop_stack.last().map(|c| c.scope_depth) else {
+                    return Err("internal error: 'break' outside loop".to_string());
+                };
+                self.emit_releases_down_to(depth);
+                let jmp = self.current();
+                self.emit(Instr::Jump(usize::MAX));
+                if let Some(ctx) = self.loop_stack.last_mut() {
+                    ctx.break_jumps.push(jmp);
+                }
+                Ok(())
+            }
+            StmtKind::Continue => {
+                let Some(depth) = self.loop_stack.last().map(|c| c.scope_depth) else {
+                    return Err("internal error: 'continue' outside loop".to_string());
+                };
+                self.emit_releases_down_to(depth);
+                let jmp = self.current();
+                self.emit(Instr::Jump(usize::MAX));
+                if let Some(ctx) = self.loop_stack.last_mut() {
+                    ctx.continue_jumps.push(jmp);
+                }
                 Ok(())
             }
             StmtKind::Return { expr } => {
@@ -657,7 +734,7 @@ impl Lowerer {
                     .lookup_name(name)
                     .ok_or_else(|| format!("internal error: unknown variable '{}'", name))?;
                 self.emit(Instr::GetVar(slot));
-                let known = self.known_strings.get(name).cloned().flatten();
+                let known = self.known_strings.get(&slot).cloned().flatten();
                 let ty = self.types.get(&slot).cloned();
                 Ok((known, ty))
             }
@@ -813,7 +890,8 @@ impl Lowerer {
         match &e.kind {
             ExprKind::Str(s) => Some(s.clone()),
             ExprKind::Var(name) => {
-                let idx = self.known_strings.get(name).cloned().flatten()?;
+                let slot = self.lookup_name(name)?;
+                let idx = self.known_strings.get(&slot).cloned().flatten()?;
                 self.string_table.get(idx).cloned()
             }
             ExprKind::Binary { op, lhs, rhs } if *op == BinOp::Add => {
@@ -828,7 +906,10 @@ impl Lowerer {
     fn is_string_expr(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Str(_) => true,
-            ExprKind::Var(name) => self.known_strings.get(name).cloned().flatten().is_some(),
+            ExprKind::Var(name) => self
+                .lookup_name(name)
+                .and_then(|slot| self.known_strings.get(&slot).cloned().flatten())
+                .is_some(),
             ExprKind::Binary { op, lhs, rhs } if *op == BinOp::Add => {
                 self.is_string_expr(lhs) || self.is_string_expr(rhs)
             }

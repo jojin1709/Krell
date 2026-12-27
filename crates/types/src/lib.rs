@@ -81,6 +81,7 @@ struct Checker {
     funcs: HashMap<String, Function>,
     struct_defs: Vec<StructDef>,
     structs: HashMap<String, StructInfo>,
+    loop_depth: usize,
 }
 
 impl Checker {
@@ -91,6 +92,7 @@ impl Checker {
             funcs: HashMap::new(),
             struct_defs: program.structs.clone(),
             structs: HashMap::new(),
+            loop_depth: 0,
         }
     }
 
@@ -276,6 +278,7 @@ impl Checker {
     fn check_function(&mut self, f: &Function) -> Result<(), Diagnostic> {
         self.scopes.clear();
         self.scopes.push(HashMap::new());
+        self.loop_depth = 0;
         for (name, ty, sp) in &f.params {
             if self.scopes.last().is_some_and(|sc| sc.contains_key(name)) {
                 return Err(diag(
@@ -480,7 +483,10 @@ impl Checker {
                         "Use a comparison like `i < 10`.",
                     ));
                 }
-                self.check_block(body, ctx)?;
+                self.loop_depth += 1;
+                let res = self.check_block(body, ctx);
+                self.loop_depth -= 1;
+                res?;
                 Ok(None)
             }
             StmtKind::ForIn {
@@ -505,10 +511,36 @@ impl Checker {
                         mutable: false,
                     },
                 );
+                self.loop_depth += 1;
                 for st in body {
-                    self.check_stmt(st, ctx)?;
+                    if let Err(e) = self.check_stmt(st, ctx) {
+                        self.loop_depth -= 1;
+                        self.pop_scope();
+                        return Err(e);
+                    }
                 }
+                self.loop_depth -= 1;
                 self.pop_scope();
+                Ok(None)
+            }
+            StmtKind::Break => {
+                if self.loop_depth == 0 {
+                    return Err(diag(
+                        s.span,
+                        "cannot use 'break' outside of a loop",
+                        "Use 'break' only inside a `while` or `for-in` loop.",
+                    ));
+                }
+                Ok(None)
+            }
+            StmtKind::Continue => {
+                if self.loop_depth == 0 {
+                    return Err(diag(
+                        s.span,
+                        "cannot use 'continue' outside of a loop",
+                        "Use 'continue' only inside a `while` or `for-in` loop.",
+                    ));
+                }
                 Ok(None)
             }
             StmtKind::Return { expr } => {

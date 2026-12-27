@@ -159,6 +159,8 @@ pub enum StmtKind {
     Return {
         expr: Option<Box<Expr>>,
     },
+    Break,
+    Continue,
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +202,8 @@ fn kind_name(kind: &TokenKind) -> &'static str {
         TokenKind::KwIn => "keyword 'in'",
         TokenKind::KwStruct => "keyword 'struct'",
         TokenKind::KwReturn => "keyword 'return'",
+        TokenKind::KwBreak => "keyword 'break'",
+        TokenKind::KwContinue => "keyword 'continue'",
         TokenKind::TypeInt => "type 'int'",
         TokenKind::TypeFloat => "type 'float'",
         TokenKind::TypeBool => "type 'bool'",
@@ -497,7 +501,11 @@ impl<'a> Parser<'a> {
             let cond = Box::new(self.parse_expr_no_struct()?);
             let then = self.parse_block()?;
             let else_branch = if self.eat(&TokenKind::KwElse) {
-                Some(self.parse_block()?)
+                if self.at(&TokenKind::KwIf) {
+                    Some(vec![self.parse_stmt()?])
+                } else {
+                    Some(self.parse_block()?)
+                }
             } else {
                 None
             };
@@ -530,6 +538,18 @@ impl<'a> Parser<'a> {
                     iterable,
                     body,
                 },
+                span: sp,
+            });
+        }
+        if self.eat(&TokenKind::KwBreak) {
+            return Ok(Stmt {
+                kind: StmtKind::Break,
+                span: sp,
+            });
+        }
+        if self.eat(&TokenKind::KwContinue) {
+            return Ok(Stmt {
+                kind: StmtKind::Continue,
                 span: sp,
             });
         }

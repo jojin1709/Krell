@@ -15,14 +15,19 @@ fn kestrel_bin() -> PathBuf {
 }
 
 fn run_ks(src: &str) -> (String, String, i32, std::time::Duration) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join("kestrel_e2e");
     let _ = fs::create_dir_all(&dir);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = format!(
-        "test_{}.ks",
+        "test_{}_{}_{}.ks",
+        std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        seq
     );
     let file = dir.join(name);
     fs::write(&file, src).unwrap();
@@ -431,4 +436,96 @@ fun main() {
     let (out, err, code, _) = run_ks(src);
     assert_eq!(code, 0, "stderr: {err}");
     assert_eq!(out.replace("\r\n", "\n"), "[\"hello\", \"world\"]\n");
+}
+
+#[test]
+fn e2e_task4_known_strings_shadowing_in_else() {
+    let src = r#"
+fun main() {
+    let a = "outer"
+    if (false) {
+        let a = "inner"
+        say(a)
+    } else {
+        say(a + "!")
+    }
+    say(a)
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "outer!\nouter\n");
+}
+
+#[test]
+fn e2e_task4_else_if_break_continue_nested_with_heap() {
+    let src = r#"
+fun main() {
+    // 1. else if chain
+    let n = 2
+    if (n == 1) {
+        say("one")
+    } else if (n == 2) {
+        say("two")
+    } else {
+        say("other")
+    }
+
+    // 2. while with continue/break and heap values in nested if scopes
+    var i = 0
+    var sum = 0
+    while (i < 6) {
+        let tmp_arr = [i, i + 1]
+        let tmp_str = "iter" + "!"
+        i = i + 1
+        if (i == 2) {
+            let skip = "skip" + "!"
+            continue
+        } else if (i == 5) {
+            let done = ["stop"]
+            break
+        }
+        sum = sum + tmp_arr[0]
+    }
+    say(sum)
+
+    // 3. for-in with continue/break and string/array elements
+    let words = ["a", "b", "c", "d"]
+    var kept = 0
+    for w in words {
+        let local_arr = [w]
+        if (w == "b") {
+            let inner = "drop" + "!"
+            continue
+        }
+        if (w == "d") {
+            break
+        }
+        kept = kept + len(local_arr)
+    }
+    say(kept)
+
+    // 4. Nested loops: for-in inside while with inner break/continue
+    var outer = 0
+    var inner_count = 0
+    while (outer < 3) {
+        let outer_buf = [outer]
+        outer = outer + 1
+        let items = ["x", "y", "z"]
+        for it in items {
+            if (it == "y") {
+                continue
+            }
+            if (it == "z") {
+                break
+            }
+            inner_count = inner_count + len(outer_buf)
+        }
+    }
+    say(inner_count)
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "two\n5\n2\n3\n");
 }

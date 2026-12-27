@@ -32,7 +32,7 @@
 
 ## Why Kestrel
 
-- **Clean, Readable Syntax** — Small keyword surface, type inference for `let`/`var`, no semicolons, `struct`, `for-in`, `if`/`else`, and `while`.
+- **Clean, Readable Syntax** — Small keyword surface, type inference for `let`/`var`, no semicolons, `struct`, `for-in`, `if`/`else if`/`else`, `while`, `break`, and `continue`.
 - **Native Speed via Cranelift** — Compiles straight to native `x86_64` COFF object code and links a standalone `.exe` — no interpreter or VM overhead.
 - **No Garbage Collector** — `int`, `float`, and `bool` are native Cranelift values (`i64`/`f64`/`i64`). Heap values (`string`, `struct`, `[T]`) live in a single reference-counted runtime `Store` with **iterative** release (explicit work stack, safe at 100,000+ depth).
 - **Safe Runtime Errors** — Array out-of-bounds, integer/float divide by zero, integer modulo by zero, and `i64::MIN / -1` print a friendly message with file and line and exit with code `1` — never a crash.
@@ -155,7 +155,7 @@ cargo run -p cli -- run examples/arrays.ks
 
 - **Reference cycles**: Kestrel uses pure reference counting with no cycle collector yet. Non-cyclic data is freed immediately when refcounts reach zero; deliberate reference cycles (e.g. via `struct Node { children: [Node] }` pointing back to an ancestor) are not automatically collected until the later memory-management milestone. `say()` detects cycles safely and prints `<cycle>`.
 - **Direct struct self-containment**: `struct A { next: A }` (or mutual direct cycles `A -> B -> A`) is a compile error. Use array indirection (`[Node]`).
-- **Platform**: currently targets Windows `x86_64`.
+- **Platform & threading**: currently targets Windows `x86_64` with a single-threaded runtime (`thread_local! RefCell<Store>`).
 
 ---
 

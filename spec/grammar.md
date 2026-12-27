@@ -22,6 +22,7 @@ Status:
 | Identifier | `[A-Za-z_][A-Za-z0-9_]*` |
 | Keywords | `fun`, `let`, `var`, `if`, `else`, `while`, `return` |
 | M2 Keywords | `struct`, `for`, `in` |
+| Control Keywords | `break`, `continue` |
 | Type names | `int`, `float`, `bool`, `string` (also keywords in type position) |
 | Integer literal | `[0-9]+` |
 | Float literal | `[0-9]+ '.' [0-9]+` |
@@ -50,9 +51,11 @@ block          := "{" { statement } "}"
 
 statement      := "let" IDENT [ ":" type ] "=" expr
                 | "var" IDENT [ ":" type ] "=" expr
-                | "if" "(" expr ")" block [ "else" block ]
+                | "if" "(" expr ")" block [ "else" ( "if" ... | block ) ]
                 | "while" "(" expr ")" block
                 | "for" IDENT "in" expr block
+                | "break"
+                | "continue"
                 | "return" [ expr ]
                 | lvalue "=" expr
                 | expr                       // expression statement
@@ -173,8 +176,9 @@ sides to be int/float (`==`/`!=` also work for `bool` and `string`).
   place; returns nothing.
 
 ### Control flow
-- `if` requires a `bool` condition; both branches must agree on return behavior.
+- `if` requires a `bool` condition; `else if` chains are supported; both branches must agree on return behavior.
 - `while` requires a `bool` condition.
+- `break` and `continue` are allowed only inside `while` or `for-in` loops (compile error otherwise). Both release heap locals in every scope they leave before jumping (`for-in` `continue` jumps to the index increment step, and `break` releases the snapshotted array handle).
 - `for x in xs { ... }` (M2):
   - `xs` must have type `[T]`.
   - `x` is a fresh immutable binding of type `T`, scoped to the loop body.

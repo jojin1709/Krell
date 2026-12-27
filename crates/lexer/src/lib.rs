@@ -30,6 +30,10 @@ enum RawToken {
     KwStruct,
     #[token("return")]
     KwReturn,
+    #[token("break")]
+    KwBreak,
+    #[token("continue")]
+    KwContinue,
     #[token("int")]
     TypeInt,
     #[token("float")]
@@ -142,6 +146,8 @@ pub enum TokenKind {
     KwIn,
     KwStruct,
     KwReturn,
+    KwBreak,
+    KwContinue,
     TypeInt,
     TypeFloat,
     TypeBool,
@@ -212,6 +218,8 @@ fn to_kind(raw: RawToken) -> TokenKind {
         RawToken::KwIn => TokenKind::KwIn,
         RawToken::KwStruct => TokenKind::KwStruct,
         RawToken::KwReturn => TokenKind::KwReturn,
+        RawToken::KwBreak => TokenKind::KwBreak,
+        RawToken::KwContinue => TokenKind::KwContinue,
         RawToken::TypeInt => TokenKind::TypeInt,
         RawToken::TypeFloat => TokenKind::TypeFloat,
         RawToken::TypeBool => TokenKind::TypeBool,

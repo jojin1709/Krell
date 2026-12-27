@@ -55,8 +55,8 @@ Its real limits:
 
 1. **Reference cycles leak forever.**  
    Any cycle reachable through an array (e.g. `struct Node { children: [Node] }` where a parent is pushed into its own descendant's `children`, or `let a: [[int]] = ...` via structs) keeps `refs >= 1` permanently. `say()` detects cycles and prints `<cycle>`, and `release()` never hangs, **but memory is never reclaimed**.
-2. **Thread safety cost without thread support.**  
-   Every refcount bump locks a global `Mutex<Store>` even though Kestrel programs are single-threaded. If threads/concurrency are added later, plain `refs: i64` under a global mutex becomes a major contention point (would need atomic refcounts or per-thread heaps).
+2. **Single-threaded runtime (`thread_local! RefCell<Store>`).**  
+   Since Task 3, the runtime store lives in a `thread_local!` `RefCell<Store>` (no mutex overhead, and each unit test thread is isolated). Kestrel programs are currently **single-threaded**. If threads/concurrency are added later, plain `refs: i64` under `RefCell` will need atomic refcounts or per-thread heaps with explicit cross-thread message passing.
 3. **Slot-handle indirection overhead.**  
    Handles are `i64` keys in a `HashMap`, so arrays of structs / strings pay hash lookup + mutex lock + retain/release on every element access.
 4. **No cycle leak test in E2E yet.**  

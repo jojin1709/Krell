@@ -361,7 +361,11 @@ fn link_exe(obj_path: &Path, exe_path: &Path) -> Result<(), String> {
     let shim_dir = exe_path
         .parent()
         .ok_or_else(|| "output path has no parent".to_string())?;
-    let shim_path = shim_dir.join("__kestrel_shim.rs");
+    let stem = exe_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out");
+    let shim_path = shim_dir.join(format!("__kestrel_shim_{stem}.rs"));
     let shim = r#"extern "C" {
     fn kestrel_entry();
     fn kestrel_rt_live_count() -> i64;

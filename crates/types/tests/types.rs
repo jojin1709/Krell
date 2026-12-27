@@ -324,3 +324,40 @@ fn review_rejects_missing_return_paths() {
     )
     .is_ok());
 }
+
+#[test]
+fn task4_break_continue_rules_and_else_if() {
+    let err_b = check_src("fun main() {\n    break\n}").unwrap_err();
+    assert!(err_b.message.contains("break"), "got: {}", err_b.message);
+    assert_eq!(err_b.line, 2);
+
+    let err_c = check_src("fun main() {\n    continue\n}").unwrap_err();
+    assert!(err_c.message.contains("continue"), "got: {}", err_c.message);
+    assert_eq!(err_c.line, 2);
+
+    let err_ei = check_src("fun main() {\n    if (false) { } else if (123) { }\n}").unwrap_err();
+    assert!(err_ei.message.contains("bool"), "got: {}", err_ei.message);
+    assert_eq!(err_ei.line, 2);
+
+    assert!(check_src(
+        r#"
+fun main() {
+    var i = 0
+    while (i < 5) {
+        if (i == 1) {
+            i = i + 1
+            continue
+        } else if (i == 3) {
+            break
+        }
+        i = i + 1
+    }
+    for x in [1, 2, 3] {
+        if (x == 2) { continue }
+        if (x == 3) { break }
+    }
+}
+"#
+    )
+    .is_ok());
+}
