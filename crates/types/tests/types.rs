@@ -148,3 +148,132 @@ fun main() {
     assert!(err.message.contains("unknown variable 'x'"));
     assert_eq!(err.line, 7);
 }
+
+#[test]
+fn m2_structs_arrays_len_push_for_in_and_let_contents_mutable() {
+    let src = r#"
+struct Point {
+    x: int,
+    y: int,
+}
+
+struct Node {
+    val: int,
+    children: [Node],
+}
+
+fun bump(p: Point, xs: [int]) {
+    p.x = p.x + 1
+    xs[0] = 99
+    push(xs, 42)
+}
+
+fun main() {
+    let p = Point { y: 2, x: 1 }
+    p.x = 10
+    let xs = [1, 2, 3]
+    xs[1] = 20
+    push(xs, 4)
+    let n = len(xs)
+    say(n)
+    say(p)
+    say(xs)
+
+    let empty: [int] = []
+    push(empty, 7)
+
+    let root = Node { val: 1, children: [] }
+    push(root.children, Node { val: 2, children: [] })
+
+    bump(p, xs)
+
+    for v in xs {
+        say(v)
+    }
+}
+"#;
+    assert!(
+        check_src(src).is_ok(),
+        "unexpected error: {:?}",
+        check_src(src)
+    );
+}
+
+#[test]
+fn m2_empty_array_without_type_is_error() {
+    let src = "fun main() {\n    let xs = []\n}";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("empty array"));
+    assert_eq!(err.line, 2);
+    assert!(err.help.contains("[int]"));
+}
+
+#[test]
+fn m2_array_element_mismatch_and_push_mismatch() {
+    let err1 = check_src("fun main() { let xs = [1, \"two\"] }").unwrap_err();
+    assert!(err1.message.contains("array element has type string"));
+    assert_eq!(err1.line, 1);
+
+    let err2 = check_src("fun main() { let xs = [1] push(xs, \"hi\") }").unwrap_err();
+    assert!(err2.message.contains("cannot push string"));
+    assert_eq!(err2.line, 1);
+}
+
+#[test]
+fn m2_len_and_index_errors() {
+    let err1 = check_src("fun main() { let n = len(5) }").unwrap_err();
+    assert!(err1.message.contains("'len' expects an array"));
+    let err2 = check_src("fun main() { let xs = [1] say(xs[\"a\"]) }").unwrap_err();
+    assert!(err2.message.contains("array index must be an int"));
+    let err3 = check_src("fun main() { let x = 5 say(x[0]) }").unwrap_err();
+    assert!(err3.message.contains("non-array"));
+}
+
+#[test]
+fn m2_struct_field_errors_and_cycles() {
+    let err_missing =
+        check_src("struct P { x: int, y: int }\nfun main() { let p = P { x: 1 } }").unwrap_err();
+    assert!(err_missing.message.contains("missing field"));
+    assert!(err_missing.message.contains('y'));
+    assert_eq!(err_missing.line, 2);
+
+    let err_unknown =
+        check_src("struct P { x: int }\nfun main() { let p = P { x: 1, z: 2 } }").unwrap_err();
+    assert!(err_unknown.message.contains("no field 'z'"));
+    assert_eq!(err_unknown.line, 2);
+
+    let err_dup =
+        check_src("struct P { x: int }\nfun main() { let p = P { x: 1, x: 2 } }").unwrap_err();
+    assert!(err_dup.message.contains("duplicate field 'x'"));
+    assert_eq!(err_dup.line, 2);
+
+    let err_self = check_src("struct A {\n    next: A,\n}\nfun main() {}").unwrap_err();
+    assert!(err_self.message.contains("directly contain itself"));
+    assert_eq!(err_self.line, 2);
+
+    let err_mutual = check_src("struct A { b: B }\nstruct B { a: A }\nfun main() {}").unwrap_err();
+    assert!(err_mutual.message.contains("directly contain itself"));
+}
+
+#[test]
+fn m2_for_in_scoping_and_immutable_loop_var() {
+    let err_non_arr = check_src("fun main() { for x in 5 { say(x) } }").unwrap_err();
+    assert!(err_non_arr.message.contains("expects an array"));
+
+    let err_outside =
+        check_src("fun main() {\n    for x in [1, 2] {\n        say(x)\n    }\n    say(x)\n}")
+            .unwrap_err();
+    assert!(err_outside.message.contains("unknown variable 'x'"));
+    assert_eq!(err_outside.line, 5);
+
+    let err_reassign = check_src("fun main() { for x in [1] { x = 2 } }").unwrap_err();
+    assert!(err_reassign.message.contains("immutable"));
+}
+
+#[test]
+fn m2_let_blocks_name_reassign_only() {
+    let err = check_src("fun main() {\n    let xs = [1, 2]\n    xs = [3, 4]\n}").unwrap_err();
+    assert!(err.message.contains("immutable"));
+    assert_eq!(err.line, 3);
+    assert!(err.help.contains("var"));
+}

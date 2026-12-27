@@ -1,34 +1,44 @@
 //! Kestrel type checker.
 //!
 //! Walks the AST produced by the parser and checks:
-//! - variable declarations (`let` immutable, `var` mutable) and assignments
-//! - type inference for `let`/`var` initializers
+//! - struct definitions (duplicates, unknown field types, direct self-containment cycles)
+//! - variable declarations (`let` immutable name, `var` mutable name) and optional `: type`
+//! - lvalue field/index assignments (allowed through both `let` and `var`, and parameters)
+//! - type inference for `let`/`var`, struct literals, array literals, and contextual empty `[]`
+//! - builtins `say`, `len`, `push`
+//! - `for x in xs { ... }` loops
 //! - arithmetic/comparison operator type rules
 //! - function arity and argument/return type matching
 //! - `if`/`else` branch type agreement and boolean conditions
 //!
-//! The checker never panics; all problems are reported as `Diagnostic`.
+//! The checker never panics; all problems are reported as `Diagnostic` with span and hint.
 
-use parser::{BinOp, Expr, ExprKind, Function, Program, Span, Stmt, StmtKind, TypeName, UnaryOp};
-use std::collections::HashMap;
+use parser::{
+    BinOp, Expr, ExprKind, Function, Program, Span, Stmt, StmtKind, StructDef, TypeName, UnaryOp,
+};
+use std::collections::{HashMap, HashSet};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     Int,
     Float,
     Bool,
     String,
+    Struct(String),
+    Array(Box<Type>),
     None,
 }
 
 impl Type {
-    pub fn name(&self) -> &'static str {
+    pub fn display_name(&self) -> String {
         match self {
-            Type::Int => "int",
-            Type::Float => "float",
-            Type::Bool => "bool",
-            Type::String => "string",
-            Type::None => "no value",
+            Type::Int => "int".to_string(),
+            Type::Float => "float".to_string(),
+            Type::Bool => "bool".to_string(),
+            Type::String => "string".to_string(),
+            Type::Struct(name) => name.clone(),
+            Type::Array(inner) => format!("[{}]", inner.display_name()),
+            Type::None => "no value".to_string(),
         }
     }
 }
@@ -60,9 +70,16 @@ struct FnCtx {
     inferred: Option<Type>,
 }
 
+struct StructInfo {
+    fields: HashMap<String, (Type, Span)>,
+    order: Vec<String>,
+}
+
 struct Checker {
     scopes: Vec<HashMap<String, Binding>>,
     funcs: HashMap<String, Function>,
+    struct_defs: Vec<StructDef>,
+    structs: HashMap<String, StructInfo>,
 }
 
 impl Checker {
@@ -74,24 +91,126 @@ impl Checker {
         Checker {
             scopes: vec![HashMap::new()],
             funcs,
+            struct_defs: program.structs.clone(),
+            structs: HashMap::new(),
         }
     }
 
-    fn type_of_type_name(t: &TypeName) -> Type {
+    fn resolve_type(&self, t: &TypeName, span: Span) -> Result<Type, Diagnostic> {
         match t {
-            TypeName::Int => Type::Int,
-            TypeName::Float => Type::Float,
-            TypeName::Bool => Type::Bool,
-            TypeName::String => Type::String,
-            TypeName::Named(_) | TypeName::Array(_) => Type::None,
+            TypeName::Int => Ok(Type::Int),
+            TypeName::Float => Ok(Type::Float),
+            TypeName::Bool => Ok(Type::Bool),
+            TypeName::String => Ok(Type::String),
+            TypeName::Named(name) => {
+                if self.structs.contains_key(name) {
+                    Ok(Type::Struct(name.clone()))
+                } else {
+                    Err(diag(
+                        span,
+                        format!("unknown type '{}'", name),
+                        "Define this struct with `struct Name { ... }` or check the spelling.",
+                    ))
+                }
+            }
+            TypeName::Array(inner) => {
+                let inner_ty = self.resolve_type(inner, span)?;
+                Ok(Type::Array(Box::new(inner_ty)))
+            }
         }
+    }
+
+    fn register_structs(&mut self) -> Result<(), Diagnostic> {
+        // Pass 1: register struct names so forward references and `[Node]` work.
+        for sd in &self.struct_defs {
+            if self.structs.contains_key(&sd.name) {
+                return Err(diag(
+                    sd.name_span,
+                    format!("struct '{}' is already defined", sd.name),
+                    "Use a unique name for each struct definition.",
+                ));
+            }
+            self.structs.insert(
+                sd.name.clone(),
+                StructInfo {
+                    fields: HashMap::new(),
+                    order: Vec::new(),
+                },
+            );
+        }
+
+        // Pass 2: resolve field types and reject duplicate field names.
+        for sd in &self.struct_defs {
+            let mut fields = HashMap::new();
+            let mut order = Vec::new();
+            for field in &sd.fields {
+                if fields.contains_key(&field.name) {
+                    return Err(diag(
+                        field.span,
+                        format!("duplicate field '{}' in struct '{}'", field.name, sd.name),
+                        "Each field in a struct must have a unique name.",
+                    ));
+                }
+                let ty = self.resolve_type(&field.ty, field.span)?;
+                fields.insert(field.name.clone(), (ty, field.span));
+                order.push(field.name.clone());
+            }
+            if let Some(info) = self.structs.get_mut(&sd.name) {
+                info.fields = fields;
+                info.order = order;
+            }
+        }
+
+        // Pass 3: reject direct self-containment cycles (direct struct fields only;
+        // indirect recursion through `[T]` is allowed).
+        let mut visiting = HashSet::new();
+        let mut visited = HashSet::new();
+        let names: Vec<String> = self.struct_defs.iter().map(|s| s.name.clone()).collect();
+        for name in &names {
+            self.check_struct_cycle(name, &mut visiting, &mut visited)?;
+        }
+        Ok(())
+    }
+
+    fn check_struct_cycle(
+        &self,
+        name: &str,
+        visiting: &mut HashSet<String>,
+        visited: &mut HashSet<String>,
+    ) -> Result<(), Diagnostic> {
+        if visited.contains(name) {
+            return Ok(());
+        }
+        visiting.insert(name.to_string());
+        if let Some(info) = self.structs.get(name) {
+            for fname in &info.order {
+                if let Some((Type::Struct(target), span)) = info.fields.get(fname) {
+                    if visiting.contains(target) {
+                        return Err(diag(
+                            *span,
+                            format!(
+                                "struct '{}' cannot directly contain itself (via field '{}')",
+                                name, fname
+                            ),
+                            "Wrap the recursive field in an array (e.g. `[Node]`) instead.",
+                        ));
+                    }
+                    self.check_struct_cycle(target, visiting, visited)?;
+                }
+            }
+        }
+        visiting.remove(name);
+        visited.insert(name.to_string());
+        Ok(())
     }
 
     fn check_program(&mut self) -> Result<(), Diagnostic> {
+        self.register_structs()?;
         let names: Vec<String> = self.funcs.keys().cloned().collect();
         for name in names {
-            let f = self.funcs.get(&name).unwrap().clone();
-            self.check_function(&f)?;
+            if let Some(f) = self.funcs.get(&name).cloned() {
+                self.check_function(&f)?;
+            }
         }
         if !self.funcs.contains_key("main") {
             return Err(Diagnostic {
@@ -127,22 +246,25 @@ impl Checker {
     fn check_function(&mut self, f: &Function) -> Result<(), Diagnostic> {
         self.scopes.clear();
         self.scopes.push(HashMap::new());
-        for (name, ty, _) in &f.params {
+        for (name, ty, sp) in &f.params {
+            let resolved = self.resolve_type(ty, *sp)?;
             self.declare(
                 name.clone(),
                 Binding {
-                    ty: Self::type_of_type_name(ty),
+                    ty: resolved,
                     mutable: false,
                 },
             );
         }
-        let declared = f.ret.as_ref().map(Self::type_of_type_name);
+        let declared = match f.ret.as_ref() {
+            Some(t) => Some(self.resolve_type(t, f.name_span)?),
+            None => None,
+        };
         let mut ctx = FnCtx {
             declared,
             inferred: None,
         };
         self.check_block(&f.body, &mut ctx)?;
-        let _ = declared; // return completeness is not enforced in milestone 1
         Ok(())
     }
 
@@ -156,60 +278,62 @@ impl Checker {
         Ok(last)
     }
 
+    fn check_binding_decl(
+        &mut self,
+        name: &str,
+        ann: Option<&TypeName>,
+        expr: &Expr,
+        mutable: bool,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let expected = match ann {
+            Some(tn) => Some(self.resolve_type(tn, span)?),
+            None => None,
+        };
+        let t = self.check_expr_expect(expr, expected.as_ref())?;
+        if t == Type::None {
+            return Err(diag(
+                expr.span,
+                "cannot bind a void value to a variable",
+                "This expression does not produce a value.",
+            ));
+        }
+        if let Some(exp) = &expected {
+            if exp != &t {
+                return Err(diag(
+                    expr.span,
+                    format!(
+                        "type mismatch for '{}': expected {}, found {}",
+                        name,
+                        exp.display_name(),
+                        t.display_name()
+                    ),
+                    "Change the initializer or the type annotation so they match.",
+                ));
+            }
+        }
+        if self.scopes.last().is_some_and(|sc| sc.contains_key(name)) {
+            return Err(diag(
+                span,
+                format!("variable '{}' is already declared in this scope", name),
+                "Use a different name, or assign to the existing variable.",
+            ));
+        }
+        self.declare(name.to_string(), Binding { ty: t, mutable });
+        Ok(())
+    }
+
     fn check_stmt(&mut self, s: &Stmt, ctx: &mut FnCtx) -> Result<Option<Type>, Diagnostic> {
         match &s.kind {
-            StmtKind::Let { name, expr, .. } => {
-                let t = self.check_expr(expr)?;
-                if t == Type::None {
-                    return Err(diag(
-                        expr.span,
-                        "cannot bind a void value to a variable",
-                        "This expression does not produce a value.",
-                    ));
-                }
-                if self.scopes.last().is_some_and(|sc| sc.contains_key(name)) {
-                    return Err(diag(
-                        s.span,
-                        format!("variable '{}' is already declared in this scope", name),
-                        "Use a different name, or assign to the existing variable.",
-                    ));
-                }
-                self.declare(
-                    name.clone(),
-                    Binding {
-                        ty: t,
-                        mutable: false,
-                    },
-                );
+            StmtKind::Let { name, ty, expr } => {
+                self.check_binding_decl(name, ty.as_ref(), expr, false, s.span)?;
                 Ok(None)
             }
-            StmtKind::VarDecl { name, expr, .. } => {
-                let t = self.check_expr(expr)?;
-                if t == Type::None {
-                    return Err(diag(
-                        expr.span,
-                        "cannot bind a void value to a variable",
-                        "This expression does not produce a value.",
-                    ));
-                }
-                if self.scopes.last().is_some_and(|sc| sc.contains_key(name)) {
-                    return Err(diag(
-                        s.span,
-                        format!("variable '{}' is already declared in this scope", name),
-                        "Use a different name, or assign to the existing variable.",
-                    ));
-                }
-                self.declare(
-                    name.clone(),
-                    Binding {
-                        ty: t,
-                        mutable: true,
-                    },
-                );
+            StmtKind::VarDecl { name, ty, expr } => {
+                self.check_binding_decl(name, ty.as_ref(), expr, true, s.span)?;
                 Ok(None)
             }
             StmtKind::Assign { name, expr } => {
-                let t = self.check_expr(expr)?;
                 let Some(b) = self.lookup(name) else {
                     return Err(diag(
                         s.span,
@@ -221,20 +345,39 @@ impl Checker {
                     return Err(diag(
                         s.span,
                         format!("'{}' is immutable and cannot be assigned", name),
-                        "Use `var` instead of `let` if you need to change it.",
+                        "Use `var` instead of `let` if you need to reassign this variable name.",
                     ));
                 }
-                let bty = b.ty;
+                let bty = b.ty.clone();
+                let t = self.check_expr_expect(expr, Some(&bty))?;
                 if bty != t {
                     return Err(diag(
                         expr.span,
                         format!(
                             "cannot assign {} to variable '{}' of type {}",
-                            t.name(),
+                            t.display_name(),
                             name,
-                            bty.name()
+                            bty.display_name()
                         ),
                         "Make sure the new value has the same type as the variable.",
+                    ));
+                }
+                Ok(None)
+            }
+            StmtKind::AssignPath { target, expr } => {
+                // Allowed on both `let` and `var` bindings (and function parameters):
+                // `let`/`var` only restricts reassigning the variable name itself.
+                let target_ty = self.check_expr(target)?;
+                let rhs_ty = self.check_expr_expect(expr, Some(&target_ty))?;
+                if target_ty != rhs_ty {
+                    return Err(diag(
+                        expr.span,
+                        format!(
+                            "cannot assign {} to target of type {}",
+                            rhs_ty.display_name(),
+                            target_ty.display_name()
+                        ),
+                        "Make sure the assigned value matches the field or element type.",
                     ));
                 }
                 Ok(None)
@@ -252,7 +395,7 @@ impl Checker {
                 if ct != Type::Bool {
                     return Err(diag(
                         cond.span,
-                        format!("'if' condition must be a bool, found {}", ct.name()),
+                        format!("'if' condition must be a bool, found {}", ct.display_name()),
                         "Use a comparison like `x == 1` or a bool value.",
                     ));
                 }
@@ -265,8 +408,8 @@ impl Checker {
                                 s.span,
                                 format!(
                                     "'if' branches return different types ({} and {})",
-                                    a.name(),
-                                    b.name()
+                                    a.display_name(),
+                                    b.display_name()
                                 ),
                                 "Make both branches return the same type.",
                             ));
@@ -280,50 +423,77 @@ impl Checker {
                 if ct != Type::Bool {
                     return Err(diag(
                         cond.span,
-                        format!("'while' condition must be a bool, found {}", ct.name()),
+                        format!(
+                            "'while' condition must be a bool, found {}",
+                            ct.display_name()
+                        ),
                         "Use a comparison like `i < 10`.",
                     ));
                 }
                 self.check_block(body, ctx)?;
                 Ok(None)
             }
-            StmtKind::AssignPath { .. } | StmtKind::ForIn { .. } => Err(diag(
-                s.span,
-                "structs and arrays are not supported in the type checker yet",
-                "Milestone 2 type checking will be added in the next step.",
-            )),
+            StmtKind::ForIn {
+                var_name,
+                iterable,
+                body,
+                ..
+            } => {
+                let it = self.check_expr(iterable)?;
+                let Type::Array(elem_ty) = it else {
+                    return Err(diag(
+                        iterable.span,
+                        format!("'for-in' expects an array, found {}", it.display_name()),
+                        "Loop over an array value like `for x in items { ... }`.",
+                    ));
+                };
+                self.push_scope();
+                self.declare(
+                    var_name.clone(),
+                    Binding {
+                        ty: *elem_ty,
+                        mutable: false,
+                    },
+                );
+                for st in body {
+                    self.check_stmt(st, ctx)?;
+                }
+                self.pop_scope();
+                Ok(None)
+            }
             StmtKind::Return { expr } => {
+                let expected = ctx.declared.as_ref().or(ctx.inferred.as_ref()).cloned();
                 let t = if let Some(e) = expr {
-                    self.check_expr(e)?
+                    self.check_expr_expect(e, expected.as_ref())?
                 } else {
                     Type::None
                 };
-                if let Some(declared) = ctx.declared {
-                    if t != declared {
+                if let Some(declared) = &ctx.declared {
+                    if &t != declared {
                         return Err(diag(
                             s.span,
                             format!(
                                 "return type mismatch: expected {}, found {}",
-                                declared.name(),
-                                t.name()
+                                declared.display_name(),
+                                t.display_name()
                             ),
                             "Make the returned value match the function's declared return type.",
                         ));
                     }
-                } else if let Some(inf) = ctx.inferred {
-                    if inf != t {
+                } else if let Some(inf) = &ctx.inferred {
+                    if inf != &t {
                         return Err(diag(
                             s.span,
                             format!(
                                 "return type mismatch: expected {}, found {}",
-                                inf.name(),
-                                t.name()
+                                inf.display_name(),
+                                t.display_name()
                             ),
                             "All return statements in a function must return the same type.",
                         ));
                     }
                 } else {
-                    ctx.inferred = Some(t);
+                    ctx.inferred = Some(t.clone());
                 }
                 Ok(Some(t))
             }
@@ -331,28 +501,191 @@ impl Checker {
     }
 
     fn check_expr(&mut self, e: &Expr) -> Result<Type, Diagnostic> {
+        self.check_expr_expect(e, None)
+    }
+
+    fn check_expr_expect(&mut self, e: &Expr, expected: Option<&Type>) -> Result<Type, Diagnostic> {
         match &e.kind {
             ExprKind::Int(_) => Ok(Type::Int),
             ExprKind::Float(_) => Ok(Type::Float),
             ExprKind::Str(_) => Ok(Type::String),
             ExprKind::Bool(_) => Ok(Type::Bool),
-            ExprKind::StructLit { .. }
-            | ExprKind::ArrayLit { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::Index { .. } => Err(diag(
-                e.span,
-                "structs and arrays are not supported in the type checker yet",
-                "Milestone 2 type checking will be added in the next step.",
-            )),
             ExprKind::Var(name) => {
                 if let Some(b) = self.lookup(name) {
-                    return Ok(b.ty);
+                    return Ok(b.ty.clone());
                 }
                 Err(diag(
                     e.span,
                     format!("unknown variable '{}'", name),
                     "Declare it with `let` or `var` before using it.",
                 ))
+            }
+            ExprKind::StructLit { name, fields } => {
+                if !self.structs.contains_key(name) {
+                    return Err(diag(
+                        e.span,
+                        format!("unknown struct '{}'", name),
+                        "Define this struct with `struct Name { ... }` or check the spelling.",
+                    ));
+                }
+                let expected_fields: HashMap<String, Type> = self.structs[name]
+                    .fields
+                    .iter()
+                    .map(|(k, (t, _))| (k.clone(), t.clone()))
+                    .collect();
+                let order = self.structs[name].order.clone();
+                let mut seen = HashSet::new();
+                for (fname, fexpr, fspan) in fields {
+                    if !seen.insert(fname.clone()) {
+                        return Err(diag(
+                            *fspan,
+                            format!("duplicate field '{}' in struct '{}' literal", fname, name),
+                            "Specify each field only once.",
+                        ));
+                    }
+                    let Some(expected_ty) = expected_fields.get(fname) else {
+                        return Err(diag(
+                            *fspan,
+                            format!("struct '{}' has no field '{}'", name, fname),
+                            "Check the field name in the struct definition.",
+                        ));
+                    };
+                    let got_ty = self.check_expr_expect(fexpr, Some(expected_ty))?;
+                    if &got_ty != expected_ty {
+                        return Err(diag(
+                            fexpr.span,
+                            format!(
+                                "field '{}' of struct '{}' has type {}, found {}",
+                                fname,
+                                name,
+                                expected_ty.display_name(),
+                                got_ty.display_name()
+                            ),
+                            "Pass a value matching the field's declared type.",
+                        ));
+                    }
+                }
+                let missing: Vec<String> =
+                    order.into_iter().filter(|f| !seen.contains(f)).collect();
+                if !missing.is_empty() {
+                    return Err(diag(
+                        e.span,
+                        format!(
+                            "missing field(s) in struct '{}' literal: {}",
+                            name,
+                            missing.join(", ")
+                        ),
+                        "Provide a value for every field of the struct.",
+                    ));
+                }
+                Ok(Type::Struct(name.clone()))
+            }
+            ExprKind::ArrayLit { elements } => {
+                if elements.is_empty() {
+                    if let Some(Type::Array(inner)) = expected {
+                        return Ok(Type::Array(inner.clone()));
+                    }
+                    return Err(diag(
+                        e.span,
+                        "cannot infer type of empty array '[]'",
+                        "Add a type annotation, like `let xs: [int] = []`.",
+                    ));
+                }
+                let expected_elem = match expected {
+                    Some(Type::Array(inner)) => Some(inner.as_ref()),
+                    _ => None,
+                };
+                let elem_ty = match expected_elem {
+                    Some(exp) => {
+                        let t0 = self.check_expr_expect(&elements[0], Some(exp))?;
+                        if &t0 != exp {
+                            return Err(diag(
+                                elements[0].span,
+                                format!(
+                                    "array element has type {}, expected {}",
+                                    t0.display_name(),
+                                    exp.display_name()
+                                ),
+                                "All elements in an array must have the same type.",
+                            ));
+                        }
+                        exp.clone()
+                    }
+                    None => {
+                        let t0 = self.check_expr(&elements[0])?;
+                        if t0 == Type::None {
+                            return Err(diag(
+                                elements[0].span,
+                                "cannot store a void value in an array",
+                                "Each array element must produce a value.",
+                            ));
+                        }
+                        t0
+                    }
+                };
+                for elem in &elements[1..] {
+                    let t = self.check_expr_expect(elem, Some(&elem_ty))?;
+                    if t != elem_ty {
+                        return Err(diag(
+                            elem.span,
+                            format!(
+                                "array element has type {}, expected {}",
+                                t.display_name(),
+                                elem_ty.display_name()
+                            ),
+                            "All elements in an array must have the same type.",
+                        ));
+                    }
+                }
+                Ok(Type::Array(Box::new(elem_ty)))
+            }
+            ExprKind::Field { object, name } => {
+                let ot = self.check_expr(object)?;
+                let Type::Struct(sname) = ot else {
+                    return Err(diag(
+                        e.span,
+                        format!(
+                            "cannot access field '{}' on non-struct type {}",
+                            name,
+                            ot.display_name()
+                        ),
+                        "Field access `.name` only works on struct values.",
+                    ));
+                };
+                let Some(info) = self.structs.get(&sname) else {
+                    return Err(diag(
+                        e.span,
+                        format!("unknown struct '{}'", sname),
+                        "Define this struct before accessing its fields.",
+                    ));
+                };
+                let Some((fty, _)) = info.fields.get(name) else {
+                    return Err(diag(
+                        e.span,
+                        format!("struct '{}' has no field '{}'", sname, name),
+                        "Check the field name in the struct definition.",
+                    ));
+                };
+                Ok(fty.clone())
+            }
+            ExprKind::Index { object, index } => {
+                let ot = self.check_expr(object)?;
+                let Type::Array(elem_ty) = ot else {
+                    return Err(diag(
+                        e.span,
+                        format!("cannot index into non-array type {}", ot.display_name()),
+                        "Indexing `xs[i]` only works on array values.",
+                    ));
+                };
+                let it = self.check_expr(index)?;
+                if it != Type::Int {
+                    return Err(diag(
+                        index.span,
+                        format!("array index must be an int, found {}", it.display_name()),
+                        "Use an integer expression for the array index.",
+                    ));
+                }
+                Ok(*elem_ty)
             }
             ExprKind::Unary { op, operand } => {
                 let t = self.check_expr(operand)?;
@@ -363,7 +696,7 @@ impl Checker {
                         } else {
                             Err(diag(
                                 e.span,
-                                format!("'-' expects a number, found {}", t.name()),
+                                format!("'-' expects a number, found {}", t.display_name()),
                                 "Use '-' only on int or float values.",
                             ))
                         }
@@ -374,7 +707,7 @@ impl Checker {
                         } else {
                             Err(diag(
                                 e.span,
-                                format!("'!' expects a bool, found {}", t.name()),
+                                format!("'!' expects a bool, found {}", t.display_name()),
                                 "Use '!' only on bool values.",
                             ))
                         }
@@ -396,8 +729,8 @@ impl Checker {
                                 e.span,
                                 format!(
                                     "operator '+' requires two ints, two floats or two strings, found {} and {}",
-                                    lt.name(),
-                                    rt.name()
+                                    lt.display_name(),
+                                    rt.display_name()
                                 ),
                                 "Use matching types on both sides of '+'.",
                             ))
@@ -413,8 +746,8 @@ impl Checker {
                                 e.span,
                                 format!(
                                     "arithmetic operator requires two ints or two floats, found {} and {}",
-                                    lt.name(),
-                                    rt.name()
+                                    lt.display_name(),
+                                    rt.display_name()
                                 ),
                                 "Use matching numeric types on both sides.",
                             ))
@@ -424,8 +757,22 @@ impl Checker {
                         if lt != rt {
                             return Err(diag(
                                 e.span,
-                                format!("cannot compare {} and {}", lt.name(), rt.name()),
+                                format!(
+                                    "cannot compare {} and {}",
+                                    lt.display_name(),
+                                    rt.display_name()
+                                ),
                                 "Compare values of the same type.",
+                            ));
+                        }
+                        if matches!(lt, Type::Struct(_) | Type::Array(_)) {
+                            return Err(diag(
+                                e.span,
+                                format!(
+                                    "cannot compare {} values with '==' or '!='",
+                                    lt.display_name()
+                                ),
+                                "Compare individual fields or elements instead.",
                             ));
                         }
                         Ok(Type::Bool)
@@ -440,8 +787,8 @@ impl Checker {
                                 e.span,
                                 format!(
                                     "comparison requires two ints or two floats, found {} and {}",
-                                    lt.name(),
-                                    rt.name()
+                                    lt.display_name(),
+                                    rt.display_name()
                                 ),
                                 "Compare numbers of the same type.",
                             ))
@@ -468,7 +815,65 @@ impl Checker {
                             "Call it like `say(value)`.",
                         ));
                     }
-                    self.check_expr(&args[0])?;
+                    let at = self.check_expr(&args[0])?;
+                    if at == Type::None {
+                        return Err(diag(
+                            args[0].span,
+                            "cannot pass a void value to 'say'",
+                            "Pass a value like an int, string, struct, or array.",
+                        ));
+                    }
+                    return Ok(Type::None);
+                }
+                if name == "len" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'len' expects 1 argument, found {}", args.len()),
+                            "Call it like `len(items)`.",
+                        ));
+                    }
+                    let at = self.check_expr(&args[0])?;
+                    if !matches!(at, Type::Array(_)) {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'len' expects an array, found {}", at.display_name()),
+                            "Pass an array value to `len(...)`.",
+                        ));
+                    }
+                    return Ok(Type::Int);
+                }
+                if name == "push" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'push' expects 2 arguments, found {}", args.len()),
+                            "Call it like `push(items, value)`.",
+                        ));
+                    }
+                    let arr_ty = self.check_expr(&args[0])?;
+                    let Type::Array(elem_ty) = arr_ty else {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "first argument to 'push' must be an array, found {}",
+                                arr_ty.display_name()
+                            ),
+                            "Call it like `push(items, value)`.",
+                        ));
+                    };
+                    let val_ty = self.check_expr_expect(&args[1], Some(&elem_ty))?;
+                    if val_ty != *elem_ty {
+                        return Err(diag(
+                            args[1].span,
+                            format!(
+                                "cannot push {} into array of {}",
+                                val_ty.display_name(),
+                                elem_ty.display_name()
+                            ),
+                            "Push a value that matches the array's element type.",
+                        ));
+                    }
                     return Ok(Type::None);
                 }
                 let f = self.funcs.get(&name).cloned().ok_or_else(|| {
@@ -491,8 +896,8 @@ impl Checker {
                     ));
                 }
                 for (i, arg) in args.iter().enumerate() {
-                    let at = self.check_expr(arg)?;
-                    let pt = Self::type_of_type_name(&f.params[i].1);
+                    let pt = self.resolve_type(&f.params[i].1, f.params[i].2)?;
+                    let at = self.check_expr_expect(arg, Some(&pt))?;
                     if at != pt {
                         return Err(diag(
                             arg.span,
@@ -500,16 +905,17 @@ impl Checker {
                                 "argument {} to '{}' has type {}, expected {}",
                                 i + 1,
                                 name,
-                                at.name(),
-                                pt.name()
+                                at.display_name(),
+                                pt.display_name()
                             ),
                             "Pass a value of the expected type.",
                         ));
                     }
                 }
-                Ok(f.ret
-                    .map(|t| Self::type_of_type_name(&t))
-                    .unwrap_or(Type::None))
+                match f.ret.as_ref() {
+                    Some(t) => self.resolve_type(t, f.name_span),
+                    None => Ok(Type::None),
+                }
             }
         }
     }

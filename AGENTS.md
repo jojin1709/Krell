@@ -37,6 +37,7 @@
 - 2026-12-27: Milestone 2 design finalized and committed in `spec/grammar.md`, `docs/PLAN.md`, and `docs/DESIGN.md` (`let`/`var` only guards name reassignment; iterative release with 100k-deep test; direct struct self-containment rejected; `say()` prints structs/arrays cycle-safely).
 - 2026-12-27: Milestone 2 (`lexer`): added `struct`, `for`, `in`, `[`, `]`, `.` tokens (plus `kind_name` entries in `parser` so the workspace builds cleanly) and 2 new lexer unit tests. All checks pass (45 tests).
 - 2026-12-27: Milestone 2 (`parser`): added `StructDef`/`StructField`, `TypeName::Named`/`Array`, optional `: type` on `let`/`var`, `StmtKind::AssignPath`, `StmtKind::ForIn`, `ExprKind::StructLit`/`ArrayLit`/`Field`/`Index`, `allow_struct_lit` disambiguation (`if x { ... }` vs `Point { ... }`), lvalue validation, and `MAX_DEPTH = 128` nesting guard. Added minimal exhaustive match arms in `types` and `ir` so workspace builds cleanly. 5 new parser tests (50 tests total). All checks pass.
+- 2026-12-27: Milestone 2 (`types`): added `Type::Struct`/`Array`, struct registration (duplicate struct/field/unknown type), direct self-containment cycle detection (allowing `[Node]` indirection), struct literal validation, homogeneous array checking + contextual empty `[]`, field/index read & write, `let` blocking name reassignment only (contents mutable through `let`/`var`/params), `len`/`push`/`say` builtins, `for-in` scoping & immutable loop var, and spanned diagnostics with hints. 7 new tests (57 tests total). All checks pass.
 
 ## Notes / deviations
 
