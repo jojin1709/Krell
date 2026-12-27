@@ -1,206 +1,101 @@
-# Kestrel Design Notes (Milestone 1, crates: ir, codegen, runtime, cli)
+# Kestrel Design Notes
 
-This document records the design decisions for the remaining crates. It is a
-working document; the code in those crates must match it.
+This document reflects the **current Milestone 1 implementation** and the
+approved **Milestone 2 design** (structs and arrays).
 
-## Shared representation
+## Value representation (current Milestone 1 + Milestone 2)
 
-- The IR is a linear instruction list (a stack machine). Each instruction
-  consumes operands from a value stack and produces results.
-- Values are untyped `i64` stack slots. Their static types were already
-  established by the type checker, so no runtime type checks are needed.
-- Strings are interned: the IR carries `PushStr(usize)` where the `usize`
-  indexes a global string table (built during IR construction).
-- Variables are slots: `GetVar(i)` pushes the variable's current value;
-  `SetVar(i)` stores the top of the stack into variable slot `i`.
+- **Primitives (`int`, `float`, `bool`)**: native Cranelift values (`i64`, `f64`,
+  `i64`). No runtime boxing, no heap allocation, no refcounting.
+- **Heap values (`string` in M1; `string`, `struct`, `[T]` in M2)**: `i64`
+  handles into the runtime's reference-counted `Store`. Handle `0` is reserved
+  as null/empty (`retain(0)` and `release(0)` are no-ops).
+- **Ownership**:
+  - `let`/`var` controls **reassigning the variable name only** (`x = v`
+    requires `var`). Array and struct contents are mutable through both `let`
+    and `var` bindings, including function parameters.
+  - Producers return owned refs (+1). Reads of heap values retain (+1).
+    Stores consume the new value and release the old value (so self-assignment
+    `a = a`, `a[0] = a[0]`, `p.x = p.x` is safe).
+  - `Pop` releases discarded heap values. `Return`/`ReturnVoid` release all
+    live heap local slots (including parameters). M2 also releases block-local
+    heap variables at block exit.
+  - M2 frees nested objects **iteratively** using an explicit `Vec<i64>` work
+    stack (never recursion), so a 100,000-deep chain frees without overflowing
+    the stack.
 
-## IR instruction set
+## Crate-by-crate design
 
-```rust
-pub enum Instr {
-    PushInt(i64),
-    PushFloat(f64),
-    PushBool(bool),
-    PushStr(usize),
-    BinOp(BinOp),      // pops 2 (rhs, lhs), pushes 1
-    Concat,            // pops 2 string values, pushes 1 (concatenated string)
-    Neg,               // pops 1, pushes 1
-    Not,               // pops 1 (bool), pushes 1
-    Call { func: String, nargs: usize }, // args are on the stack; pushes 1 (0 for void)
-    Jump(usize),       // unconditional jump to instruction index
-    JumpIfFalse(usize), // pops condition (bool), jumps if false
-    SetVar(usize),     // pops 1, stores into var slot
-    GetVar(usize),     // pushes var slot value
-}
-```
+### `crates/lexer`
+- Uses the `logos` crate for tokenization with manual `/* ... */` block-comment
+  handling and `line`/`col` tracking.
+- M2 adds keywords `struct`, `for`, `in` and symbols `[`, `]`, `.`.
 
-`Concat` is emitted only when the two operands are not statically known
-string values; when they are known (see below) the IR folds the
-concatenation into a new interned string.
+### `crates/parser`
+- Handwritten recursive descent parser with Pratt expression parsing.
+- AST carries `Span { line, col }` on expressions and statements. Never panics
+  on bad input; returns `Diagnostic`.
+- M2 adds `StructDef`, `TypeName::Named`/`Array`, optional `: type` on
+  `let`/`var`, `StmtKind::ForIn`, lvalue assignment targets, `StructLit`,
+  `ArrayLit`, `Field`, and `Index`.
 
-## IR construction (crates/ir)
+### `crates/types`
+- Walks the AST with lexical block scoping (`scopes: Vec<HashMap<String, Binding>>`).
+- Checks bindings, inference, operators, function arity/types, return types,
+  and `if`/`while` conditions. All errors carry `Span`.
+- M2 adds `Type::Struct(String)` and `Type::Array(Box<Type>)`, struct cycle
+  checking (reject direct self-containment `struct A { next: A }` and direct
+  cycles without array indirection), homogeneous arrays, `len`/`push` builtins,
+  `for-in`, and `say()` accepting structs and arrays.
 
-`lower(program) -> Result<Program, String>` where `Program` contains a
-`string_table: Vec<String>` and `functions: Vec<FunctionInstr>` each with
-`params: Vec<usize>` (var slots for parameters) and `instrs: Vec<Instr>`.
+### `crates/ir`
+- Linear stack-machine IR lowered from the AST.
+- `Program { string_table, functions }` (M2 adds `source_file` and struct
+  layouts).
+- `FunctionInstr { name, params, param_types, ret, instrs, nlocals, local_types }`
+  (M2 adds parallel `lines: Vec<usize>`).
+- Current M1 instructions: `PushInt`, `PushFloat`, `PushBool`, `PushStr`,
+  `BinOp`, `Concat`, `Neg`, `Not`, `Call`, `Jump`, `JumpIfFalse`, `SetVar`,
+  `GetVar`, `Pop`, `Return`, `ReturnVoid`.
+- Folds `+` on compile-time-known strings into a single interned `PushStr`.
+- M2 adds struct/array opcodes, `Release`, `for-in` lowering (snapshot array
+  handle and initial `len`), and block-exit cleanup.
 
-Construction rules:
-- Walk statements in order; maintain `env: HashMap<String, usize>` mapping
-  variable names to var slots, and `known: HashMap<String, Option<usize>>`
-  mapping variable names to their known string value (index) when the
-  value is a compile-time-known string; otherwise `None`.
-- `let x = e` / `var x = e`: emit code for `e` (leaving one value on the
-  stack), then `SetVar(slot(x))`. Infer the slot from a counter.
-- Assignment `x = e`: emit code for `e`, then `SetVar(slot(x))`.
-- Expression statement: emit code for the expression (discard result).
-- `if (c) A else B`: emit cond code, `JumpIfFalse(else_label)`,
-  code(A), `Jump(end)`, `else_label:`, code(B), `end:`.
-- `while (c) B`: `start:`, code(c), `JumpIfFalse(end)`, code(B),
-  `Jump(start)`, `end:`.
-- Binary/unary operator expressions: emit operand code(s) in order, then
-  the operator instruction. For `+` on two string values that are both
-  known, fold to a new interned string (push `PushStr(new_index)`) and do
-  not emit `Concat`.
-- Function calls: emit argument code(s), then `Call { func, nargs }`.
-- String literals: intern them into the string table; `PushStr(index)`.
+### `crates/runtime`
+- Rust `staticlib` (`libkestrel_runtime.a`) exposing `#[no_mangle] pub extern "C"`
+  functions.
+- Current M1 exports:
+  - `kestrel_rt_new_string(ptr: i64, len: i64) -> i64`
+  - `kestrel_rt_str_retain(h: i64)`
+  - `kestrel_rt_str_release(h: i64)`
+  - `kestrel_rt_concat(a: i64, b: i64) -> i64` (consumes both inputs)
+  - `kestrel_rt_str_eq(a: i64, b: i64) -> i64`
+  - `kestrel_rt_say_int(v: i64)`
+  - `kestrel_rt_say_float(v: f64)`
+  - `kestrel_rt_say_bool(v: i64)`
+  - `kestrel_rt_say_string(h: i64)`
+- M2 unifies `Store` with `HeapObj::{Str, Array, Struct}` and `StructMeta`
+  (`name`, `field_names`, `field_kinds: Vec<ValKind>`), iterative release via
+  explicit work stack, cycle-safe `say` formatting (`[1, 2, 3]`,
+  `Point { x: 1, y: 2 }`, `<cycle>`), array/struct helpers, and friendly
+  `panic_div_zero` / `panic_oob` helpers that print `runtime error at <file>:<line>`
+  to `stderr` and call `std::process::exit(1)`.
 
-The IR crate will also provide a small interpreter used by tests to verify
-the instruction semantics (stack effects, jumps, SetVar/GetVar).
+### `crates/codegen`
+- Uses `cranelift-codegen`, `cranelift-frontend`, `cranelift-module`, and
+  `cranelift-object` to emit a native Windows COFF object (`x86_64`) exporting
+  `kestrel_entry`.
+- String literals are emitted as local read-only data symbols (`__kstr_<i>`).
+- Functions use `CallConv::WindowsFastcall`.
+- M2 embeds `__kestrel_src_file`, checks int `/` and `%` (`rhs == 0`,
+  `i64::MIN / -1` / `% -1`) and float `/` (`rhs == 0.0`), and lowers struct/array
+  opcodes with the retain/release ownership rules above.
 
-## Runtime (crates/runtime)
-
-The runtime is a Rust staticlib exposing extern "C" functions with
-i64-based signatures (one i64 in, one i64 out unless noted):
-
-- `kestrel_rt_new_int(i64) -> i64`
-- `kestrel_rt_new_float(i64) -> i64`   (f64 bits passed as i64)
-- `kestrel_rt_new_bool(i64) -> i64`
-- `kestrel_rt_new_string(i64, i64) -> i64`  (ptr, len)
-- `kestrel_rt_concat(i64, i64) -> i64`  (string index, string index -> new string index)
-- `kestrel_rt_binop(i64, i64, i64) -> i64` (op code, lhs, rhs) where op
-  codes: 0 add, 1 sub, 2 mul, 3 div, 4 rem, 5 eq, 6 ne, 7 lt, 8 le, 9 gt, 10 ge
-- `kestrel_rt_neg(i64) -> i64`
-- `kestrel_rt_not(i64) -> i64`
-- `kestrel_rt_say(i64) -> ()`  (print the value's representation)
-
-Value model: the runtime keeps a table of boxed values tagged Int/Float/
-Bool/Str. `say` prints ints/floats/bools/strings.
-
-Because string constants need their bytes in the final exe, the codegen
-crate will embed every string from the IR string table as a data symbol in
-the emitted object (use the cranelift ObjectModule data API: declare_data +
-define_data with DataDescription). The codegen will then reference those
-data symbols when it needs the address of a string to call
-`kestrel_rt_new_string`.
-
-## Codegen (crates/codegen)
-
-Use the `cranelift` / `cranelift_object` crates. High-level approach:
-- Build an `ObjectModule` via `ObjectBuilder::new(isa, name, libcall_names)`.
-- Declare one exported Cranelift function per Kestrel function (symbol =
-  the function name; signature = params (i64 each) + one return i64 for
-  functions with a return type, zero returns for void functions).
-- Walk each function's IR, emitting Cranelift instructions:
-  - `PushInt` -> call `kestrel_rt_new_int` (or iconst for constants? runtime call is simpler and uniform)
-  - `BinOp` -> call `kestrel_rt_binop` with (op, lhs, rhs)
-  - `Call` -> call the callee's Cranelift function with the arg values
-  - `Jump`/`JumpIfFalse` -> `br`/`br_if` with block indices
-  - `SetVar`/`GetVar` -> local variable slots (cranelift `local.get/set`)
-  - `Concat` -> call `kestrel_rt_concat`
-- The entry point: the CLI links the object with the runtime staticlib and
-  MSVC link.exe; the generated object exports `main` (C main calling the
-  `main` Kestrel function? or the codegen exports a function named
-  `main` that runs the main function's body). Simplest: codegen emits a
-  Cranelift function named `main` (System V calling convention; on Windows
-  the COFF symbol is `main`) whose body is the lowered IR of the Kestrel
-  `main` function. Then link with the runtime staticlib and MSVC link.exe.
-
-## CLI (crates/cli)
-
-clap-based. Commands: new, check, build, run.
-- new: create a project directory with the standard hello.ks.
-- check: lex -> parse -> type check; prints ariadne-formatted errors
-  (file, line, caret, plain-English reason, suggested fix) unless
-  `--json`, then machine-readable JSON.
-- build: compile to object via codegen crate, link with link.exe
-  (found next to cl.exe or via env KESTREL_VS_MSVC) plus runtime
-  staticlib; output `<name>.exe`.
-- run: build (or reuse) then execute the exe.
-
-## Error format
-
-Every diagnostic gets: `file.ks:LINE:COL  message`, a caret line, the plain
-English reason and a suggested fix. `--json` emits
-`{"file":..., "line":..., "col":..., "message":..., "help":...}`.
-
-## Public API contracts (to be implemented exactly)
-
-### crates/ir
-
-```rust
-pub enum Instr {
-    PushInt(i64),
-    PushFloat(f64),
-    PushBool(bool),
-    PushStr(usize),
-    BinOp(BinOp),
-    Concat,
-    Neg,
-    Not,
-    Call { func: String, nargs: usize },
-    Jump(usize),
-    JumpIfFalse(usize),
-    SetVar(usize),
-    GetVar(usize),
-}
-
-pub struct FunctionInstr {
-    pub name: String,
-    pub params: Vec<usize>,
-    pub instrs: Vec<Instr>,
-}
-
-pub struct Program {
-    pub string_table: Vec<String>,
-    pub functions: Vec<FunctionInstr>,
-}
-
-pub fn lower(program: &parser::Program) -> Result<Program, String>
-```
-
-`BinOp` is `parser::BinOp`.
-
-### crates/codegen
-
-```rust
-pub fn generate(program: &ir::Program) -> Result<Vec<u8>, String>
-```
-`generate` returns the raw bytes of a COFF object file (x86_64-pc-windows-msvc).
-
-### crates/runtime
-
-Rust staticlib (crate-type = ["staticlib"]) exposing `#[no_mangle] pub extern "C"` functions (see "Runtime" above):
-
-- kestrel_rt_new_int(i64) -> i64
-- kestrel_rt_new_float(i64) -> i64
-- kestrel_rt_new_bool(i64) -> i64
-- kestrel_rt_new_string(i64, i64) -> i64
-- kestrel_rt_concat(i64, i64) -> i64
-- kestrel_rt_binop(i64, i64, i64) -> i64
-- kestrel_rt_neg(i64) -> i64
-- kestrel_rt_not(i64) -> i64
-- kestrel_rt_say(i64)
-
-### crates/cli
-
-`kestrel <command> [args]` via clap:
-- `new <name>` — scaffold a project directory with the standard hello.ks.
-- `check [--json] <file>` — lex, parse, type check; pretty errors (ariadne)
-  or JSON.
-- `build <file>` — run the pipeline, emit the object, link with MSVC
-  link.exe plus the runtime staticlib; produce `<file-stem>.exe`.
-- `run <file>` — build if needed, then execute the exe.
-
-The cli needs the objects/files paths; it can locate the runtime staticlib
-via `cargo metadata` or by searching `target\release` for
-`libruntime.a`.
+### `crates/cli`
+- `clap`-based CLI with `new`, `check [--json]`, `build`, `run`.
+- Built-in error formatter renders `file:line:col`, source line, caret, plain-English
+  reason, and help hint; respects `NO_COLOR`; `--json` emits machine-readable
+  JSON diagnostics.
+- `build`/`run` links the generated COFF object + `libkestrel_runtime.a` using a
+  tiny Rust shim compiled with `rustc` (calling `kestrel_entry`) to produce a
+  native `.exe`.

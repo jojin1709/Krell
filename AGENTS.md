@@ -33,6 +33,7 @@
 - 2026-12-27: Fix 4 — end-to-end tests added (compile+run .ks programs, compare output): hello, recursion (fib), float math, 10M-iteration loop, string concat in loop. Time and peak memory reported.
 - 2026-12-27: fmt/clippy/test passing; committed.
 - 2026-12-27: Verification fixes: restored dropped tests (lexer arrow/comparison; types assign-to-undeclared/binding-void/duplicate-var/missing-main/control-flow; runtime string-eq/say smoke). Added block scoping (variables cannot be used outside their block). Fixed string ownership (release all string locals on Return; refcounted GetVar/SetVar/Pop). Measured compiled .exe run time/memory separately (10k vs 1M dead-string concats show no dead-string growth).
+- 2026-12-27: Milestone 2 design finalized and committed in `spec/grammar.md`, `docs/PLAN.md`, and `docs/DESIGN.md` (`let`/`var` only guards name reassignment; iterative release with 100k-deep test; direct struct self-containment rejected; `say()` prints structs/arrays cycle-safely).
 
 ## Notes / deviations
 
