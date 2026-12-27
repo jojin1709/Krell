@@ -102,7 +102,13 @@ impl Checker {
         self.env.clear();
         for (name, ty) in &f.params {
             let t = Self::type_of_type_name(ty);
-            self.env.insert(name.clone(), Binding { ty: t, mutable: false });
+            self.env.insert(
+                name.clone(),
+                Binding {
+                    ty: t,
+                    mutable: false,
+                },
+            );
         }
         let declared = f.ret.map(|t| Self::type_of_type_name(&t));
         let mut ctx = FnCtx {
@@ -149,7 +155,13 @@ impl Checker {
                 if self.env.contains_key(name) {
                     return Err(diag(format!("variable '{}' is already declared", name)));
                 }
-                self.env.insert(name.clone(), Binding { ty: t, mutable: false });
+                self.env.insert(
+                    name.clone(),
+                    Binding {
+                        ty: t,
+                        mutable: false,
+                    },
+                );
                 Ok(Some(t))
             }
             Stmt::VarDecl { name, expr } => {
@@ -163,13 +175,24 @@ impl Checker {
                 if self.env.contains_key(name) {
                     return Err(diag(format!("variable '{}' is already declared", name)));
                 }
-                self.env.insert(name.clone(), Binding { ty: t, mutable: true });
+                self.env.insert(
+                    name.clone(),
+                    Binding {
+                        ty: t,
+                        mutable: true,
+                    },
+                );
                 Ok(Some(t))
             }
             Stmt::Assign { name, expr } => {
                 let binding = match self.env.get(name) {
                     Some(b) => b.ty,
-                    None => return Err(diag(format!("assignment to undeclared variable '{}'", name))),
+                    None => {
+                        return Err(diag(format!(
+                            "assignment to undeclared variable '{}'",
+                            name
+                        )))
+                    }
                 };
                 if !self.env.get(name).map(|b| b.mutable).unwrap_or(false) {
                     return Err(diag(format!(
@@ -193,7 +216,11 @@ impl Checker {
                 self.check_expr(expr)?;
                 Ok(None)
             }
-            Stmt::If { cond, then, else_branch } => {
+            Stmt::If {
+                cond,
+                then,
+                else_branch,
+            } => {
                 let ct = self.check_expr(cond)?;
                 if ct != Type::Bool {
                     return Err(diag(format!(
@@ -263,7 +290,8 @@ impl Checker {
                 None => {
                     if ctx.declared.is_some() {
                         return Err(diag(
-                            "function declares a return type but has a 'return' without a value".to_string(),
+                            "function declares a return type but has a 'return' without a value"
+                                .to_string(),
                         ));
                     }
                     Ok(None)
@@ -425,7 +453,5 @@ pub fn check(program: &parser::Program) -> Result<(), Vec<Diagnostic>> {
         return Err(vec![diag("missing function 'main'".to_string())]);
     }
     let mut checker = Checker::new(program);
-    checker
-        .check_program()
-        .map_err(|d| vec![d])
+    checker.check_program().map_err(|d| vec![d])
 }

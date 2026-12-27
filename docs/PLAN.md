@@ -39,3 +39,6 @@ flat, spacious).
 
 - 2026-12-26: rule 1 done (cargo on PATH; MSVC Build Tools installed).
 - 2026-12-26: spec/grammar.md and this plan written.
+- 2026-12-26: lexer (logos) and parser implemented with tests.
+- 2026-12-26: type checker implemented with tests.
+- 2026-12-26: design notes for ir/codegen/runtime/cli written in docs/DESIGN.md.

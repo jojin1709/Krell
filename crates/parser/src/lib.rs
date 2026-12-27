@@ -304,18 +304,27 @@ impl<'a> Parser<'a> {
             let name = self.expect_ident()?;
             self.expect(&TokenKind::Assign)?;
             let expr = self.parse_expr()?;
-            return Ok(Stmt::Let { name, expr: Box::new(expr) });
+            return Ok(Stmt::Let {
+                name,
+                expr: Box::new(expr),
+            });
         }
         if self.eat(&TokenKind::KwVar) {
             let name = self.expect_ident()?;
             self.expect(&TokenKind::Assign)?;
             let expr = self.parse_expr()?;
-            return Ok(Stmt::VarDecl { name, expr: Box::new(expr) });
+            return Ok(Stmt::VarDecl {
+                name,
+                expr: Box::new(expr),
+            });
         }
         if self.eat(&TokenKind::Assign) {
             let name = self.expect_ident()?;
             let expr = self.parse_expr()?;
-            return Ok(Stmt::Assign { name, expr: Box::new(expr) });
+            return Ok(Stmt::Assign {
+                name,
+                expr: Box::new(expr),
+            });
         }
         if self.eat(&TokenKind::KwIf) {
             self.expect(&TokenKind::LParen)?;
@@ -349,7 +358,9 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            return Ok(Stmt::Return { expr: expr.map(|e| Box::new(e)) });
+            return Ok(Stmt::Return {
+                expr: expr.map(Box::new),
+            });
         }
         // Assignment statement: `name = expr`.
         if let Some(t) = self.peek() {
@@ -369,9 +380,9 @@ impl<'a> Parser<'a> {
         }
         // Otherwise: expression statement.
         let expr = self.parse_expr()?;
-        return Ok(Stmt::ExprStmt {
+        Ok(Stmt::ExprStmt {
             expr: Box::new(expr),
-        });
+        })
     }
 
     fn starts_expression(&self) -> bool {
@@ -398,23 +409,20 @@ impl<'a> Parser<'a> {
 
     fn parse_binary(&mut self, min_prec: u8) -> Result<Expr, Diagnostic> {
         let mut lhs = self.parse_unary()?;
-        loop {
-            let (op, prec) = match self.peek() {
-                Some(t) => match &t.kind {
-                    TokenKind::Plus => (BinOp::Add, 2u8),
-                    TokenKind::Minus => (BinOp::Sub, 2),
-                    TokenKind::Star => (BinOp::Mul, 3),
-                    TokenKind::Slash => (BinOp::Div, 3),
-                    TokenKind::Percent => (BinOp::Rem, 3),
-                    TokenKind::EqEq => (BinOp::Eq, 1),
-                    TokenKind::NotEq => (BinOp::Ne, 1),
-                    TokenKind::Lt => (BinOp::Lt, 1),
-                    TokenKind::LtEq => (BinOp::Le, 1),
-                    TokenKind::Gt => (BinOp::Gt, 1),
-                    TokenKind::GtEq => (BinOp::Ge, 1),
-                    _ => break,
-                },
-                None => break,
+        while let Some(t) = self.peek() {
+            let (op, prec) = match &t.kind {
+                TokenKind::Plus => (BinOp::Add, 2u8),
+                TokenKind::Minus => (BinOp::Sub, 2),
+                TokenKind::Star => (BinOp::Mul, 3),
+                TokenKind::Slash => (BinOp::Div, 3),
+                TokenKind::Percent => (BinOp::Rem, 3),
+                TokenKind::EqEq => (BinOp::Eq, 1),
+                TokenKind::NotEq => (BinOp::Ne, 1),
+                TokenKind::Lt => (BinOp::Lt, 1),
+                TokenKind::LtEq => (BinOp::Le, 1),
+                TokenKind::Gt => (BinOp::Gt, 1),
+                TokenKind::GtEq => (BinOp::Ge, 1),
+                _ => break,
             };
             if prec < min_prec {
                 break;
@@ -517,9 +525,6 @@ impl<'a> Parser<'a> {
 }
 
 pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
-    let mut parser = Parser {
-        tokens,
-        pos: 0,
-    };
+    let mut parser = Parser { tokens, pos: 0 };
     parser.parse_program()
 }

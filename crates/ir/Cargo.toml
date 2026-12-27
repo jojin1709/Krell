@@ -7,4 +7,3 @@ license = "MIT"
 [dependencies]
 logos = { path = "../lexer" }
 parser = { path = "../parser" }
-types = { path = "../types" }

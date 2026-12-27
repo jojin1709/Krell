@@ -391,10 +391,7 @@ mod tests {
     #[test]
     fn lexes_string_with_escapes() {
         let tokens = lex(r#""a\"b\\c\nd\te""#).unwrap();
-        assert_eq!(
-            tokens[0].kind,
-            TokenKind::Str("a\"b\\c\nd\te".to_string())
-        );
+        assert_eq!(tokens[0].kind, TokenKind::Str("a\"b\\c\nd\te".to_string()));
     }
 
     #[test]

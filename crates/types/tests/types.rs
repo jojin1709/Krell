@@ -24,7 +24,11 @@ fun main() {
 #[test]
 fn checks_hello_example() {
     let result = check_src(HELLO);
-    assert!(result.is_ok(), "hello.ks should type check: {:?}", result.err());
+    assert!(
+        result.is_ok(),
+        "hello.ks should type check: {:?}",
+        result.err()
+    );
 }
 
 #[test]
@@ -102,7 +106,8 @@ fn rejects_undefined_variable() {
 
 #[test]
 fn rejects_call_with_wrong_argument_type() {
-    let src = "fun add(a: int, b: int) -> int { return a + b }\nfun main() { let x = add(1, \"s\") }";
+    let src =
+        "fun add(a: int, b: int) -> int { return a + b }\nfun main() { let x = add(1, \"s\") }";
     let result = check_src(src);
     assert!(result.is_err());
 }

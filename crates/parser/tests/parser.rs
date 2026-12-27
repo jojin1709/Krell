@@ -110,12 +110,22 @@ fn parses_operator_precedence() {
     };
     assert_eq!(op, BinOp::Sub);
     assert!(matches!(rhs.as_ref(), Expr::Int(4)));
-    let Expr::Binary { op: add_op, lhs: a, rhs: mul } = lhs.as_ref() else {
+    let Expr::Binary {
+        op: add_op,
+        lhs: a,
+        rhs: mul,
+    } = lhs.as_ref()
+    else {
         panic!("expected add binary");
     };
     assert_eq!(*add_op, BinOp::Add);
     assert!(matches!(a.as_ref(), Expr::Int(1)));
-    let Expr::Binary { op: mul_op, lhs: l, rhs: r } = mul.as_ref() else {
+    let Expr::Binary {
+        op: mul_op,
+        lhs: l,
+        rhs: r,
+    } = mul.as_ref()
+    else {
         panic!("expected mul binary");
     };
     assert_eq!(*mul_op, BinOp::Mul);
