@@ -22,6 +22,12 @@ enum RawToken {
     KwElse,
     #[token("while")]
     KwWhile,
+    #[token("for")]
+    KwFor,
+    #[token("in")]
+    KwIn,
+    #[token("struct")]
+    KwStruct,
     #[token("return")]
     KwReturn,
     #[token("int")]
@@ -74,6 +80,12 @@ enum RawToken {
     LBrace,
     #[token("}")]
     RBrace,
+    #[token("[")]
+    LBracket,
+    #[token("]")]
+    RBracket,
+    #[token(".")]
+    Dot,
     #[token(",")]
     Comma,
     #[token(":")]
@@ -126,6 +138,9 @@ pub enum TokenKind {
     KwIf,
     KwElse,
     KwWhile,
+    KwFor,
+    KwIn,
+    KwStruct,
     KwReturn,
     TypeInt,
     TypeFloat,
@@ -151,6 +166,9 @@ pub enum TokenKind {
     RParen,
     LBrace,
     RBrace,
+    LBracket,
+    RBracket,
+    Dot,
     Comma,
     Colon,
     Eof,
@@ -190,6 +208,9 @@ fn to_kind(raw: RawToken) -> TokenKind {
         RawToken::KwIf => TokenKind::KwIf,
         RawToken::KwElse => TokenKind::KwElse,
         RawToken::KwWhile => TokenKind::KwWhile,
+        RawToken::KwFor => TokenKind::KwFor,
+        RawToken::KwIn => TokenKind::KwIn,
+        RawToken::KwStruct => TokenKind::KwStruct,
         RawToken::KwReturn => TokenKind::KwReturn,
         RawToken::TypeInt => TokenKind::TypeInt,
         RawToken::TypeFloat => TokenKind::TypeFloat,
@@ -215,6 +236,9 @@ fn to_kind(raw: RawToken) -> TokenKind {
         RawToken::RParen => TokenKind::RParen,
         RawToken::LBrace => TokenKind::LBrace,
         RawToken::RBrace => TokenKind::RBrace,
+        RawToken::LBracket => TokenKind::LBracket,
+        RawToken::RBracket => TokenKind::RBracket,
+        RawToken::Dot => TokenKind::Dot,
         RawToken::Comma => TokenKind::Comma,
         RawToken::Colon => TokenKind::Colon,
         RawToken::Float(v) => TokenKind::Float(v),
@@ -414,5 +438,47 @@ mod tests {
         assert!(kinds.contains(&TokenKind::Lt));
         assert!(kinds.contains(&TokenKind::Gt));
         assert!(kinds.contains(&TokenKind::Not));
+    }
+
+    #[test]
+    fn m2_struct_array_and_for_in_tokens() {
+        let src = "struct Point { x: int } for p in xs[0].items";
+        let tokens = lex(src).expect("lex should succeed");
+        let got: Vec<TokenKind> = tokens.into_iter().map(|t| t.kind).collect();
+        assert_eq!(
+            got,
+            vec![
+                TokenKind::KwStruct,
+                TokenKind::Ident("Point".to_string()),
+                TokenKind::LBrace,
+                TokenKind::Ident("x".to_string()),
+                TokenKind::Colon,
+                TokenKind::TypeInt,
+                TokenKind::RBrace,
+                TokenKind::KwFor,
+                TokenKind::Ident("p".to_string()),
+                TokenKind::KwIn,
+                TokenKind::Ident("xs".to_string()),
+                TokenKind::LBracket,
+                TokenKind::Int(0),
+                TokenKind::RBracket,
+                TokenKind::Dot,
+                TokenKind::Ident("items".to_string()),
+                TokenKind::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn m2_keywords_do_not_split_identifiers() {
+        assert_eq!(
+            kinds("format inner struct_name"),
+            vec![
+                TokenKind::Ident("format".to_string()),
+                TokenKind::Ident("inner".to_string()),
+                TokenKind::Ident("struct_name".to_string()),
+                TokenKind::Eof,
+            ]
+        );
     }
 }
