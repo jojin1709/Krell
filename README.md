@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20x86__64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x86_64">
   <img src="https://img.shields.io/badge/Status-Milestone%202%20Complete-238636?style=flat-square" alt="Status">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
   <br>
   <a href="https://github.com/jojin1709/kestrel"><img src="https://img.shields.io/github/stars/jojin1709/kestrel?style=social" alt="GitHub stars"></a>
   <a href="https://github.com/sponsors/jojin1709"><img src="https://img.shields.io/github/sponsors/jojin1709?style=social&label=Sponsor" alt="GitHub Sponsors"></a>
@@ -204,6 +205,19 @@ flowchart LR
 - [`spec/grammar.md`](spec/grammar.md) — Lexical structure, EBNF grammar, semantics, ownership model, and runtime error rules.
 - [`docs/PLAN.md`](docs/PLAN.md) — Milestone breakdown and crate-by-crate checklist.
 - [`docs/DESIGN.md`](docs/DESIGN.md) — Value representation, ownership invariants, and crate contracts.
+
+---
+
+## License & Community
+
+Kestrel is dual-licensed under either of:
+
+- **[Apache License, Version 2.0](LICENSE-APACHE)**
+- **[MIT License](LICENSE-MIT)**
+
+at your option (see [LICENSE](LICENSE)).
+
+- [LICENSE](LICENSE) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [SECURITY.md](SECURITY.md)
 
 ---
 
