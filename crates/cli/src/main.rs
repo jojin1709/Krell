@@ -5,6 +5,8 @@ use std::process::{Command, ExitCode};
 
 use clap::{Parser, Subcommand};
 
+mod modules;
+
 #[derive(Parser)]
 #[command(name = "kestrel")]
 #[command(about = "Kestrel — a friendly little language that compiles to native code.", long_about = None)]
@@ -125,26 +127,6 @@ fn read_source(path: &str) -> Result<String, Diag> {
     })
 }
 
-fn lex_phase(path: &str, source: &str) -> Result<Vec<lexer::Token>, Diag> {
-    lexer::lex(source).map_err(|d| Diag {
-        file: path.to_string(),
-        line: d.line,
-        col: d.col,
-        message: d.message,
-        help: d.help,
-    })
-}
-
-fn parse_phase(path: &str, tokens: &[lexer::Token]) -> Result<parser::Program, Diag> {
-    parser::parse(tokens).map_err(|d| Diag {
-        file: path.to_string(),
-        line: d.line,
-        col: d.col,
-        message: d.message,
-        help: d.help,
-    })
-}
-
 fn check_phase(path: &str, program: &parser::Program) -> Result<(), Diag> {
     types::check(program).map_err(|d| Diag {
         file: path.to_string(),
@@ -217,8 +199,7 @@ fn report(diag: &Diag, source: Option<&str>, json: bool) {
 }
 
 fn compile_to_object(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
-    let tokens = lex_phase(path, source)?;
-    let program = parse_phase(path, &tokens)?;
+    let program = modules::load_program(path, source)?;
     check_phase(path, &program)?;
     let ir_program = ir::lower_with_file(&program, path).map_err(|msg| Diag {
         file: path.to_string(),
@@ -244,14 +225,7 @@ fn cmd_check(path: &str, json: bool) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let tokens = match lex_phase(path, &source) {
-        Ok(t) => t,
-        Err(d) => {
-            report(&d, Some(&source), json);
-            return ExitCode::from(1);
-        }
-    };
-    let program = match parse_phase(path, &tokens) {
+    let program = match modules::load_program(path, &source) {
         Ok(p) => p,
         Err(d) => {
             report(&d, Some(&source), json);

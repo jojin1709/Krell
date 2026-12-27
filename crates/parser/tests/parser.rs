@@ -279,7 +279,7 @@ fn m2_rejects_invalid_assignment_targets_and_broken_syntax() {
         .contains("expected"));
     assert!(parse_err("let x = 1")
         .message
-        .contains("expected 'fun' or 'struct'"));
+        .contains("expected 'import', 'fun', or 'struct'"));
 }
 
 #[test]

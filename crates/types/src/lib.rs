@@ -146,6 +146,11 @@ impl Checker {
                     ))
                 }
             }
+            TypeName::Qualified(module, name) => Err(diag(
+                span,
+                format!("unresolved module type '{}.{}'", module, name),
+                "Make sure the module is imported with `import \"...\"`.",
+            )),
             TypeName::Array(inner) => {
                 let inner_ty = self.resolve_type(inner, span)?;
                 Ok(Type::Array(Box::new(inner_ty)))

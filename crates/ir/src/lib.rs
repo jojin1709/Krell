@@ -261,6 +261,10 @@ impl Lowerer {
                     .ok_or_else(|| format!("internal error: unknown struct '{}'", name))?;
                 Ok(ValType::Struct(id))
             }
+            TypeName::Qualified(module, name) => Err(format!(
+                "internal error: unresolved module type '{}.{}'",
+                module, name
+            )),
             TypeName::Array(inner) => Ok(ValType::Array(Box::new(self.resolve_type(inner)?))),
             TypeName::Map(k, v) => Ok(ValType::Map(
                 Box::new(self.resolve_type(k)?),

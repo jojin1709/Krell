@@ -1,0 +1,609 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use parser::{Expr, ExprKind, Function, Program, Stmt, StmtKind, StructDef, TypeName};
+
+use crate::Diag;
+
+const BUILTINS: &[&str] = &["say", "len", "push", "has", "remove", "keys"];
+
+struct LoadedMod {
+    id: usize,
+    struct_names: HashSet<String>,
+    func_names: HashSet<String>,
+    structs: Vec<StructDef>,
+    functions: Vec<Function>,
+}
+
+struct Loader {
+    /// Canonical path -> assigned module id (caches diamond imports).
+    by_path: HashMap<PathBuf, usize>,
+    /// DFS stack of (canonical_path, display_name) for cycle reporting.
+    stack: Vec<(PathBuf, String)>,
+    mods: Vec<LoadedMod>,
+    next_id: usize,
+}
+
+impl Loader {
+    fn new() -> Self {
+        Self {
+            by_path: HashMap::new(),
+            stack: Vec::new(),
+            mods: Vec::new(),
+            next_id: 0,
+        }
+    }
+
+    fn load_entry(&mut self, entry_path: &str, entry_source: &str) -> Result<Program, Diag> {
+        let entry_p = Path::new(entry_path);
+        let entry_canon = fs::canonicalize(entry_p).unwrap_or_else(|_| entry_p.to_path_buf());
+        let entry_display = entry_p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(entry_path)
+            .to_string();
+
+        let tokens = lexer::lex(entry_source).map_err(|d| Diag {
+            file: entry_path.to_string(),
+            line: d.line,
+            col: d.col,
+            message: d.message,
+            help: d.help,
+        })?;
+        let mut ast = parser::parse(&tokens).map_err(|d| Diag {
+            file: entry_path.to_string(),
+            line: d.line,
+            col: d.col,
+            message: d.message,
+            help: d.help,
+        })?;
+
+        // Fast path: no imports at all.
+        if ast.imports.is_empty() {
+            return Ok(ast);
+        }
+
+        self.stack.push((entry_canon, entry_display));
+        let alias_map = self.load_imports(entry_p, &ast)?;
+        self.stack.pop();
+
+        // Entry file keeps its own top-level struct/fun names; only alias references are rewritten.
+        let empty_set = HashSet::new();
+        self.rewrite_program_refs(
+            entry_path, &mut ast, None, &empty_set, &empty_set, &alias_map,
+        )?;
+
+        let mut merged_structs = Vec::new();
+        let mut merged_funcs = Vec::new();
+        for m in &self.mods {
+            merged_structs.extend(m.structs.clone());
+            merged_funcs.extend(m.functions.clone());
+        }
+        merged_structs.extend(ast.structs);
+        merged_funcs.extend(ast.functions);
+
+        Ok(Program {
+            imports: Vec::new(),
+            structs: merged_structs,
+            functions: merged_funcs,
+        })
+    }
+
+    fn load_imports(
+        &mut self,
+        importing_file: &Path,
+        ast: &Program,
+    ) -> Result<HashMap<String, usize>, Diag> {
+        let base_dir = importing_file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let importing_str = importing_file.to_string_lossy().to_string();
+
+        let mut alias_map: HashMap<String, usize> = HashMap::new();
+        let mut seen_paths: HashSet<PathBuf> = HashSet::new();
+
+        for imp in &ast.imports {
+            if alias_map.contains_key(&imp.alias) {
+                return Err(Diag {
+                    file: importing_str.clone(),
+                    line: imp.alias_span.line,
+                    col: imp.alias_span.col,
+                    message: format!("duplicate import alias '{}'", imp.alias),
+                    help: "Use `as <other_name>` to give each import a unique alias.".to_string(),
+                });
+            }
+
+            let candidate = base_dir.join(&imp.path);
+            let canon = fs::canonicalize(&candidate).map_err(|_| Diag {
+                file: importing_str.clone(),
+                line: imp.path_span.line,
+                col: imp.path_span.col,
+                message: format!("could not find imported file '{}'", imp.path),
+                help: format!("Check the path relative to '{}'.", base_dir.display()),
+            })?;
+
+            if !seen_paths.insert(canon.clone()) {
+                return Err(Diag {
+                    file: importing_str.clone(),
+                    line: imp.path_span.line,
+                    col: imp.path_span.col,
+                    message: format!(
+                        "module '{}' is imported more than once in this file",
+                        imp.path
+                    ),
+                    help: "Remove the duplicate `import` line.".to_string(),
+                });
+            }
+
+            // Circular import check.
+            if let Some(pos) = self.stack.iter().position(|(p, _)| p == &canon) {
+                let mut chain: Vec<String> =
+                    self.stack[pos..].iter().map(|(_, n)| n.clone()).collect();
+                chain.push(
+                    candidate
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&imp.path)
+                        .to_string(),
+                );
+                return Err(Diag {
+                    file: importing_str.clone(),
+                    line: imp.path_span.line,
+                    col: imp.path_span.col,
+                    message: format!("circular import detected: {}", chain.join(" -> ")),
+                    help: "Break the import cycle by moving shared types/functions into a separate file.".to_string(),
+                });
+            }
+
+            // Diamond import cache hit.
+            if let Some(&existing_id) = self.by_path.get(&canon) {
+                alias_map.insert(imp.alias.clone(), existing_id);
+                continue;
+            }
+
+            let mod_id = self.load_module(&candidate, &canon, &importing_str, imp.path_span)?;
+            alias_map.insert(imp.alias.clone(), mod_id);
+        }
+
+        Ok(alias_map)
+    }
+
+    fn load_module(
+        &mut self,
+        file_path: &Path,
+        canon: &Path,
+        importing_str: &str,
+        imp_span: parser::Span,
+    ) -> Result<usize, Diag> {
+        let display_file = file_path.to_string_lossy().to_string();
+        let short_name = file_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&display_file)
+            .to_string();
+
+        let source = fs::read_to_string(file_path).map_err(|e| Diag {
+            file: importing_str.to_string(),
+            line: imp_span.line,
+            col: imp_span.col,
+            message: format!("could not read imported file '{}': {e}", display_file),
+            help: "Check that the file exists and is readable.".to_string(),
+        })?;
+        let tokens = lexer::lex(&source).map_err(|d| Diag {
+            file: display_file.clone(),
+            line: d.line,
+            col: d.col,
+            message: d.message,
+            help: d.help,
+        })?;
+        let mut ast = parser::parse(&tokens).map_err(|d| Diag {
+            file: display_file.clone(),
+            line: d.line,
+            col: d.col,
+            message: d.message,
+            help: d.help,
+        })?;
+
+        self.stack.push((canon.to_path_buf(), short_name));
+        let sub_aliases = self.load_imports(file_path, &ast)?;
+        self.stack.pop();
+
+        let mod_id = self.next_id;
+        self.next_id += 1;
+
+        let local_structs: HashSet<String> = ast.structs.iter().map(|s| s.name.clone()).collect();
+        let local_funcs: HashSet<String> = ast
+            .functions
+            .iter()
+            .filter(|f| f.name != "main")
+            .map(|f| f.name.clone())
+            .collect();
+
+        // Drop `main()` from imported modules so only entry file's `main()` runs.
+        ast.functions.retain(|f| f.name != "main");
+
+        // Mangle definitions.
+        for sd in &mut ast.structs {
+            sd.name = mangle(mod_id, &sd.name);
+        }
+        for f in &mut ast.functions {
+            f.name = mangle(mod_id, &f.name);
+        }
+
+        // Rewrite references inside this module.
+        self.rewrite_program_refs(
+            &display_file,
+            &mut ast,
+            Some(mod_id),
+            &local_structs,
+            &local_funcs,
+            &sub_aliases,
+        )?;
+
+        self.mods.push(LoadedMod {
+            id: mod_id,
+            struct_names: local_structs,
+            func_names: local_funcs,
+            structs: ast.structs,
+            functions: ast.functions,
+        });
+        self.by_path.insert(canon.to_path_buf(), mod_id);
+        Ok(mod_id)
+    }
+
+    fn find_mod(&self, id: usize) -> Option<&LoadedMod> {
+        self.mods.iter().find(|m| m.id == id)
+    }
+
+    fn rewrite_type(
+        &self,
+        file: &str,
+        span: parser::Span,
+        ty: &mut TypeName,
+        self_mod: Option<usize>,
+        local_structs: &HashSet<String>,
+        aliases: &HashMap<String, usize>,
+    ) -> Result<(), Diag> {
+        match ty {
+            TypeName::Named(name) => {
+                if let Some(mid) = self_mod {
+                    if local_structs.contains(name.as_str()) {
+                        *name = mangle(mid, name);
+                    }
+                }
+                Ok(())
+            }
+            TypeName::Qualified(alias, member) => {
+                let Some(&target_id) = aliases.get(alias.as_str()) else {
+                    return Err(Diag {
+                        file: file.to_string(),
+                        line: span.line,
+                        col: span.col,
+                        message: format!("unknown module '{}'", alias),
+                        help: format!("Import it first with `import \"{}.ks\"`.", alias),
+                    });
+                };
+                let Some(tmod) = self.find_mod(target_id) else {
+                    return Err(Diag {
+                        file: file.to_string(),
+                        line: span.line,
+                        col: span.col,
+                        message: format!("internal error: missing module '{}'", alias),
+                        help: "Please report this compiler bug.".to_string(),
+                    });
+                };
+                if !tmod.struct_names.contains(member.as_str()) {
+                    return Err(Diag {
+                        file: file.to_string(),
+                        line: span.line,
+                        col: span.col,
+                        message: format!("module '{}' has no struct '{}'", alias, member),
+                        help: "Check the struct name in the imported file.".to_string(),
+                    });
+                }
+                *ty = TypeName::Named(mangle(target_id, member));
+                Ok(())
+            }
+            TypeName::Array(inner) => {
+                self.rewrite_type(file, span, inner, self_mod, local_structs, aliases)
+            }
+            TypeName::Map(k, v) => {
+                self.rewrite_type(file, span, k, self_mod, local_structs, aliases)?;
+                self.rewrite_type(file, span, v, self_mod, local_structs, aliases)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn rewrite_program_refs(
+        &self,
+        file: &str,
+        ast: &mut Program,
+        self_mod: Option<usize>,
+        local_structs: &HashSet<String>,
+        local_funcs: &HashSet<String>,
+        aliases: &HashMap<String, usize>,
+    ) -> Result<(), Diag> {
+        for sd in &mut ast.structs {
+            for field in &mut sd.fields {
+                self.rewrite_type(
+                    file,
+                    field.span,
+                    &mut field.ty,
+                    self_mod,
+                    local_structs,
+                    aliases,
+                )?;
+            }
+        }
+        for f in &mut ast.functions {
+            for (_, ty, sp) in &mut f.params {
+                self.rewrite_type(file, *sp, ty, self_mod, local_structs, aliases)?;
+            }
+            if let Some(rt) = &mut f.ret {
+                self.rewrite_type(file, f.name_span, rt, self_mod, local_structs, aliases)?;
+            }
+            for stmt in &mut f.body {
+                self.rewrite_stmt(file, stmt, self_mod, local_structs, local_funcs, aliases)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn rewrite_stmt(
+        &self,
+        file: &str,
+        s: &mut Stmt,
+        self_mod: Option<usize>,
+        local_structs: &HashSet<String>,
+        local_funcs: &HashSet<String>,
+        aliases: &HashMap<String, usize>,
+    ) -> Result<(), Diag> {
+        match &mut s.kind {
+            StmtKind::Let { ty, expr, .. } | StmtKind::VarDecl { ty, expr, .. } => {
+                if let Some(t) = ty {
+                    self.rewrite_type(file, s.span, t, self_mod, local_structs, aliases)?;
+                }
+                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)
+            }
+            StmtKind::Assign { expr, .. }
+            | StmtKind::ExprStmt { expr }
+            | StmtKind::Fail { expr } => {
+                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)
+            }
+            StmtKind::AssignPath { target, expr } => {
+                self.rewrite_expr(file, target, self_mod, local_structs, local_funcs, aliases)?;
+                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)
+            }
+            StmtKind::If {
+                cond,
+                then,
+                else_branch,
+            } => {
+                self.rewrite_expr(file, cond, self_mod, local_structs, local_funcs, aliases)?;
+                for st in then {
+                    self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                }
+                if let Some(eb) = else_branch {
+                    for st in eb {
+                        self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                    }
+                }
+                Ok(())
+            }
+            StmtKind::While { cond, body } => {
+                self.rewrite_expr(file, cond, self_mod, local_structs, local_funcs, aliases)?;
+                for st in body {
+                    self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                }
+                Ok(())
+            }
+            StmtKind::ForIn { iterable, body, .. } => {
+                self.rewrite_expr(
+                    file,
+                    iterable,
+                    self_mod,
+                    local_structs,
+                    local_funcs,
+                    aliases,
+                )?;
+                for st in body {
+                    self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                }
+                Ok(())
+            }
+            StmtKind::Return { expr } => {
+                if let Some(e) = expr {
+                    self.rewrite_expr(file, e, self_mod, local_structs, local_funcs, aliases)?;
+                }
+                Ok(())
+            }
+            StmtKind::Break | StmtKind::Continue => Ok(()),
+        }
+    }
+
+    fn rewrite_expr(
+        &self,
+        file: &str,
+        e: &mut Expr,
+        self_mod: Option<usize>,
+        local_structs: &HashSet<String>,
+        local_funcs: &HashSet<String>,
+        aliases: &HashMap<String, usize>,
+    ) -> Result<(), Diag> {
+        match &mut e.kind {
+            ExprKind::StructLit { name, fields } => {
+                if let Some((alias, member)) = name.split_once('.') {
+                    let Some(&target_id) = aliases.get(alias) else {
+                        return Err(Diag {
+                            file: file.to_string(),
+                            line: e.span.line,
+                            col: e.span.col,
+                            message: format!("unknown module '{}'", alias),
+                            help: format!("Import it first with `import \"{}.ks\"`.", alias),
+                        });
+                    };
+                    let Some(tmod) = self.find_mod(target_id) else {
+                        return Err(Diag {
+                            file: file.to_string(),
+                            line: e.span.line,
+                            col: e.span.col,
+                            message: format!("internal error: missing module '{}'", alias),
+                            help: "Please report this compiler bug.".to_string(),
+                        });
+                    };
+                    if !tmod.struct_names.contains(member) {
+                        return Err(Diag {
+                            file: file.to_string(),
+                            line: e.span.line,
+                            col: e.span.col,
+                            message: format!("module '{}' has no struct '{}'", alias, member),
+                            help: "Check the struct name in the imported file.".to_string(),
+                        });
+                    }
+                    *name = mangle(target_id, member);
+                } else if let Some(mid) = self_mod {
+                    if local_structs.contains(name.as_str()) {
+                        *name = mangle(mid, name);
+                    }
+                }
+                for (_, fe, _) in fields {
+                    self.rewrite_expr(file, fe, self_mod, local_structs, local_funcs, aliases)?;
+                }
+                Ok(())
+            }
+            ExprKind::Call { callee, args } => {
+                for a in args {
+                    self.rewrite_expr(file, a, self_mod, local_structs, local_funcs, aliases)?;
+                }
+                let sp = callee.span;
+                match &mut callee.kind {
+                    ExprKind::Field { object, name } => {
+                        if let ExprKind::Var(alias) = &object.kind {
+                            if let Some(&target_id) = aliases.get(alias.as_str()) {
+                                let Some(tmod) = self.find_mod(target_id) else {
+                                    return Err(Diag {
+                                        file: file.to_string(),
+                                        line: sp.line,
+                                        col: sp.col,
+                                        message: format!(
+                                            "internal error: missing module '{}'",
+                                            alias
+                                        ),
+                                        help: "Please report this compiler bug.".to_string(),
+                                    });
+                                };
+                                if !tmod.func_names.contains(name.as_str()) {
+                                    return Err(Diag {
+                                        file: file.to_string(),
+                                        line: sp.line,
+                                        col: sp.col,
+                                        message: format!(
+                                            "module '{}' has no function '{}'",
+                                            alias, name
+                                        ),
+                                        help: "Check the function name in the imported file."
+                                            .to_string(),
+                                    });
+                                }
+                                let mangled = mangle(target_id, name);
+                                callee.kind = ExprKind::Var(mangled);
+                                return Ok(());
+                            }
+                        }
+                        self.rewrite_expr(
+                            file,
+                            object,
+                            self_mod,
+                            local_structs,
+                            local_funcs,
+                            aliases,
+                        )
+                    }
+                    ExprKind::Var(name) => {
+                        if !BUILTINS.contains(&name.as_str()) {
+                            if let Some(mid) = self_mod {
+                                if local_funcs.contains(name.as_str()) {
+                                    *name = mangle(mid, name);
+                                }
+                            }
+                        }
+                        Ok(())
+                    }
+                    _ => self.rewrite_expr(
+                        file,
+                        callee,
+                        self_mod,
+                        local_structs,
+                        local_funcs,
+                        aliases,
+                    ),
+                }
+            }
+            ExprKind::ArrayLit { elements } => {
+                for el in elements {
+                    self.rewrite_expr(file, el, self_mod, local_structs, local_funcs, aliases)?;
+                }
+                Ok(())
+            }
+            ExprKind::MapLit { entries } => {
+                for (k, v) in entries {
+                    self.rewrite_expr(file, k, self_mod, local_structs, local_funcs, aliases)?;
+                    self.rewrite_expr(file, v, self_mod, local_structs, local_funcs, aliases)?;
+                }
+                Ok(())
+            }
+            ExprKind::Field { object, .. } => {
+                self.rewrite_expr(file, object, self_mod, local_structs, local_funcs, aliases)
+            }
+            ExprKind::Index { object, index } => {
+                self.rewrite_expr(file, object, self_mod, local_structs, local_funcs, aliases)?;
+                self.rewrite_expr(file, index, self_mod, local_structs, local_funcs, aliases)
+            }
+            ExprKind::Unary { operand, .. } => {
+                self.rewrite_expr(file, operand, self_mod, local_structs, local_funcs, aliases)
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.rewrite_expr(file, lhs, self_mod, local_structs, local_funcs, aliases)?;
+                self.rewrite_expr(file, rhs, self_mod, local_structs, local_funcs, aliases)
+            }
+            ExprKind::Try { expr } => {
+                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)
+            }
+            ExprKind::Or { expr, fallback } => {
+                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)?;
+                self.rewrite_expr(
+                    file,
+                    fallback,
+                    self_mod,
+                    local_structs,
+                    local_funcs,
+                    aliases,
+                )
+            }
+            ExprKind::Catch { expr, body, .. } => {
+                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)?;
+                for st in body {
+                    self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                }
+                Ok(())
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Var(_) => Ok(()),
+        }
+    }
+}
+
+fn mangle(mod_id: usize, name: &str) -> String {
+    format!("__m{mod_id}_{name}")
+}
+
+pub fn load_program(entry_path: &str, entry_source: &str) -> Result<Program, Diag> {
+    let mut loader = Loader::new();
+    loader.load_entry(entry_path, entry_source)
+}

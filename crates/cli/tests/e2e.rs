@@ -683,3 +683,110 @@ fun main() {
         "3\n[\"x\", \"y\"]\nmiss: key not found\n"
     );
 }
+
+#[test]
+fn e2e_m3_modules_diamond_missing_and_circular() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static MOD_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    // 1. Run examples/modules/main.ks
+    let mod_main = root.join("examples/modules/main.ks");
+    let out = Command::new(kestrel_bin())
+        .env("KESTREL_CHECK_LEAKS", "1")
+        .args(["run", mod_main.to_str().unwrap()])
+        .output()
+        .expect("run modules example");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(stdout, "20\nready!\n");
+
+    // 2. Diamond import: main -> b, main -> c, b -> base, c -> base
+    let tmp = std::env::temp_dir().join("kestrel_e2e_mods").join(format!(
+        "case_{}_{}",
+        std::process::id(),
+        MOD_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&tmp).unwrap();
+    fs::write(tmp.join("base.ks"), "fun base_val() -> int { return 7 }\n").unwrap();
+    fs::write(
+        tmp.join("b.ks"),
+        "import \"base.ks\"\nfun get_b() -> int { return base.base_val() + 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("c.ks"),
+        "import \"base.ks\"\nfun get_c() -> int { return base.base_val() * 2 }\n",
+    )
+    .unwrap();
+    let d_main = tmp.join("main.ks");
+    fs::write(
+        &d_main,
+        "import \"b.ks\"\nimport \"c.ks\"\nfun main() { say(b.get_b() + c.get_c()) }\n",
+    )
+    .unwrap();
+    let out = Command::new(kestrel_bin())
+        .env("KESTREL_CHECK_LEAKS", "1")
+        .args(["run", d_main.to_str().unwrap()])
+        .output()
+        .expect("run diamond");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "22");
+
+    // 3. Missing file error
+    let miss_main = tmp.join("miss.ks");
+    fs::write(&miss_main, "import \"nope.ks\"\nfun main() {}\n").unwrap();
+    let out = Command::new(kestrel_bin())
+        .args(["check", miss_main.to_str().unwrap()])
+        .output()
+        .expect("check missing");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("could not find imported file"),
+        "stderr: {err}"
+    );
+
+    // 4. Circular import error: x.ks -> y.ks -> x.ks
+    let cx = tmp.join("x.ks");
+    let cy = tmp.join("y.ks");
+    fs::write(&cx, "import \"y.ks\"\nfun main() {}\n").unwrap();
+    fs::write(&cy, "import \"x.ks\"\nfun f() -> int { return 1 }\n").unwrap();
+    let out = Command::new(kestrel_bin())
+        .args(["check", cx.to_str().unwrap()])
+        .output()
+        .expect("check circular");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("circular import"), "stderr: {err}");
+    assert!(err.contains("x.ks -> y.ks -> x.ks"), "stderr: {err}");
+
+    // 5. Duplicate alias error
+    let dup = tmp.join("dup.ks");
+    fs::write(
+        &dup,
+        "import \"b.ks\" as m\nimport \"c.ks\" as m\nfun main() {}\n",
+    )
+    .unwrap();
+    let out = Command::new(kestrel_bin())
+        .args(["check", dup.to_str().unwrap()])
+        .output()
+        .expect("check dup");
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("duplicate import alias"), "stderr: {err}");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

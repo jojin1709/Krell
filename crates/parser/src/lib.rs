@@ -31,6 +31,7 @@ pub enum TypeName {
     Bool,
     String,
     Named(String),
+    Qualified(String, String),
     Array(Box<TypeName>),
     Map(Box<TypeName>, Box<TypeName>),
 }
@@ -193,8 +194,17 @@ pub struct Function {
     pub body: Vec<Stmt>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ImportDecl {
+    pub path: String,
+    pub path_span: Span,
+    pub alias: String,
+    pub alias_span: Span,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Program {
+    pub imports: Vec<ImportDecl>,
     pub structs: Vec<StructDef>,
     pub functions: Vec<Function>,
 }
@@ -229,6 +239,8 @@ fn kind_name(kind: &TokenKind) -> &'static str {
         TokenKind::KwTry => "keyword 'try'",
         TokenKind::KwCatch => "keyword 'catch'",
         TokenKind::KwOr => "keyword 'or'",
+        TokenKind::KwImport => "keyword 'import'",
+        TokenKind::KwAs => "keyword 'as'",
         TokenKind::TypeInt => "type 'int'",
         TokenKind::TypeFloat => "type 'float'",
         TokenKind::TypeBool => "type 'bool'",
@@ -397,6 +409,10 @@ impl<'a> Parser<'a> {
                         p.expect(&TokenKind::RBracket)?;
                         return Ok(TypeName::Map(Box::new(key_ty), Box::new(val_ty)));
                     }
+                    if p.eat(&TokenKind::Dot) {
+                        let (member, _) = p.expect_ident()?;
+                        return Ok(TypeName::Qualified(name, member));
+                    }
                     Ok(TypeName::Named(name))
                 }
                 TokenKind::LBracket => {
@@ -413,18 +429,68 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_program(&mut self) -> Result<Program, Diagnostic> {
+        let mut imports = Vec::new();
         let mut structs = Vec::new();
         let mut functions = Vec::new();
         while !self.at(&TokenKind::Eof) {
-            if self.at(&TokenKind::KwStruct) {
+            if self.at(&TokenKind::KwImport) {
+                if !structs.is_empty() || !functions.is_empty() {
+                    return Err(
+                        self.err_at("'import' declarations must appear at the top of the file")
+                    );
+                }
+                imports.push(self.parse_import_decl()?);
+            } else if self.at(&TokenKind::KwStruct) {
                 structs.push(self.parse_struct_def()?);
             } else if self.at(&TokenKind::KwFun) {
                 functions.push(self.parse_function()?);
             } else {
-                return Err(self.err_at("expected 'fun' or 'struct' at top level"));
+                return Err(self.err_at("expected 'import', 'fun', or 'struct' at top level"));
             }
         }
-        Ok(Program { structs, functions })
+        Ok(Program {
+            imports,
+            structs,
+            functions,
+        })
+    }
+
+    fn parse_import_decl(&mut self) -> Result<ImportDecl, Diagnostic> {
+        self.expect(&TokenKind::KwImport)?;
+        let path_span = self.peek_span();
+        let path = match self.peek().cloned() {
+            Some(Token {
+                kind: TokenKind::Str(s),
+                ..
+            }) => {
+                self.advance();
+                s
+            }
+            _ => return Err(self.err_at("expected string path after 'import'")),
+        };
+        let (alias, alias_span) = if self.eat(&TokenKind::KwAs) {
+            self.expect_ident()?
+        } else {
+            let stem = std::path::Path::new(&path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    self.err_at_span(
+                        path_span,
+                        "could not derive module name from import path",
+                        "Add an explicit alias like `import \"...\" as name`.",
+                    )
+                })?
+                .to_string();
+            (stem, path_span)
+        };
+        Ok(ImportDecl {
+            path,
+            path_span,
+            alias,
+            alias_span,
+        })
     }
 
     fn parse_struct_def(&mut self) -> Result<StructDef, Diagnostic> {
@@ -881,6 +947,40 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Ident(name) => {
+                if self.allow_struct_lit
+                    && matches!(self.peek_next().map(|n| &n.kind), Some(TokenKind::Dot))
+                    && matches!(
+                        self.tokens.get(self.pos + 2).map(|n| &n.kind),
+                        Some(TokenKind::Ident(_))
+                    )
+                    && matches!(
+                        self.tokens.get(self.pos + 3).map(|n| &n.kind),
+                        Some(TokenKind::LBrace)
+                    )
+                {
+                    self.advance(); // mod
+                    self.advance(); // .
+                    let (sname, _) = self.expect_ident()?;
+                    self.expect(&TokenKind::LBrace)?;
+                    let mut fields = Vec::new();
+                    while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+                        let (fname, fspan) = self.expect_ident()?;
+                        self.expect(&TokenKind::Colon)?;
+                        let fexpr = self.parse_expr()?;
+                        fields.push((fname, fexpr, fspan));
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(&TokenKind::RBrace)?;
+                    return Ok(Expr {
+                        span: sp,
+                        kind: ExprKind::StructLit {
+                            name: format!("{name}.{sname}"),
+                            fields,
+                        },
+                    });
+                }
                 if self.allow_struct_lit
                     && matches!(self.peek_next().map(|n| &n.kind), Some(TokenKind::LBrace))
                 {
