@@ -1,0 +1,86 @@
+# Changelog
+
+All notable changes to Kestrel are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and milestones are tracked sequentially during early development.
+
+## [Unreleased]
+
+### Added
+- Editorial landing page for GitHub Pages (`docs/index.html`, `docs/style.css`, `docs/script.js`) with interactive code showcase tabs, copy buttons, compiler architecture diagram, and responsive layout.
+- Custom rust-amber SVG Kestrel emblem (`docs/assets/emblem.svg`) across the website and `README.md`.
+- Dual licensing under MIT and Apache 2.0 (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`), plus `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, and `.github/FUNDING.yml`.
+
+### Removed
+- Replaced legacy `docs/assets/logo.jpg` with `docs/assets/emblem.svg`.
+
+---
+
+## [Milestone 3] — 2026-12-27
+
+### Added
+- **Explicit Error Handling (`Stage 3.1`)**
+  - Fallible function types (`-> T !` and `-> !`) using a hidden `err_out: *mut i64` parameter with zero heap allocation on the success path.
+  - `fail`, `try`, short-circuiting `or`, and `catch err { ... }` syntax across all compiler crates.
+  - `main() -> !` support (prints the error to `stderr` and exits with code `1`).
+  - Compile-time enforcement that fallible results are never silently ignored.
+- **Maps (`Stage 3.2`)**
+  - Insertion-ordered `map[K, V]` with `int`, `bool`, and `string` keys.
+  - Zero-allocation fallible lookup (`m[k]`), plus `has`, `remove`, `keys`, and `len` builtins.
+  - Snapshotted `for k in m` iteration and `examples/maps.ks`.
+- **Modules & Imports (`Stage 3.3`)**
+  - `import "path.ks" [as alias]` with relative path resolution and diamond-import caching.
+  - Circular import chain detection and duplicate alias diagnostics.
+  - Multi-file example in `examples/modules/`.
+
+### Fixed
+- Lowered parser recursion guard to `MAX_DEPTH = 64` to stay safely within Windows debug thread stack limits.
+- Removed accidentally tracked binary `examples/modules/main.exe`.
+- Updated `README.md` with Milestone 3 status, examples, and Windows MSVC CI badge.
+
+---
+
+## [Review & Hardening] — 2026-12-27
+
+### Added
+- Senior compiler architecture review and baseline benchmarks (`docs/REVIEW.md`).
+- `else if`, `break`, and `continue` with proper heap cleanup across exited scopes and nested loops.
+- Peak working-set memory reporting inside the compiled program shim (`KESTREL_REPORT_PEAK_MEM=1`).
+- Cranelift codegen verifier unit tests.
+- GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `fmt`, `clippy`, and `cargo test --all` on `windows-latest` (MSVC).
+
+### Changed
+- **Performance:** Switched runtime storage to a `thread_local! RefCell<Store>` 1-indexed `Vec` slab with zero-clone `concat`, `str_eq`, and `say_string` (~3×–4× faster on array and string benchmarks).
+
+### Fixed
+- Rejected float `%`, preserved declared return type for `return []`, rejected duplicate function/parameter names, and enforced return paths on all non-void branches.
+- Gated `-lmingwex`/`-lmsvcrt` linker flags on `cfg!(target_env = "gnu")` so both Windows GNU and MSVC link cleanly.
+- Keyed `known_strings` by slot ID to avoid stale tracking across assignments.
+- Eliminated parallel test filename collisions in end-to-end tests.
+
+---
+
+## [Milestone 2] — 2026-12-27
+
+### Added
+- Struct definitions (`struct`), field read/write, and direct self-containment cycle detection.
+- Homogeneous array literals (`[T]`), contextual empty `[]`, index read/write, `len`, `push`, and snapshotted `for-in` loops.
+- `let`/`var` semantics: `let` blocks name reassignment while allowing mutation of struct/array contents through shared references.
+- Unified reference-counted runtime `Store` with **iterative** release (verified on a 100,000-deep chain) and cycle-safe `say()` formatting (`<cycle>`).
+- Checked runtime errors with file and line (exit code `1`, never a crash) for array out-of-bounds, int/float divide by zero, int modulo by zero, and `i64::MIN / -1`.
+- Leak verification via `KESTREL_CHECK_LEAKS=1` in end-to-end tests.
+- `examples/structs.ks` and `examples/arrays.ks`.
+
+---
+
+## [Milestone 1] — 2026-12-26
+
+### Added
+- Seven-crate Rust workspace: `lexer`, `parser`, `types`, `ir`, `codegen`, `runtime`, `cli`.
+- `logos`-based lexer with spans, comments, and string escapes.
+- Recursive-descent + Pratt parser producing spanned ASTs.
+- Type checker for `int`, `float`, `bool`, `string`, `let`/`var`, block scoping, `if`/`else`, `while`, and functions.
+- Linear stack-based IR lowering with string folding and block cleanup.
+- Cranelift (`cranelift-object`) native `x86_64` COFF code generation with native primitives and refcounted strings.
+- CLI (`new`, `check [--json]`, `build`, `run`) with friendly caret diagnostics honoring `NO_COLOR`.
+- `examples/hello.ks` and initial end-to-end test suite.
