@@ -220,7 +220,7 @@ fn compile_to_object(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
     let tokens = lex_phase(path, source)?;
     let program = parse_phase(path, &tokens)?;
     check_phase(path, &program)?;
-    let ir_program = ir::lower(&program).map_err(|msg| Diag {
+    let ir_program = ir::lower_with_file(&program, path).map_err(|msg| Diag {
         file: path.to_string(),
         line: 1,
         col: 1,
@@ -353,9 +353,21 @@ fn link_exe(obj_path: &Path, exe_path: &Path) -> Result<(), String> {
         .parent()
         .ok_or_else(|| "output path has no parent".to_string())?;
     let shim_path = shim_dir.join("__kestrel_shim.rs");
-    let shim = r#"extern "C" { fn kestrel_entry(); }
+    let shim = r#"extern "C" {
+    fn kestrel_entry();
+    fn kestrel_rt_live_count() -> i64;
+}
 fn main() {
-    unsafe { kestrel_entry(); }
+    unsafe {
+        kestrel_entry();
+        if std::env::var_os("KESTREL_CHECK_LEAKS").is_some_and(|v| v == "1") {
+            let live = kestrel_rt_live_count();
+            if live != 0 {
+                eprintln!("leak detected: {} live heap object(s) at exit", live);
+                std::process::exit(2);
+            }
+        }
+    }
 }
 "#;
     fs::write(&shim_path, shim).map_err(|e| format!("could not write shim: {e}"))?;

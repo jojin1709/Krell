@@ -87,7 +87,7 @@ pub enum Instr {
     /// Pop a struct handle, read field at `offset` (retaining if heap), release struct handle, push field.
     GetField {
         offset: usize,
-        is_heap: bool,
+        kind: ValKind,
     },
     /// Pop new value and struct handle, release old field if heap, store new value, release struct handle.
     SetField {
@@ -101,7 +101,7 @@ pub enum Instr {
     },
     /// Pop index and array handle, bounds-check, read element (retaining if heap), release array handle, push element.
     GetIndex {
-        elem_is_heap: bool,
+        elem_kind: ValKind,
     },
     /// Pop new value, index, and array handle, bounds-check, release old element if heap, store new value, release array handle.
     SetIndex {
@@ -551,7 +551,9 @@ impl Lowerer {
                 self.declare_name(var_name.clone(), x_slot, elem_is_heap);
                 self.emit(Instr::GetVar(arr_slot));
                 self.emit(Instr::GetVar(idx_slot));
-                self.emit(Instr::GetIndex { elem_is_heap });
+                self.emit(Instr::GetIndex {
+                    elem_kind: elem_ty.val_kind(),
+                });
                 self.emit(Instr::SetVar(x_slot));
                 self.known_strings.insert(var_name.clone(), None);
 
@@ -708,7 +710,7 @@ impl Lowerer {
                 let (offset, field_ty) = self.lookup_field(struct_id, name)?;
                 self.emit(Instr::GetField {
                     offset,
-                    is_heap: field_ty.is_heap(),
+                    kind: field_ty.val_kind(),
                 });
                 Ok((None, Some(field_ty)))
             }
@@ -719,7 +721,7 @@ impl Lowerer {
                 };
                 self.lower_expr_expect(index, None)?;
                 self.emit(Instr::GetIndex {
-                    elem_is_heap: elem_ty.is_heap(),
+                    elem_kind: elem_ty.val_kind(),
                 });
                 Ok((None, Some(*elem_ty)))
             }

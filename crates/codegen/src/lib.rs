@@ -1,32 +1,54 @@
 //! Kestrel code generator.
 //!
 //! Lowers Kestrel IR to a native Windows COFF object (x86_64) using Cranelift.
-//! Int/float/bool are native Cranelift values. Strings are runtime handles
-//! (reference-counted in the runtime).
+//! Int/float/bool are native Cranelift values. Strings, structs, and arrays
+//! are runtime handles (reference-counted in the runtime).
+//!
+//! Milestone 2 adds:
+//! - struct metadata registration at startup in `kestrel_entry`
+//! - struct/array instructions with retain-on-read and release-old-on-write
+//! - checked integer `/` and `%` (zero and `i64::MIN / -1` / `% -1`)
+//! - checked float `/` (zero)
+//! - embedded source filename + per-instruction line numbers for runtime errors
 
 use cranelift_codegen::ir::{
     condcodes::{FloatCC, IntCC},
-    types, AbiParam, InstBuilder, UserFuncName,
+    types, AbiParam, InstBuilder, MachMemFlags, UserFuncName,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use ir::{Instr, Program, ValType};
+use ir::{Instr, Program, ValKind, ValType};
 use parser::BinOp;
 use std::collections::HashMap;
 
 struct RtFuncs {
     new_string: FuncId,
-    str_retain: FuncId,
-    str_release: FuncId,
+    retain: FuncId,
+    release: FuncId,
     concat: FuncId,
     str_eq: FuncId,
+    register_struct: FuncId,
+    register_struct_field: FuncId,
+    struct_new: FuncId,
+    struct_init_field: FuncId,
+    struct_get: FuncId,
+    struct_set: FuncId,
+    array_new: FuncId,
+    array_push_init: FuncId,
+    array_push: FuncId,
+    array_len: FuncId,
+    array_get: FuncId,
+    array_set: FuncId,
+    panic_div_zero: FuncId,
+    panic_overflow: FuncId,
     say_int: FuncId,
     say_float: FuncId,
     say_bool: FuncId,
     say_string: FuncId,
+    say_heap: FuncId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +57,14 @@ enum Ty {
     Float,
     Bool,
     Str,
+    Heap,
     Void,
+}
+
+impl Ty {
+    fn is_heap(self) -> bool {
+        matches!(self, Ty::Str | Ty::Heap)
+    }
 }
 
 fn map_ty(t: &ValType) -> Ty {
@@ -43,8 +72,27 @@ fn map_ty(t: &ValType) -> Ty {
         ValType::Int => Ty::Int,
         ValType::Float => Ty::Float,
         ValType::Bool => Ty::Bool,
-        ValType::Str | ValType::Struct(_) | ValType::Array(_) => Ty::Str,
+        ValType::Str => Ty::Str,
+        ValType::Struct(_) | ValType::Array(_) => Ty::Heap,
         ValType::Void => Ty::Void,
+    }
+}
+
+fn val_kind_code(k: ValKind) -> i64 {
+    match k {
+        ValKind::Int => 0,
+        ValKind::Float => 1,
+        ValKind::Bool => 2,
+        ValKind::Heap => 3,
+    }
+}
+
+fn ty_from_val_kind(k: ValKind) -> Ty {
+    match k {
+        ValKind::Int => Ty::Int,
+        ValKind::Float => Ty::Float,
+        ValKind::Bool => Ty::Bool,
+        ValKind::Heap => Ty::Heap,
     }
 }
 
@@ -53,6 +101,28 @@ fn cl_ty(t: Ty) -> types::Type {
         Ty::Float => types::F64,
         _ => types::I64,
     }
+}
+
+struct StructMetaData {
+    name_id: DataId,
+    name_len: i64,
+    fields: Vec<(DataId, i64, i64)>, // (field_name_id, field_name_len, kind_code)
+}
+
+fn emit_data_symbol(
+    module: &mut ObjectModule,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(DataId, i64), String> {
+    let data_id = module
+        .declare_data(name, Linkage::Local, false, false)
+        .map_err(|e| format!("declare data '{name}': {e}"))?;
+    let mut desc = DataDescription::new();
+    desc.define(bytes.to_vec().into_boxed_slice());
+    module
+        .define_data(data_id, &desc)
+        .map_err(|e| format!("define data '{name}': {e}"))?;
+    Ok((data_id, bytes.len() as i64))
 }
 
 pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
@@ -77,22 +147,53 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
 
     let rt = declare_runtime(&mut module)?;
 
+    // Embed source filename for friendly runtime error messages.
+    let (src_file_id, src_file_len) = emit_data_symbol(
+        &mut module,
+        "__kestrel_src_file",
+        program.source_file.as_bytes(),
+    )?;
+
+    // Embed string literals.
     let mut string_data_ids: Vec<DataId> = Vec::new();
     let mut string_lens: Vec<i64> = Vec::new();
     for (i, s) in program.string_table.iter().enumerate() {
         let name = format!("__kstr_{}", i);
-        let data_id = module
-            .declare_data(&name, Linkage::Local, false, false)
-            .map_err(|e| format!("declare data: {e}"))?;
-        let mut desc = DataDescription::new();
-        desc.define(s.as_bytes().to_vec().into_boxed_slice());
-        module
-            .define_data(data_id, &desc)
-            .map_err(|e| format!("define data: {e}"))?;
+        let (data_id, len) = emit_data_symbol(&mut module, &name, s.as_bytes())?;
         string_data_ids.push(data_id);
-        string_lens.push(s.len() as i64);
+        string_lens.push(len);
     }
 
+    // Embed struct metadata names.
+    let mut struct_meta_data: Vec<StructMetaData> = Vec::new();
+    for (sid, layout) in program.structs.iter().enumerate() {
+        let (name_id, name_len) = emit_data_symbol(
+            &mut module,
+            &format!("__kstruct_{}_name", sid),
+            layout.name.as_bytes(),
+        )?;
+        let mut fields = Vec::with_capacity(layout.field_names.len());
+        for (fid, fname) in layout.field_names.iter().enumerate() {
+            let (fname_id, fname_len) = emit_data_symbol(
+                &mut module,
+                &format!("__kstruct_{}_f{}_name", sid, fid),
+                fname.as_bytes(),
+            )?;
+            let kind = layout
+                .field_types
+                .get(fid)
+                .map(|t| val_kind_code(t.val_kind()))
+                .unwrap_or(0);
+            fields.push((fname_id, fname_len, kind));
+        }
+        struct_meta_data.push(StructMetaData {
+            name_id,
+            name_len,
+            fields,
+        });
+    }
+
+    // Declare all Kestrel functions.
     let mut func_ids: HashMap<String, FuncId> = HashMap::new();
     let mut func_sigs: HashMap<String, (Vec<Ty>, Ty)> = HashMap::new();
     for f in &program.functions {
@@ -123,7 +224,10 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
         let fid = *func_ids
             .get(&f.name)
             .ok_or_else(|| format!("missing func id for {}", f.name))?;
-        let (params, ret) = func_sigs.get(&f.name).cloned().unwrap();
+        let (params, ret) = func_sigs
+            .get(&f.name)
+            .cloned()
+            .ok_or_else(|| format!("missing signature for {}", f.name))?;
         define_function(
             &mut module,
             &rt,
@@ -131,6 +235,8 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
             &func_sigs,
             &string_data_ids,
             &string_lens,
+            src_file_id,
+            src_file_len,
             f,
             fid,
             &params,
@@ -141,6 +247,8 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
 
     define_entry(
         &mut module,
+        &rt,
+        &struct_meta_data,
         &func_ids,
         &func_sigs,
         entry_id,
@@ -173,19 +281,81 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
     };
     Ok(RtFuncs {
         new_string: mk(module, "kestrel_rt_new_string", &[ptr, i64t], Some(i64t))?,
-        str_retain: mk(module, "kestrel_rt_str_retain", &[i64t], None)?,
-        str_release: mk(module, "kestrel_rt_str_release", &[i64t], None)?,
+        retain: mk(module, "kestrel_rt_retain", &[i64t], None)?,
+        release: mk(module, "kestrel_rt_release", &[i64t], None)?,
         concat: mk(module, "kestrel_rt_concat", &[i64t, i64t], Some(i64t))?,
         str_eq: mk(module, "kestrel_rt_str_eq", &[i64t, i64t], Some(i64t))?,
+        register_struct: mk(
+            module,
+            "kestrel_rt_register_struct",
+            &[i64t, ptr, i64t, i64t],
+            None,
+        )?,
+        register_struct_field: mk(
+            module,
+            "kestrel_rt_register_struct_field",
+            &[i64t, i64t, ptr, i64t, i64t],
+            None,
+        )?,
+        struct_new: mk(module, "kestrel_rt_struct_new", &[i64t, i64t], Some(i64t))?,
+        struct_init_field: mk(
+            module,
+            "kestrel_rt_struct_init_field",
+            &[i64t, i64t, i64t],
+            None,
+        )?,
+        struct_get: mk(
+            module,
+            "kestrel_rt_struct_get",
+            &[i64t, i64t, i64t],
+            Some(i64t),
+        )?,
+        struct_set: mk(
+            module,
+            "kestrel_rt_struct_set",
+            &[i64t, i64t, i64t, i64t],
+            None,
+        )?,
+        array_new: mk(module, "kestrel_rt_array_new", &[i64t], Some(i64t))?,
+        array_push_init: mk(module, "kestrel_rt_array_push_init", &[i64t, i64t], None)?,
+        array_push: mk(module, "kestrel_rt_array_push", &[i64t, i64t], None)?,
+        array_len: mk(module, "kestrel_rt_array_len", &[i64t], Some(i64t))?,
+        array_get: mk(
+            module,
+            "kestrel_rt_array_get",
+            &[i64t, i64t, i64t, ptr, i64t, i64t],
+            Some(i64t),
+        )?,
+        array_set: mk(
+            module,
+            "kestrel_rt_array_set",
+            &[i64t, i64t, i64t, i64t, ptr, i64t, i64t],
+            None,
+        )?,
+        panic_div_zero: mk(
+            module,
+            "kestrel_rt_panic_div_zero",
+            &[ptr, i64t, i64t],
+            None,
+        )?,
+        panic_overflow: mk(
+            module,
+            "kestrel_rt_panic_overflow",
+            &[ptr, i64t, i64t],
+            None,
+        )?,
         say_int: mk(module, "kestrel_rt_say_int", &[i64t], None)?,
         say_float: mk(module, "kestrel_rt_say_float", &[types::F64], None)?,
         say_bool: mk(module, "kestrel_rt_say_bool", &[i64t], None)?,
         say_string: mk(module, "kestrel_rt_say_string", &[i64t], None)?,
+        say_heap: mk(module, "kestrel_rt_say_heap", &[i64t], None)?,
     })
 }
 
 fn define_entry(
     module: &mut ObjectModule,
+    rt: &RtFuncs,
+    struct_meta_data: &[StructMetaData],
     func_ids: &HashMap<String, FuncId>,
     func_sigs: &HashMap<String, (Vec<Ty>, Ty)>,
     entry_id: FuncId,
@@ -193,16 +363,49 @@ fn define_entry(
 ) -> Result<(), String> {
     let mut ctx = module.make_context();
     ctx.func.signature.call_conv = CallConv::WindowsFastcall;
+    let ptr_type = module.target_config().pointer_type();
     let mut fb_ctx = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
     let block = builder.create_block();
     builder.switch_to_block(block);
+
+    // Register struct metadata before calling main().
+    for (sid, meta) in struct_meta_data.iter().enumerate() {
+        let name_local = module.declare_data_in_func(meta.name_id, builder.func);
+        let name_ptr = builder.ins().symbol_value(ptr_type, name_local);
+        let id_val = builder.ins().iconst(types::I64, sid as i64);
+        let name_len = builder.ins().iconst(types::I64, meta.name_len);
+        let nfields = builder.ins().iconst(types::I64, meta.fields.len() as i64);
+        let reg = module.declare_func_in_func(rt.register_struct, builder.func);
+        builder
+            .ins()
+            .call(reg, &[id_val, name_ptr, name_len, nfields]);
+
+        for (fid, &(fname_id, fname_len, kind_code)) in meta.fields.iter().enumerate() {
+            let f_local = module.declare_data_in_func(fname_id, builder.func);
+            let f_ptr = builder.ins().symbol_value(ptr_type, f_local);
+            let f_idx = builder.ins().iconst(types::I64, fid as i64);
+            let f_len = builder.ins().iconst(types::I64, fname_len);
+            let k_val = builder.ins().iconst(types::I64, kind_code);
+            let reg_f = module.declare_func_in_func(rt.register_struct_field, builder.func);
+            builder
+                .ins()
+                .call(reg_f, &[id_val, f_idx, f_ptr, f_len, k_val]);
+        }
+    }
+
     if let Some(&main_id) = func_ids.get("main") {
         let callee = module.declare_func_in_func(main_id, builder.func);
         let inst = builder.ins().call(callee, &[]);
         if let Some((_, ret)) = func_sigs.get("main") {
             if *ret != Ty::Void {
-                let _ = builder.inst_results(inst).to_vec();
+                let res = builder.inst_results(inst).to_vec();
+                if ret.is_heap() {
+                    if let Some(&val) = res.first() {
+                        let rel = module.declare_func_in_func(rt.release, builder.func);
+                        builder.ins().call(rel, &[val]);
+                    }
+                }
             }
         }
     }
@@ -216,6 +419,59 @@ fn define_entry(
     Ok(())
 }
 
+fn to_raw_i64(
+    builder: &mut FunctionBuilder,
+    v: cranelift_codegen::ir::Value,
+    ty: Ty,
+) -> cranelift_codegen::ir::Value {
+    if ty == Ty::Float {
+        builder.ins().bitcast(types::I64, MachMemFlags::new(), v)
+    } else {
+        v
+    }
+}
+
+fn from_raw_i64(
+    builder: &mut FunctionBuilder,
+    raw: cranelift_codegen::ir::Value,
+    kind: ValKind,
+) -> (cranelift_codegen::ir::Value, Ty) {
+    let ty = ty_from_val_kind(kind);
+    if ty == Ty::Float {
+        let f = builder.ins().bitcast(types::F64, MachMemFlags::new(), raw);
+        (f, Ty::Float)
+    } else {
+        (raw, ty)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_div_zero_trap(
+    module: &mut ObjectModule,
+    rt: &RtFuncs,
+    builder: &mut FunctionBuilder,
+    src_file_id: DataId,
+    src_file_len: i64,
+    line: i64,
+    ptr_type: types::Type,
+    is_overflow: bool,
+) {
+    let local = module.declare_data_in_func(src_file_id, builder.func);
+    let fptr = builder.ins().symbol_value(ptr_type, local);
+    let flen = builder.ins().iconst(types::I64, src_file_len);
+    let lval = builder.ins().iconst(types::I64, line);
+    let target_fn = if is_overflow {
+        rt.panic_overflow
+    } else {
+        rt.panic_div_zero
+    };
+    let callee = module.declare_func_in_func(target_fn, builder.func);
+    builder.ins().call(callee, &[fptr, flen, lval]);
+    builder
+        .ins()
+        .trap(cranelift_codegen::ir::TrapCode::unwrap_user(1));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn define_function(
     module: &mut ObjectModule,
@@ -224,6 +480,8 @@ fn define_function(
     func_sigs: &HashMap<String, (Vec<Ty>, Ty)>,
     string_data_ids: &[DataId],
     string_lens: &[i64],
+    src_file_id: DataId,
+    src_file_len: i64,
     f: &ir::FunctionInstr,
     fid: FuncId,
     params: &[Ty],
@@ -284,7 +542,7 @@ fn define_function(
     let entry = *blocks.get(&0).ok_or_else(|| "empty function".to_string())?;
     builder.append_block_params_for_function_params(entry);
     builder.switch_to_block(entry);
-    // Init locals to default (important for strings so release is safe).
+    // Init locals to default (0 for heap handles so release is safe).
     for i in 0..f.nlocals {
         let v = match local_tys[i] {
             Ty::Float => builder.ins().f64const(0.0),
@@ -292,23 +550,21 @@ fn define_function(
         };
         builder.def_var(vars[i], v);
     }
-    // Bind params.
+    // Bind params (caller passes owned handles).
     for (i, &slot) in f.params.iter().enumerate() {
         let val = builder.block_params(entry)[i];
-        // For string params, we take ownership as-is (caller passes owned handle).
         builder.def_var(vars[slot], val);
     }
 
     let mut stack: Vec<cranelift_codegen::ir::Value> = Vec::new();
     let mut tstack: Vec<Ty> = Vec::new();
-    let mut cur_block: Option<cranelift_codegen::ir::Block> = Some(entry);
     let mut terminated = false;
 
     let mut i: usize = 0;
     while i < n {
         if is_leader[i] && i != 0 {
             if !terminated {
-                if let (Some(_cb), Some(&target)) = (cur_block, blocks.get(&i)) {
+                if let Some(&target) = blocks.get(&i) {
                     builder.ins().jump(target, &[]);
                 }
             }
@@ -316,7 +572,6 @@ fn define_function(
                 .get(&i)
                 .ok_or_else(|| format!("missing block for {i}"))?;
             builder.switch_to_block(b);
-            cur_block = Some(b);
             stack.clear();
             tstack.clear();
             terminated = false;
@@ -325,6 +580,8 @@ fn define_function(
             i += 1;
             continue;
         }
+
+        let line = f.lines.get(i).copied().unwrap_or(1) as i64;
 
         match &f.instrs[i] {
             Instr::PushInt(v) => {
@@ -362,22 +619,93 @@ fn define_function(
                 let (lhs, lty) = pop_typed(&mut stack, &mut tstack, &mut builder);
                 let is_float = lty == Ty::Float || rty == Ty::Float;
                 if is_float {
+                    if matches!(op, BinOp::Div | BinOp::Rem) {
+                        let zero_f = builder.ins().f64const(0.0);
+                        let is_zero = builder.ins().fcmp(FloatCC::Equal, rhs, zero_f);
+                        let trap_blk = builder.create_block();
+                        let cont_blk = builder.create_block();
+                        builder.ins().brif(is_zero, trap_blk, &[], cont_blk, &[]);
+                        builder.switch_to_block(trap_blk);
+                        emit_div_zero_trap(
+                            module,
+                            rt,
+                            &mut builder,
+                            src_file_id,
+                            src_file_len,
+                            line,
+                            ptr_type,
+                            false,
+                        );
+                        builder.switch_to_block(cont_blk);
+                    }
                     let (res, out_ty) = emit_float_binop(&mut builder, *op, lhs, rhs);
                     stack.push(res);
                     tstack.push(out_ty);
-                } else if lty == Ty::Str && *op == BinOp::Eq {
+                } else if lty.is_heap() && *op == BinOp::Eq {
                     let callee = module.declare_func_in_func(rt.str_eq, builder.func);
                     let call = builder.ins().call(callee, &[lhs, rhs]);
-                    stack.push(builder.inst_results(call)[0]);
+                    let res = builder.inst_results(call)[0];
+                    let rel = module.declare_func_in_func(rt.release, builder.func);
+                    builder.ins().call(rel, &[lhs]);
+                    builder.ins().call(rel, &[rhs]);
+                    stack.push(res);
                     tstack.push(Ty::Bool);
-                } else if lty == Ty::Str && *op == BinOp::Ne {
+                } else if lty.is_heap() && *op == BinOp::Ne {
                     let callee = module.declare_func_in_func(rt.str_eq, builder.func);
                     let call = builder.ins().call(callee, &[lhs, rhs]);
                     let eq = builder.inst_results(call)[0];
+                    let rel = module.declare_func_in_func(rt.release, builder.func);
+                    builder.ins().call(rel, &[lhs]);
+                    builder.ins().call(rel, &[rhs]);
                     let one = builder.ins().iconst(types::I64, 1);
                     stack.push(builder.ins().bxor(eq, one));
                     tstack.push(Ty::Bool);
                 } else {
+                    if matches!(op, BinOp::Div | BinOp::Rem) {
+                        // Guard rhs == 0
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        let is_zero = builder.ins().icmp(IntCC::Equal, rhs, zero);
+                        let trap_zero = builder.create_block();
+                        let check_ovf = builder.create_block();
+                        let trap_ovf = builder.create_block();
+                        let cont_blk = builder.create_block();
+                        builder.ins().brif(is_zero, trap_zero, &[], check_ovf, &[]);
+
+                        builder.switch_to_block(trap_zero);
+                        emit_div_zero_trap(
+                            module,
+                            rt,
+                            &mut builder,
+                            src_file_id,
+                            src_file_len,
+                            line,
+                            ptr_type,
+                            false,
+                        );
+
+                        // Guard i64::MIN / -1 and i64::MIN % -1 (triggers #DE trap on x86_64)
+                        builder.switch_to_block(check_ovf);
+                        let min_val = builder.ins().iconst(types::I64, i64::MIN);
+                        let neg_one = builder.ins().iconst(types::I64, -1);
+                        let is_min = builder.ins().icmp(IntCC::Equal, lhs, min_val);
+                        let is_neg1 = builder.ins().icmp(IntCC::Equal, rhs, neg_one);
+                        let is_ovf = builder.ins().band(is_min, is_neg1);
+                        builder.ins().brif(is_ovf, trap_ovf, &[], cont_blk, &[]);
+
+                        builder.switch_to_block(trap_ovf);
+                        emit_div_zero_trap(
+                            module,
+                            rt,
+                            &mut builder,
+                            src_file_id,
+                            src_file_len,
+                            line,
+                            ptr_type,
+                            true,
+                        );
+
+                        builder.switch_to_block(cont_blk);
+                    }
                     let (res, out_ty) = emit_int_binop(&mut builder, *op, lhs, rhs);
                     stack.push(res);
                     tstack.push(out_ty);
@@ -457,10 +785,9 @@ fn define_function(
             Instr::SetVar(slot) => {
                 let (v, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);
                 let slot_ty = local_tys.get(*slot).copied().unwrap_or(vty);
-                if slot_ty == Ty::Str {
-                    // release old value
+                if slot_ty.is_heap() {
                     let old = builder.use_var(vars[*slot]);
-                    let callee = module.declare_func_in_func(rt.str_release, builder.func);
+                    let callee = module.declare_func_in_func(rt.release, builder.func);
                     builder.ins().call(callee, &[old]);
                 }
                 builder.def_var(vars[*slot], v);
@@ -468,8 +795,8 @@ fn define_function(
             Instr::GetVar(slot) => {
                 let v = builder.use_var(vars[*slot]);
                 let slot_ty = local_tys.get(*slot).copied().unwrap_or(Ty::Int);
-                if slot_ty == Ty::Str {
-                    let callee = module.declare_func_in_func(rt.str_retain, builder.func);
+                if slot_ty.is_heap() {
+                    let callee = module.declare_func_in_func(rt.retain, builder.func);
                     builder.ins().call(callee, &[v]);
                 }
                 stack.push(v);
@@ -477,57 +804,156 @@ fn define_function(
             }
             Instr::Pop => {
                 let (v, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);
-                if vty == Ty::Str {
-                    let callee = module.declare_func_in_func(rt.str_release, builder.func);
+                if vty.is_heap() {
+                    let callee = module.declare_func_in_func(rt.release, builder.func);
                     builder.ins().call(callee, &[v]);
                 }
             }
+            Instr::ReleaseVar(slot) => {
+                let slot_ty = local_tys.get(*slot).copied().unwrap_or(Ty::Int);
+                if slot_ty.is_heap() {
+                    let val = builder.use_var(vars[*slot]);
+                    let callee = module.declare_func_in_func(rt.release, builder.func);
+                    builder.ins().call(callee, &[val]);
+                    let zero = builder.ins().iconst(types::I64, 0);
+                    builder.def_var(vars[*slot], zero);
+                }
+            }
+            Instr::NewStruct { struct_id, nfields } => {
+                let mut vals: Vec<(cranelift_codegen::ir::Value, Ty)> = Vec::new();
+                for _ in 0..*nfields {
+                    vals.push(pop_typed(&mut stack, &mut tstack, &mut builder));
+                }
+                vals.reverse();
+                let sid_v = builder.ins().iconst(types::I64, *struct_id as i64);
+                let nf_v = builder.ins().iconst(types::I64, *nfields as i64);
+                let new_fn = module.declare_func_in_func(rt.struct_new, builder.func);
+                let call = builder.ins().call(new_fn, &[sid_v, nf_v]);
+                let handle = builder.inst_results(call)[0];
+                let init_fn = module.declare_func_in_func(rt.struct_init_field, builder.func);
+                for (offset, (val, ty)) in vals.into_iter().enumerate() {
+                    let off_v = builder.ins().iconst(types::I64, offset as i64);
+                    let raw = to_raw_i64(&mut builder, val, ty);
+                    builder.ins().call(init_fn, &[handle, off_v, raw]);
+                }
+                stack.push(handle);
+                tstack.push(Ty::Heap);
+            }
+            Instr::GetField { offset, kind } => {
+                let (obj, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let off_v = builder.ins().iconst(types::I64, *offset as i64);
+                let heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *kind == ValKind::Heap { 1 } else { 0 });
+                let get_fn = module.declare_func_in_func(rt.struct_get, builder.func);
+                let call = builder.ins().call(get_fn, &[obj, off_v, heap_v]);
+                let raw = builder.inst_results(call)[0];
+                let (val, ty) = from_raw_i64(&mut builder, raw, *kind);
+                stack.push(val);
+                tstack.push(ty);
+            }
+            Instr::SetField { offset, is_heap } => {
+                let (val, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (obj, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let off_v = builder.ins().iconst(types::I64, *offset as i64);
+                let raw = to_raw_i64(&mut builder, val, vty);
+                let heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *is_heap { 1 } else { 0 });
+                let set_fn = module.declare_func_in_func(rt.struct_set, builder.func);
+                builder.ins().call(set_fn, &[obj, off_v, raw, heap_v]);
+            }
+            Instr::NewArray { len, elem_kind } => {
+                let mut elems: Vec<(cranelift_codegen::ir::Value, Ty)> = Vec::new();
+                for _ in 0..*len {
+                    elems.push(pop_typed(&mut stack, &mut tstack, &mut builder));
+                }
+                elems.reverse();
+                let kind_v = builder.ins().iconst(types::I64, val_kind_code(*elem_kind));
+                let new_fn = module.declare_func_in_func(rt.array_new, builder.func);
+                let call = builder.ins().call(new_fn, &[kind_v]);
+                let handle = builder.inst_results(call)[0];
+                let push_fn = module.declare_func_in_func(rt.array_push_init, builder.func);
+                for (val, ty) in elems {
+                    let raw = to_raw_i64(&mut builder, val, ty);
+                    builder.ins().call(push_fn, &[handle, raw]);
+                }
+                stack.push(handle);
+                tstack.push(Ty::Heap);
+            }
+            Instr::GetIndex { elem_kind } => {
+                let (idx, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (arr, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *elem_kind == ValKind::Heap { 1 } else { 0 });
+                let local = module.declare_data_in_func(src_file_id, builder.func);
+                let fptr = builder.ins().symbol_value(ptr_type, local);
+                let flen = builder.ins().iconst(types::I64, src_file_len);
+                let lval = builder.ins().iconst(types::I64, line);
+                let get_fn = module.declare_func_in_func(rt.array_get, builder.func);
+                let call = builder
+                    .ins()
+                    .call(get_fn, &[arr, idx, heap_v, fptr, flen, lval]);
+                let raw = builder.inst_results(call)[0];
+                let (val, ty) = from_raw_i64(&mut builder, raw, *elem_kind);
+                stack.push(val);
+                tstack.push(ty);
+            }
+            Instr::SetIndex { elem_is_heap } => {
+                let (val, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (idx, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (arr, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let raw = to_raw_i64(&mut builder, val, vty);
+                let heap_v = builder
+                    .ins()
+                    .iconst(types::I64, if *elem_is_heap { 1 } else { 0 });
+                let local = module.declare_data_in_func(src_file_id, builder.func);
+                let fptr = builder.ins().symbol_value(ptr_type, local);
+                let flen = builder.ins().iconst(types::I64, src_file_len);
+                let lval = builder.ins().iconst(types::I64, line);
+                let set_fn = module.declare_func_in_func(rt.array_set, builder.func);
+                builder
+                    .ins()
+                    .call(set_fn, &[arr, idx, raw, heap_v, fptr, flen, lval]);
+            }
+            Instr::ArrayLen => {
+                let (arr, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let len_fn = module.declare_func_in_func(rt.array_len, builder.func);
+                let call = builder.ins().call(len_fn, &[arr]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
+            }
+            Instr::ArrayPush => {
+                let (val, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (arr, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let raw = to_raw_i64(&mut builder, val, vty);
+                let push_fn = module.declare_func_in_func(rt.array_push, builder.func);
+                builder.ins().call(push_fn, &[arr, raw]);
+            }
             Instr::Return => {
-                let (v, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);
-                // Release all string locals. The return value already owns its own ref
-                // (GetVar retains, PushStr/Concat produce owned refs), so this is safe
-                // even when returning a string local.
+                let (v, _vty) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                // Release all heap locals. The return value already owns its own ref.
                 for (slot, ty) in local_tys.iter().enumerate().take(f.nlocals) {
-                    if *ty == Ty::Str {
+                    if ty.is_heap() {
                         let val = builder.use_var(vars[slot]);
-                        let callee = module.declare_func_in_func(rt.str_release, builder.func);
+                        let callee = module.declare_func_in_func(rt.release, builder.func);
                         builder.ins().call(callee, &[val]);
                     }
                 }
-                let _ = vty;
                 builder.ins().return_(&[v]);
                 terminated = true;
             }
             Instr::ReturnVoid => {
-                // Release string locals.
                 for (slot, ty) in local_tys.iter().enumerate().take(f.nlocals) {
-                    if *ty == Ty::Str {
+                    if ty.is_heap() {
                         let val = builder.use_var(vars[slot]);
-                        let callee = module.declare_func_in_func(rt.str_release, builder.func);
+                        let callee = module.declare_func_in_func(rt.release, builder.func);
                         builder.ins().call(callee, &[val]);
                     }
                 }
                 builder.ins().return_(&[]);
                 terminated = true;
-            }
-            Instr::ReleaseVar(slot) => {
-                let val = builder.use_var(vars[*slot]);
-                let callee = module.declare_func_in_func(rt.str_release, builder.func);
-                builder.ins().call(callee, &[val]);
-                let zero = builder.ins().iconst(types::I64, 0);
-                builder.def_var(vars[*slot], zero);
-            }
-            Instr::NewStruct { .. }
-            | Instr::GetField { .. }
-            | Instr::SetField { .. }
-            | Instr::NewArray { .. }
-            | Instr::GetIndex { .. }
-            | Instr::SetIndex { .. }
-            | Instr::ArrayLen
-            | Instr::ArrayPush => {
-                return Err(
-                    "struct/array instructions are not implemented in codegen yet".to_string(),
-                );
             }
         }
         i += 1;
@@ -674,7 +1100,13 @@ fn emit_say(
         Ty::Str => {
             let callee = module.declare_func_in_func(rt.say_string, builder.func);
             builder.ins().call(callee, &[arg]);
-            let rel = module.declare_func_in_func(rt.str_release, builder.func);
+            let rel = module.declare_func_in_func(rt.release, builder.func);
+            builder.ins().call(rel, &[arg]);
+        }
+        Ty::Heap => {
+            let callee = module.declare_func_in_func(rt.say_heap, builder.func);
+            builder.ins().call(callee, &[arg]);
+            let rel = module.declare_func_in_func(rt.release, builder.func);
             builder.ins().call(rel, &[arg]);
         }
         Ty::Void => {

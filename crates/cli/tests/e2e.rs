@@ -28,6 +28,7 @@ fn run_ks(src: &str) -> (String, String, i32, std::time::Duration) {
     fs::write(&file, src).unwrap();
     let start = Instant::now();
     let out = Command::new(kestrel_bin())
+        .env("KESTREL_CHECK_LEAKS", "1")
         .args(["run", file.to_str().unwrap()])
         .output()
         .expect("run kestrel");
@@ -223,4 +224,167 @@ fun main() {
     let (out, err, code, _dur) = run_ks(src);
     assert_eq!(code, 0, "stderr: {err}");
     assert_eq!(out.replace("\r\n", "\n"), "x\nx\nx\nxx\nhihi\nx\nx\n");
+}
+
+#[test]
+fn e2e_m2_structs_nested_arrays_push_len_aliasing() {
+    let src = r#"
+struct Point {
+    x: int,
+    y: float,
+    label: string,
+}
+
+fun bump(p: Point, xs: [int]) {
+    p.x = p.x + 1
+    push(xs, 99)
+}
+
+fun main() {
+    let p = Point { label: "a", y: 2.5, x: 10 }
+    let alias_p = p
+    alias_p.x = 20
+    say(p.x)
+    say(p.y)
+    say(p)
+
+    let xs = [1, 2, 3]
+    var ys = xs
+    ys[0] = 42
+    say(xs[0])
+    push(xs, 4)
+    say(len(xs))
+    say(xs)
+
+    bump(p, xs)
+    say(p.x)
+    say(len(xs))
+
+    // Self-assign safety
+    ys = ys
+    xs[0] = xs[0]
+    say(xs[0])
+
+    // Nested arrays & array of structs
+    let grid: [[int]] = [[1, 2], []]
+    push(grid[1], 3)
+    say(grid[1][0])
+
+    let pts = [p]
+    push(pts, Point { x: 5, y: 1.0, label: "b" })
+    say(len(pts))
+    say(pts[1].label)
+}
+"#;
+    let (out, err, code, _dur) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    let lines: Vec<String> = out
+        .replace("\r\n", "\n")
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            "20",
+            "2.5",
+            "Point { x: 20, y: 2.5, label: \"a\" }",
+            "42",
+            "4",
+            "[42, 2, 3, 4]",
+            "21",
+            "5",
+            "42",
+            "3",
+            "2",
+            "b",
+        ]
+    );
+}
+
+#[test]
+fn e2e_m2_for_in_and_early_return_inside_loop() {
+    let src = r#"
+fun find_first(xs: [string], target: string) -> string {
+    for s in xs {
+        if (s == target) {
+            return s
+        }
+    }
+    return "none"
+}
+
+fun main() {
+    let xs = [10, 20, 30]
+    var sum = 0
+    for v in xs {
+        sum = sum + v
+        // Push during iteration must not cause an infinite loop (snapshot length).
+        push(xs, v + 1)
+    }
+    say(sum)
+    say(len(xs))
+
+    let words = ["alpha", "beta", "gamma"]
+    say(find_first(words, "beta"))
+    say(find_first(words, "delta"))
+}
+"#;
+    let (out, err, code, _dur) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "60\n6\nbeta\nnone\n");
+}
+
+#[test]
+fn e2e_m2_oob_and_div_zero_errors() {
+    // 1. Out-of-bounds read
+    let oob_read = "fun main() {\n    let xs = [1, 2, 3]\n    say(xs[5])\n}\n";
+    let (_out, err, code, _) = run_ks(oob_read);
+    assert_eq!(code, 1, "expected exit 1, stderr: {err}");
+    assert!(err.contains("runtime error at"), "stderr: {err}");
+    assert!(err.contains(":3"), "expected line 3, stderr: {err}");
+    assert!(err.contains("out of bounds"), "stderr: {err}");
+
+    // 2. Negative index read
+    let oob_neg = "fun main() {\n    let xs = [1, 2]\n    say(xs[-1])\n}\n";
+    let (_out, err, code, _) = run_ks(oob_neg);
+    assert_eq!(code, 1, "expected exit 1, stderr: {err}");
+    assert!(err.contains(":3"), "expected line 3, stderr: {err}");
+    assert!(err.contains("out of bounds"), "stderr: {err}");
+
+    // 3. Out-of-bounds write
+    let oob_write = "fun main() {\n    let xs = [1, 2]\n    xs[9] = 4\n}\n";
+    let (_out, err, code, _) = run_ks(oob_write);
+    assert_eq!(code, 1, "expected exit 1, stderr: {err}");
+    assert!(err.contains(":3"), "expected line 3, stderr: {err}");
+    assert!(err.contains("out of bounds"), "stderr: {err}");
+
+    // 4. Int divide by zero
+    let dz_int = "fun main() {\n    let z = 0\n    say(10 / z)\n}\n";
+    let (_out, err, code, _) = run_ks(dz_int);
+    assert_eq!(code, 1, "expected exit 1, stderr: {err}");
+    assert!(err.contains(":3"), "expected line 3, stderr: {err}");
+    assert!(err.contains("division by zero"), "stderr: {err}");
+
+    // 5. Int modulo by zero
+    let mod_int = "fun main() {\n    let z = 0\n    say(10 % z)\n}\n";
+    let (_out, err, code, _) = run_ks(mod_int);
+    assert_eq!(code, 1, "expected exit 1, stderr: {err}");
+    assert!(err.contains(":3"), "expected line 3, stderr: {err}");
+    assert!(err.contains("division by zero"), "stderr: {err}");
+
+    // 6. Float divide by zero
+    let dz_flt = "fun main() {\n    let z = 0.0\n    say(1.0 / z)\n}\n";
+    let (_out, err, code, _) = run_ks(dz_flt);
+    assert_eq!(code, 1, "expected exit 1, stderr: {err}");
+    assert!(err.contains(":3"), "expected line 3, stderr: {err}");
+    assert!(err.contains("division by zero"), "stderr: {err}");
+
+    // 7. i64::MIN / -1 overflow trap guard
+    let min_ovf =
+        "fun main() {\n    let m = -9223372036854775807 - 1\n    let n = -1\n    say(m / n)\n}\n";
+    let (_out, err, code, _) = run_ks(min_ovf);
+    assert_eq!(code, 1, "expected exit 1, stderr: {err}");
+    assert!(err.contains(":4"), "expected line 4, stderr: {err}");
+    assert!(err.contains("overflow"), "stderr: {err}");
 }

@@ -96,7 +96,7 @@ fun main() {
         i,
         Instr::GetField {
             offset: 0,
-            is_heap: false
+            kind: ir::ValKind::Int
         }
     )));
     assert!(main

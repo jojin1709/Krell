@@ -314,6 +314,13 @@ fn format_div_zero_error(file: &str, line: i64) -> String {
     )
 }
 
+fn format_overflow_error(file: &str, line: i64) -> String {
+    format!(
+        "runtime error at {}:{}\n  integer division overflow (i64::MIN / -1)",
+        file, line
+    )
+}
+
 fn format_oob_error(file: &str, line: i64, idx: i64, len: i64) -> String {
     format!(
         "runtime error at {}:{}\n  index {} is out of bounds for array of length {}",
@@ -356,6 +363,11 @@ pub extern "C" fn kestrel_rt_retain(h: i64) {
 #[no_mangle]
 pub extern "C" fn kestrel_rt_release(h: i64) {
     with_store(|s| s.release(h));
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_live_count() -> i64 {
+    with_store(|s| s.objects.len() as i64)
 }
 
 #[no_mangle]
@@ -643,6 +655,15 @@ pub unsafe extern "C" fn kestrel_rt_array_set(
 pub unsafe extern "C" fn kestrel_rt_panic_div_zero(file_ptr: i64, file_len: i64, line: i64) -> ! {
     let file = unsafe { read_utf8(file_ptr, file_len) };
     eprintln!("{}", format_div_zero_error(&file, line));
+    std::process::exit(1);
+}
+
+/// # Safety
+/// `file_ptr` must point to `file_len` valid bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_panic_overflow(file_ptr: i64, file_len: i64, line: i64) -> ! {
+    let file = unsafe { read_utf8(file_ptr, file_len) };
+    eprintln!("{}", format_overflow_error(&file, line));
     std::process::exit(1);
 }
 
