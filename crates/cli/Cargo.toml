@@ -1,0 +1,15 @@
+[package]
+name = "cli"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+logos = { path = "../lexer" }
+parser = { path = "../parser" }
+types = { path = "../types" }
+ir = { path = "../ir" }
+codegen = { path = "../codegen" }
+runtime = { path = "../runtime" }
+clap = "4"
+ariadne = "0.5"

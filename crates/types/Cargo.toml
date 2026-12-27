@@ -1,0 +1,9 @@
+[package]
+name = "types"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+parser = { path = "../parser" }
+logos = { path = "../lexer" }

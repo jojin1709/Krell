@@ -1,0 +1,12 @@
+[package]
+name = "codegen"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+ir = { path = "../ir" }
+cranelift = "0.111"
+cranelift-object = "0.139"
+cranelift-module = "0.139"
+object = "0.39"
