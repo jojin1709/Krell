@@ -83,6 +83,7 @@ impl Checker {
             TypeName::Float => Type::Float,
             TypeName::Bool => Type::Bool,
             TypeName::String => Type::String,
+            TypeName::Named(_) | TypeName::Array(_) => Type::None,
         }
     }
 
@@ -135,7 +136,7 @@ impl Checker {
                 },
             );
         }
-        let declared = f.ret.map(|t| Self::type_of_type_name(&t));
+        let declared = f.ret.as_ref().map(Self::type_of_type_name);
         let mut ctx = FnCtx {
             declared,
             inferred: None,
@@ -157,7 +158,7 @@ impl Checker {
 
     fn check_stmt(&mut self, s: &Stmt, ctx: &mut FnCtx) -> Result<Option<Type>, Diagnostic> {
         match &s.kind {
-            StmtKind::Let { name, expr } => {
+            StmtKind::Let { name, expr, .. } => {
                 let t = self.check_expr(expr)?;
                 if t == Type::None {
                     return Err(diag(
@@ -182,7 +183,7 @@ impl Checker {
                 );
                 Ok(None)
             }
-            StmtKind::VarDecl { name, expr } => {
+            StmtKind::VarDecl { name, expr, .. } => {
                 let t = self.check_expr(expr)?;
                 if t == Type::None {
                     return Err(diag(
@@ -286,6 +287,11 @@ impl Checker {
                 self.check_block(body, ctx)?;
                 Ok(None)
             }
+            StmtKind::AssignPath { .. } | StmtKind::ForIn { .. } => Err(diag(
+                s.span,
+                "structs and arrays are not supported in the type checker yet",
+                "Milestone 2 type checking will be added in the next step.",
+            )),
             StmtKind::Return { expr } => {
                 let t = if let Some(e) = expr {
                     self.check_expr(e)?
@@ -330,6 +336,14 @@ impl Checker {
             ExprKind::Float(_) => Ok(Type::Float),
             ExprKind::Str(_) => Ok(Type::String),
             ExprKind::Bool(_) => Ok(Type::Bool),
+            ExprKind::StructLit { .. }
+            | ExprKind::ArrayLit { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Index { .. } => Err(diag(
+                e.span,
+                "structs and arrays are not supported in the type checker yet",
+                "Milestone 2 type checking will be added in the next step.",
+            )),
             ExprKind::Var(name) => {
                 if let Some(b) = self.lookup(name) {
                     return Ok(b.ty);

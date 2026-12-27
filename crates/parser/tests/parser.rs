@@ -153,3 +153,159 @@ fn expr_carries_span() {
         _ => panic!("expected let"),
     }
 }
+
+#[test]
+fn m2_parses_struct_def_and_literal() {
+    let src = r#"
+struct Point {
+    x: int,
+    y: int,
+}
+
+struct Team {
+    members: [Point],
+}
+
+fun main() {
+    let p = Point { x: 1, y: 2 }
+    let t = Team { members: [p] }
+    let xs: [int] = []
+    say(t.members[0].x)
+}
+"#;
+    let program = parse_src(src);
+    assert_eq!(program.structs.len(), 2);
+    assert_eq!(program.structs[0].name, "Point");
+    assert_eq!(program.structs[0].fields.len(), 2);
+    assert_eq!(program.structs[1].name, "Team");
+    assert_eq!(
+        program.structs[1].fields[0].ty,
+        TypeName::Array(Box::new(TypeName::Named("Point".to_string())))
+    );
+
+    let body = &program.functions[0].body;
+    assert_eq!(body.len(), 4);
+    assert!(matches!(
+        &body[0].kind,
+        StmtKind::Let { expr, ty: None, .. }
+            if matches!(&expr.kind, ExprKind::StructLit { name, fields } if name == "Point" && fields.len() == 2)
+    ));
+    assert!(matches!(
+        &body[2].kind,
+        StmtKind::Let { ty: Some(TypeName::Array(inner)), expr, .. }
+            if **inner == TypeName::Int && matches!(&expr.kind, ExprKind::ArrayLit { elements } if elements.is_empty())
+    ));
+}
+
+#[test]
+fn m2_parses_chained_lvalue_assignment() {
+    let program = parse_src(r#"fun main() { team.members[0].name = "Ada" }"#);
+    let stmt = &program.functions[0].body[0];
+    let StmtKind::AssignPath { target, expr } = &stmt.kind else {
+        panic!("expected AssignPath, got {:?}", stmt.kind);
+    };
+    assert!(matches!(&expr.kind, ExprKind::Str(s) if s == "Ada"));
+    let ExprKind::Field { object, name } = &target.kind else {
+        panic!("expected Field target, got {:?}", target.kind);
+    };
+    assert_eq!(name, "name");
+    let ExprKind::Index { object: arr, index } = &object.kind else {
+        panic!("expected Index inside Field, got {:?}", object.kind);
+    };
+    assert!(matches!(&index.kind, ExprKind::Int(0)));
+    assert!(matches!(&arr.kind, ExprKind::Field { name, .. } if name == "members"));
+}
+
+#[test]
+fn m2_struct_literal_vs_block_in_if_while_for() {
+    let src = r#"
+fun main() {
+    if x {
+        say(1)
+    } else {
+        say(2)
+    }
+    while ok {
+        say(3)
+    }
+    for item in items {
+        say(item)
+    }
+    if (p == Point { x: 1, y: 2 }) {
+        say(4)
+    }
+}
+"#;
+    let program = parse_src(src);
+    let body = &program.functions[0].body;
+    assert_eq!(body.len(), 4);
+    assert!(matches!(
+        &body[0].kind,
+        StmtKind::If { cond, else_branch: Some(_), .. }
+            if matches!(&cond.kind, ExprKind::Var(v) if v == "x")
+    ));
+    assert!(matches!(
+        &body[1].kind,
+        StmtKind::While { cond, .. }
+            if matches!(&cond.kind, ExprKind::Var(v) if v == "ok")
+    ));
+    assert!(matches!(
+        &body[2].kind,
+        StmtKind::ForIn { var_name, iterable, .. }
+            if var_name == "item" && matches!(&iterable.kind, ExprKind::Var(v) if v == "items")
+    ));
+    assert!(matches!(
+        &body[3].kind,
+        StmtKind::If { cond, .. }
+            if matches!(&cond.kind, ExprKind::Binary { op: BinOp::Eq, rhs, .. }
+                if matches!(&rhs.kind, ExprKind::StructLit { name, .. } if name == "Point"))
+    ));
+}
+
+#[test]
+fn m2_rejects_invalid_assignment_targets_and_broken_syntax() {
+    assert!(parse_err("fun main() { f() = 1 }")
+        .message
+        .contains("invalid assignment target"));
+    assert!(parse_err("fun main() { 1 + 2 = 3 }")
+        .message
+        .contains("invalid assignment target"));
+    assert!(parse_err("struct Bad { x }").message.contains("expected"));
+    assert!(parse_err("fun main() { let a = [1, 2 }")
+        .message
+        .contains("expected"));
+    assert!(parse_err("fun main() { for x items { } }")
+        .message
+        .contains("expected"));
+    assert!(parse_err("let x = 1")
+        .message
+        .contains("expected 'fun' or 'struct'"));
+}
+
+#[test]
+fn m2_deep_nesting_returns_error_not_crash() {
+    let n = 500;
+    let deep_parens = format!(
+        "fun main() {{ let x = {}1{} }}",
+        "(".repeat(n),
+        ")".repeat(n)
+    );
+    let d1 = parse_err(&deep_parens);
+    assert!(d1.message.contains("too deep"), "got: {}", d1.message);
+
+    let deep_blocks = format!(
+        "fun main() {{ {}say(1){} }}",
+        "if true { ".repeat(n),
+        " }".repeat(n)
+    );
+    let d2 = parse_err(&deep_blocks);
+    assert!(d2.message.contains("too deep"), "got: {}", d2.message);
+
+    let deep_arrays = format!(
+        "fun main() {{ let x: {}int{} = [] }}",
+        "[".repeat(n),
+        "]".repeat(n)
+    );
+    let d3 = parse_err(&deep_arrays);
+    assert!(d3.message.contains("too deep"), "got: {}", d3.message);
+}

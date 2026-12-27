@@ -150,11 +150,14 @@ impl Lowerer {
 
     fn lower_program(mut self, program: &AstProgram) -> Result<Program, String> {
         for f in &program.functions {
-            let ret = match f.ret {
+            let ret = match f.ret.as_ref() {
                 Some(parser::TypeName::Int) => ValType::Int,
                 Some(parser::TypeName::Float) => ValType::Float,
                 Some(parser::TypeName::Bool) => ValType::Bool,
                 Some(parser::TypeName::String) => ValType::Str,
+                Some(parser::TypeName::Named(_)) | Some(parser::TypeName::Array(_)) => {
+                    return Err("structs and arrays are not supported in IR yet".to_string());
+                }
                 None => ValType::Void,
             };
             self.func_ret.insert(f.name.clone(), ret);
@@ -165,6 +168,9 @@ impl Lowerer {
                     parser::TypeName::Float => ValType::Float,
                     parser::TypeName::Bool => ValType::Bool,
                     parser::TypeName::String => ValType::Str,
+                    parser::TypeName::Named(_) | parser::TypeName::Array(_) => {
+                        return Err("structs and arrays are not supported in IR yet".to_string());
+                    }
                 });
             }
             self.func_param_types.insert(f.name.clone(), pts);
@@ -201,6 +207,9 @@ impl Lowerer {
                 parser::TypeName::Float => ValType::Float,
                 parser::TypeName::Bool => ValType::Bool,
                 parser::TypeName::String => ValType::Str,
+                parser::TypeName::Named(_) | parser::TypeName::Array(_) => {
+                    return Err("structs and arrays are not supported in IR yet".to_string());
+                }
             };
             let slot = self.fresh_slot(vt);
             self.declare_name(name.clone(), slot);
@@ -252,7 +261,7 @@ impl Lowerer {
 
     fn lower_stmt(&mut self, s: &Stmt) -> Result<(), String> {
         match &s.kind {
-            StmtKind::Let { name, expr } | StmtKind::VarDecl { name, expr } => {
+            StmtKind::Let { name, expr, .. } | StmtKind::VarDecl { name, expr, .. } => {
                 let (known, ty) = self.lower_expr(expr)?;
                 let slot = if let Some(existing) = self.lookup_name(name) {
                     existing
@@ -336,6 +345,9 @@ impl Lowerer {
                 self.patch(jump_out, end);
                 self.invalidate_known();
                 Ok(())
+            }
+            StmtKind::AssignPath { .. } | StmtKind::ForIn { .. } => {
+                Err("structs and arrays are not supported in IR yet".to_string())
             }
             StmtKind::Return { expr } => {
                 if let Some(e) = expr {
@@ -421,6 +433,12 @@ impl Lowerer {
                     }
                 };
                 Ok((None, out_ty))
+            }
+            ExprKind::StructLit { .. }
+            | ExprKind::ArrayLit { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Index { .. } => {
+                Err("structs and arrays are not supported in IR yet".to_string())
             }
             ExprKind::Call { callee, args } => {
                 let name = match &callee.kind {

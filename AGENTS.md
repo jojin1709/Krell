@@ -36,6 +36,7 @@
 - 2026-12-27: Verification fixes: restored dropped tests (lexer arrow/comparison; types assign-to-undeclared/binding-void/duplicate-var/missing-main/control-flow; runtime string-eq/say smoke). Added block scoping (variables cannot be used outside their block). Fixed string ownership (release all string locals on Return; refcounted GetVar/SetVar/Pop). Measured compiled .exe run time/memory separately (10k vs 1M dead-string concats show no dead-string growth).
 - 2026-12-27: Milestone 2 design finalized and committed in `spec/grammar.md`, `docs/PLAN.md`, and `docs/DESIGN.md` (`let`/`var` only guards name reassignment; iterative release with 100k-deep test; direct struct self-containment rejected; `say()` prints structs/arrays cycle-safely).
 - 2026-12-27: Milestone 2 (`lexer`): added `struct`, `for`, `in`, `[`, `]`, `.` tokens (plus `kind_name` entries in `parser` so the workspace builds cleanly) and 2 new lexer unit tests. All checks pass (45 tests).
+- 2026-12-27: Milestone 2 (`parser`): added `StructDef`/`StructField`, `TypeName::Named`/`Array`, optional `: type` on `let`/`var`, `StmtKind::AssignPath`, `StmtKind::ForIn`, `ExprKind::StructLit`/`ArrayLit`/`Field`/`Index`, `allow_struct_lit` disambiguation (`if x { ... }` vs `Point { ... }`), lvalue validation, and `MAX_DEPTH = 128` nesting guard. Added minimal exhaustive match arms in `types` and `ir` so workspace builds cleanly. 5 new parser tests (50 tests total). All checks pass.
 
 ## Notes / deviations
 
