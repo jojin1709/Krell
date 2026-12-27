@@ -12,6 +12,7 @@
 8. Respect NO_COLOR; clean colors for CLI output.
 9. Friendly, slightly playful messages, but always clear.
 10. Later milestones (memory management, Resource Contracts, stdlib, web, AI agents, mobile, self-hosting) are out of scope until asked.
+11. Git identity for commits in this repo: `jojin1709 <jojinn1709@gmail.com>` (never `jojin` or `jojin@local`). Verify with `git config user.name` / `git config user.email` before committing/pushing.
 
 ## Progress
 
