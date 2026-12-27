@@ -6,4 +6,4 @@ license = "MIT"
 
 [dependencies]
 parser = { path = "../parser" }
-logos = { path = "../lexer" }
+lexer = { path = "../lexer" }

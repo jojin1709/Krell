@@ -4,8 +4,20 @@
 //! expression parsing. Produces an AST of functions, statements and
 //! expressions. Never panics: all errors are returned as `Diagnostic`.
 
-use logos::Token;
-use logos::TokenKind;
+use lexer::Token;
+use lexer::TokenKind;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Span {
+    pub line: usize,
+    pub col: usize,
+}
+
+impl Span {
+    pub fn new(line: usize, col: usize) -> Self {
+        Self { line, col }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypeName {
@@ -28,7 +40,13 @@ impl TypeName {
 }
 
 #[derive(Debug, Clone)]
-pub enum Expr {
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
     Int(i64),
     Float(f64),
     Str(String),
@@ -71,7 +89,13 @@ pub enum UnaryOp {
 }
 
 #[derive(Debug, Clone)]
-pub enum Stmt {
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum StmtKind {
     Let {
         name: String,
         expr: Box<Expr>,
@@ -104,7 +128,8 @@ pub enum Stmt {
 #[derive(Debug, Clone)]
 pub struct Function {
     pub name: String,
-    pub params: Vec<(String, TypeName)>,
+    pub name_span: Span,
+    pub params: Vec<(String, TypeName, Span)>,
     pub ret: Option<TypeName>,
     pub body: Vec<Stmt>,
 }
@@ -174,7 +199,11 @@ impl<'a> Parser<'a> {
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.pos)
     }
-
+    fn peek_span(&self) -> Span {
+        self.peek()
+            .map(|t| Span::new(t.line, t.col))
+            .unwrap_or(Span::new(1, 1))
+    }
     fn advance(&mut self) -> Option<Token> {
         let t = self.tokens.get(self.pos).cloned();
         if t.is_some() {
@@ -182,14 +211,9 @@ impl<'a> Parser<'a> {
         }
         t
     }
-
     fn at(&self, kind: &TokenKind) -> bool {
-        match self.peek() {
-            Some(t) => &t.kind == kind,
-            None => false,
-        }
+        self.peek().map(|t| &t.kind == kind).unwrap_or(false)
     }
-
     fn eat(&mut self, kind: &TokenKind) -> bool {
         if self.at(kind) {
             self.advance();
@@ -200,44 +224,35 @@ impl<'a> Parser<'a> {
     }
 
     fn err_at(&self, msg: &str) -> Diagnostic {
-        match self.peek() {
-            Some(t) => Diagnostic {
-                message: msg.to_string(),
-                line: t.line,
-                col: t.col,
-                help: format!("Expected near '{}' (line {}, col {}).", msg, t.line, t.col),
-            },
-            None => Diagnostic {
-                message: msg.to_string(),
-                line: 1,
-                col: 1,
-                help: msg.to_string(),
-            },
+        let (line, col) = self.peek().map(|t| (t.line, t.col)).unwrap_or((1, 1));
+        Diagnostic {
+            message: msg.to_string(),
+            line,
+            col,
+            help: "Check the syntax near this location.".to_string(),
         }
     }
-
-    fn expect(&mut self, kind: &TokenKind) -> Result<(), Diagnostic> {
-        if self.eat(kind) {
-            Ok(())
+    fn expect(&mut self, kind: &TokenKind) -> Result<Token, Diagnostic> {
+        if self.at(kind) {
+            Ok(self.advance().unwrap())
         } else {
             Err(self.err_at(&format!("expected {}", kind_name(kind))))
         }
     }
-
-    fn expect_ident(&mut self) -> Result<String, Diagnostic> {
+    fn expect_ident(&mut self) -> Result<(String, Span), Diagnostic> {
         match self.peek() {
             Some(t) => match &t.kind {
                 TokenKind::Ident(name) => {
                     let name = name.clone();
+                    let sp = Span::new(t.line, t.col);
                     self.advance();
-                    Ok(name)
+                    Ok((name, sp))
                 }
                 _ => Err(self.err_at("expected identifier")),
             },
             None => Err(self.err_at("expected identifier")),
         }
     }
-
     fn expect_type(&mut self) -> Result<TypeName, Diagnostic> {
         if let Some(t) = self.peek() {
             if let Some(ty) = TypeName::from_kind(&t.kind) {
@@ -258,28 +273,29 @@ impl<'a> Parser<'a> {
 
     fn parse_function(&mut self) -> Result<Function, Diagnostic> {
         self.expect(&TokenKind::KwFun)?;
-        let name = self.expect_ident()?;
+        let (name, name_span) = self.expect_ident()?;
         self.expect(&TokenKind::LParen)?;
-        let mut params: Vec<(String, TypeName)> = Vec::new();
+        let mut params = Vec::new();
         if !self.at(&TokenKind::RParen) {
             loop {
-                let pname = self.expect_ident()?;
+                let (pname, pspan) = self.expect_ident()?;
                 self.expect(&TokenKind::Colon)?;
-                let ptype = self.expect_type()?;
-                params.push((pname, ptype));
+                let pty = self.expect_type()?;
+                params.push((pname, pty, pspan));
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
             }
         }
         self.expect(&TokenKind::RParen)?;
-        let mut ret: Option<TypeName> = None;
+        let mut ret = None;
         if self.eat(&TokenKind::Arrow) {
             ret = Some(self.expect_type()?);
         }
         let body = self.parse_block()?;
         Ok(Function {
             name,
+            name_span,
             params,
             ret,
             body,
@@ -289,106 +305,96 @@ impl<'a> Parser<'a> {
     fn parse_block(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
         self.expect(&TokenKind::LBrace)?;
         let mut stmts = Vec::new();
-        while !self.at(&TokenKind::RBrace) {
-            if self.at(&TokenKind::Eof) {
-                return Err(self.err_at("expected '}' before end of file"));
-            }
-            stmts.push(self.parse_statement()?);
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            stmts.push(self.parse_stmt()?);
         }
         self.expect(&TokenKind::RBrace)?;
         Ok(stmts)
     }
 
-    fn parse_statement(&mut self) -> Result<Stmt, Diagnostic> {
+    fn parse_stmt(&mut self) -> Result<Stmt, Diagnostic> {
+        let sp = self.peek_span();
         if self.eat(&TokenKind::KwLet) {
-            let name = self.expect_ident()?;
+            let (name, _) = self.expect_ident()?;
             self.expect(&TokenKind::Assign)?;
-            let expr = self.parse_expr()?;
-            return Ok(Stmt::Let {
-                name,
-                expr: Box::new(expr),
+            let expr = Box::new(self.parse_expr()?);
+            return Ok(Stmt {
+                kind: StmtKind::Let { name, expr },
+                span: sp,
             });
         }
         if self.eat(&TokenKind::KwVar) {
-            let name = self.expect_ident()?;
+            let (name, _) = self.expect_ident()?;
             self.expect(&TokenKind::Assign)?;
-            let expr = self.parse_expr()?;
-            return Ok(Stmt::VarDecl {
-                name,
-                expr: Box::new(expr),
-            });
-        }
-        if self.eat(&TokenKind::Assign) {
-            let name = self.expect_ident()?;
-            let expr = self.parse_expr()?;
-            return Ok(Stmt::Assign {
-                name,
-                expr: Box::new(expr),
+            let expr = Box::new(self.parse_expr()?);
+            return Ok(Stmt {
+                kind: StmtKind::VarDecl { name, expr },
+                span: sp,
             });
         }
         if self.eat(&TokenKind::KwIf) {
-            self.expect(&TokenKind::LParen)?;
-            let cond = self.parse_expr()?;
-            self.expect(&TokenKind::RParen)?;
+            let cond = Box::new(self.parse_expr()?);
             let then = self.parse_block()?;
             let else_branch = if self.eat(&TokenKind::KwElse) {
                 Some(self.parse_block()?)
             } else {
                 None
             };
-            return Ok(Stmt::If {
-                cond: Box::new(cond),
-                then,
-                else_branch,
+            return Ok(Stmt {
+                kind: StmtKind::If {
+                    cond,
+                    then,
+                    else_branch,
+                },
+                span: sp,
             });
         }
         if self.eat(&TokenKind::KwWhile) {
-            self.expect(&TokenKind::LParen)?;
-            let cond = self.parse_expr()?;
-            self.expect(&TokenKind::RParen)?;
+            let cond = Box::new(self.parse_expr()?);
             let body = self.parse_block()?;
-            return Ok(Stmt::While {
-                cond: Box::new(cond),
-                body,
+            return Ok(Stmt {
+                kind: StmtKind::While { cond, body },
+                span: sp,
             });
         }
         if self.eat(&TokenKind::KwReturn) {
             let expr = if self.starts_expression() {
-                Some(self.parse_expr()?)
+                Some(Box::new(self.parse_expr()?))
             } else {
                 None
             };
-            return Ok(Stmt::Return {
-                expr: expr.map(Box::new),
+            return Ok(Stmt {
+                kind: StmtKind::Return { expr },
+                span: sp,
             });
         }
-        // Assignment statement: `name = expr`.
+        // Assignment: ident = expr
         if let Some(t) = self.peek() {
             if let TokenKind::Ident(_) = &t.kind {
                 if let Some(t2) = self.tokens.get(self.pos + 1) {
                     if t2.kind == TokenKind::Assign {
-                        let name = self.expect_ident()?;
+                        let (name, _) = self.expect_ident()?;
                         self.expect(&TokenKind::Assign)?;
-                        let expr = self.parse_expr()?;
-                        return Ok(Stmt::Assign {
-                            name,
-                            expr: Box::new(expr),
+                        let expr = Box::new(self.parse_expr()?);
+                        return Ok(Stmt {
+                            kind: StmtKind::Assign { name, expr },
+                            span: sp,
                         });
                     }
                 }
             }
         }
-        // Otherwise: expression statement.
-        let expr = self.parse_expr()?;
-        Ok(Stmt::ExprStmt {
-            expr: Box::new(expr),
+        let expr = Box::new(self.parse_expr()?);
+        Ok(Stmt {
+            kind: StmtKind::ExprStmt { expr },
+            span: sp,
         })
     }
 
     fn starts_expression(&self) -> bool {
-        match self.peek() {
-            Some(t) => matches!(
-                &t.kind,
+        matches!(
+            self.peek().map(|t| &t.kind),
+            Some(
                 TokenKind::Int(_)
                     | TokenKind::Float(_)
                     | TokenKind::Str(_)
@@ -398,9 +404,8 @@ impl<'a> Parser<'a> {
                     | TokenKind::Minus
                     | TokenKind::Not
                     | TokenKind::LParen
-            ),
-            None => false,
-        }
+            )
+        )
     }
 
     fn parse_expr(&mut self) -> Result<Expr, Diagnostic> {
@@ -427,104 +432,138 @@ impl<'a> Parser<'a> {
             if prec < min_prec {
                 break;
             }
+            let op_span = Span::new(t.line, t.col);
             self.advance();
             let rhs = self.parse_binary(prec + 1)?;
-            lhs = Expr::Binary {
-                op,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
+            lhs = Expr {
+                span: op_span,
+                kind: ExprKind::Binary {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
             };
         }
         Ok(lhs)
     }
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
-        if self.eat(&TokenKind::Minus) {
-            let operand = self.parse_unary()?;
-            return Ok(Expr::Unary {
-                op: UnaryOp::Neg,
-                operand: Box::new(operand),
-            });
+        match self.peek() {
+            Some(t) if t.kind == TokenKind::Minus => {
+                let sp = Span::new(t.line, t.col);
+                self.advance();
+                let operand = Box::new(self.parse_unary()?);
+                Ok(Expr {
+                    span: sp,
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::Neg,
+                        operand,
+                    },
+                })
+            }
+            Some(t) if t.kind == TokenKind::Not => {
+                let sp = Span::new(t.line, t.col);
+                self.advance();
+                let operand = Box::new(self.parse_unary()?);
+                Ok(Expr {
+                    span: sp,
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::Not,
+                        operand,
+                    },
+                })
+            }
+            _ => self.parse_postfix(),
         }
-        if self.eat(&TokenKind::Not) {
-            let operand = self.parse_unary()?;
-            return Ok(Expr::Unary {
-                op: UnaryOp::Not,
-                operand: Box::new(operand),
-            });
-        }
-        self.parse_postfix()
     }
 
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_primary()?;
-        loop {
-            if self.eat(&TokenKind::LParen) {
-                let mut args: Vec<Expr> = Vec::new();
-                if !self.at(&TokenKind::RParen) {
-                    loop {
-                        args.push(self.parse_expr()?);
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
+        while self.at(&TokenKind::LParen) {
+            let sp = self.peek_span();
+            self.advance(); // (
+            let mut args = Vec::new();
+            if !self.at(&TokenKind::RParen) {
+                loop {
+                    args.push(self.parse_expr()?);
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
                     }
                 }
-                self.expect(&TokenKind::RParen)?;
-                expr = Expr::Call {
+            }
+            self.expect(&TokenKind::RParen)?;
+            expr = Expr {
+                span: sp,
+                kind: ExprKind::Call {
                     callee: Box::new(expr),
                     args,
-                };
-            } else {
-                break;
-            }
+                },
+            };
         }
         Ok(expr)
     }
 
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
-        let t = match self.peek() {
-            Some(t) => t.clone(),
-            None => {
-                return Err(self.err_at("expected an expression"));
-            }
-        };
+        let t = self
+            .peek()
+            .cloned()
+            .ok_or_else(|| self.err_at("expected expression"))?;
+        let sp = Span::new(t.line, t.col);
         match t.kind {
             TokenKind::Int(v) => {
                 self.advance();
-                Ok(Expr::Int(v))
+                Ok(Expr {
+                    span: sp,
+                    kind: ExprKind::Int(v),
+                })
             }
             TokenKind::Float(v) => {
                 self.advance();
-                Ok(Expr::Float(v))
+                Ok(Expr {
+                    span: sp,
+                    kind: ExprKind::Float(v),
+                })
             }
             TokenKind::Str(s) => {
                 self.advance();
-                Ok(Expr::Str(s))
+                Ok(Expr {
+                    span: sp,
+                    kind: ExprKind::Str(s),
+                })
             }
             TokenKind::True => {
                 self.advance();
-                Ok(Expr::Bool(true))
+                Ok(Expr {
+                    span: sp,
+                    kind: ExprKind::Bool(true),
+                })
             }
             TokenKind::False => {
                 self.advance();
-                Ok(Expr::Bool(false))
+                Ok(Expr {
+                    span: sp,
+                    kind: ExprKind::Bool(false),
+                })
             }
             TokenKind::Ident(name) => {
                 self.advance();
-                Ok(Expr::Var(name))
+                Ok(Expr {
+                    span: sp,
+                    kind: ExprKind::Var(name),
+                })
             }
             TokenKind::LParen => {
                 self.advance();
-                let expr = self.parse_expr()?;
+                let e = self.parse_expr()?;
                 self.expect(&TokenKind::RParen)?;
-                Ok(expr)
+                Ok(e)
             }
-            _ => Err(self.err_at("expected an expression")),
+            _ => Err(self.err_at("expected expression")),
         }
     }
 }
 
 pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
-    let mut parser = Parser { tokens, pos: 0 };
-    parser.parse_program()
+    let mut p = Parser { tokens, pos: 0 };
+    p.parse_program()
 }

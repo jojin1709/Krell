@@ -1,4 +1,4 @@
-use logos::lex;
+use lexer::lex;
 use parser::*;
 
 fn parse_src(src: &str) -> Program {
@@ -11,18 +11,18 @@ fn parse_err(src: &str) -> parser::Diagnostic {
     parse(&tokens).expect_err("parse should fail")
 }
 
-const HELLO: &str = "\
+const HELLO: &str = r#"
 fun add(a: int, b: int) -> int {
     return a + b
 }
 
 fun main() {
-    let name = \"Jojin\"
+    let name = "Jojin"
     var total = add(2, 3)
-    say(\"Hello, \" + name)
+    say("Hello, " + name)
     say(total)
 }
-";
+"#;
 
 #[test]
 fn parses_hello_example() {
@@ -38,16 +38,16 @@ fn parses_hello_example() {
     assert_eq!(add.params[1].1, TypeName::Int);
     assert_eq!(add.ret, Some(TypeName::Int));
 
-    match &add.body[0] {
-        Stmt::Return { expr: Some(e) } => match e.as_ref() {
-            Expr::Binary { op, lhs, rhs } => {
+    match &add.body[0].kind {
+        StmtKind::Return { expr: Some(e) } => match &e.kind {
+            ExprKind::Binary { op, lhs, rhs } => {
                 assert_eq!(*op, BinOp::Add);
-                match lhs.as_ref() {
-                    Expr::Var(v) => assert_eq!(v, "a"),
+                match &lhs.kind {
+                    ExprKind::Var(v) => assert_eq!(v, "a"),
                     other => panic!("unexpected lhs: {:?}", other),
                 }
-                match rhs.as_ref() {
-                    Expr::Var(v) => assert_eq!(v, "b"),
+                match &rhs.kind {
+                    ExprKind::Var(v) => assert_eq!(v, "b"),
                     other => panic!("unexpected rhs: {:?}", other),
                 }
             }
@@ -71,12 +71,12 @@ fn parses_statements() {
     );
     let body = &program.functions[0].body;
     assert_eq!(body.len(), 6);
-    assert!(matches!(body[0], Stmt::Let { .. }));
-    assert!(matches!(body[1], Stmt::VarDecl { .. }));
-    assert!(matches!(body[2], Stmt::Assign { .. }));
-    assert!(matches!(body[3], Stmt::If { .. }));
-    assert!(matches!(body[4], Stmt::While { .. }));
-    assert!(matches!(body[5], Stmt::Return { expr: None }));
+    assert!(matches!(body[0].kind, StmtKind::Let { .. }));
+    assert!(matches!(body[1].kind, StmtKind::VarDecl { .. }));
+    assert!(matches!(body[2].kind, StmtKind::Assign { .. }));
+    assert!(matches!(body[3].kind, StmtKind::If { .. }));
+    assert!(matches!(body[4].kind, StmtKind::While { .. }));
+    assert!(matches!(body[5].kind, StmtKind::Return { expr: None }));
 }
 
 #[test]
@@ -99,38 +99,37 @@ fn broken_missing_equals_is_error() {
 
 #[test]
 fn parses_operator_precedence() {
-    // 1 + 2 * 3 - 4  parses as  (1 + (2 * 3)) - 4
     let program = parse_src("fun f() { return 1 + 2 * 3 - 4 }");
-    let expr = match &program.functions[0].body[0] {
-        Stmt::Return { expr: Some(e) } => e.as_ref().clone(),
+    let expr = match &program.functions[0].body[0].kind {
+        StmtKind::Return { expr: Some(e) } => e.as_ref().clone(),
         other => panic!("expected return, got {:?}", other),
     };
-    let Expr::Binary { op, lhs, rhs } = expr else {
+    let ExprKind::Binary { op, lhs, rhs } = expr.kind else {
         panic!("expected binary");
     };
     assert_eq!(op, BinOp::Sub);
-    assert!(matches!(rhs.as_ref(), Expr::Int(4)));
-    let Expr::Binary {
+    assert!(matches!(rhs.kind, ExprKind::Int(4)));
+    let ExprKind::Binary {
         op: add_op,
         lhs: a,
         rhs: mul,
-    } = lhs.as_ref()
+    } = &lhs.kind
     else {
         panic!("expected add binary");
     };
     assert_eq!(*add_op, BinOp::Add);
-    assert!(matches!(a.as_ref(), Expr::Int(1)));
-    let Expr::Binary {
+    assert!(matches!(a.kind, ExprKind::Int(1)));
+    let ExprKind::Binary {
         op: mul_op,
         lhs: l,
         rhs: r,
-    } = mul.as_ref()
+    } = &mul.kind
     else {
         panic!("expected mul binary");
     };
     assert_eq!(*mul_op, BinOp::Mul);
-    assert!(matches!(l.as_ref(), Expr::Int(2)));
-    assert!(matches!(r.as_ref(), Expr::Int(3)));
+    assert!(matches!(l.kind, ExprKind::Int(2)));
+    assert!(matches!(r.kind, ExprKind::Int(3)));
 }
 
 #[test]
@@ -138,4 +137,19 @@ fn diagnostic_has_position_for_missing_brace() {
     let d = parse_err("fun main() { let x = 1");
     assert_eq!(d.line, 1);
     assert!(d.message.contains("expected"));
+}
+
+#[test]
+fn expr_carries_span() {
+    let program = parse_src("fun main() { let x = 1 + 2 }");
+    let stmt = &program.functions[0].body[0];
+    assert_eq!(stmt.span.line, 1);
+    match &stmt.kind {
+        StmtKind::Let { expr, .. } => {
+            // '+' is at column 22 (1-based) in that string
+            assert_eq!(expr.span.line, 1);
+            assert!(expr.span.col > 0);
+        }
+        _ => panic!("expected let"),
+    }
 }

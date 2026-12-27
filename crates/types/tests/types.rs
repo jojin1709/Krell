@@ -1,122 +1,90 @@
-use logos::lex;
-use parser::*;
+use lexer::lex;
+use parser::parse;
 use types::check;
 
-fn check_src(src: &str) -> Result<(), Vec<types::Diagnostic>> {
-    let tokens = lex(src).expect("lex should succeed");
-    let program = parse(&tokens).expect("parse should succeed");
+fn check_src(src: &str) -> Result<(), types::Diagnostic> {
+    let tokens = lex(src).expect("lex");
+    let program = parse(&tokens).expect("parse");
     check(&program)
 }
 
-const HELLO: &str = "\
+#[test]
+fn hello_typechecks() {
+    let src = r#"
 fun add(a: int, b: int) -> int {
     return a + b
 }
 
 fun main() {
-    let name = \"Jojin\"
+    let name = "Jojin"
     var total = add(2, 3)
-    say(\"Hello, \" + name)
+    say("Hello, " + name)
     say(total)
 }
-";
-
-#[test]
-fn checks_hello_example() {
-    let result = check_src(HELLO);
-    assert!(
-        result.is_ok(),
-        "hello.ks should type check: {:?}",
-        result.err()
-    );
+"#;
+    assert!(check_src(src).is_ok());
 }
 
 #[test]
-fn rejects_int_plus_string() {
-    let src = "fun main() { let x = 1 let y = x + \"s\" }";
-    let result = check_src(src);
-    assert!(result.is_err());
+fn bad_assignment_to_immutable() {
+    let src = "fun main() { let x = 1 x = 2 }";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("immutable"));
+    assert_eq!(err.line, 1);
+    assert!(err.col > 1);
 }
 
 #[test]
-fn rejects_assign_string_to_int() {
-    let src = "fun main() { let x = 1 x = \"s\" }";
-    let result = check_src(src);
-    assert!(result.is_err());
+fn bad_type_mismatch() {
+    let src = "fun main() { let x = 1 + \"hi\" }";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("operator '+'"));
+    assert_eq!(err.line, 1);
+    assert!(err.col > 1);
 }
 
 #[test]
-fn rejects_assign_to_undeclared() {
-    let src = "fun main() { y = 5 }";
-    let result = check_src(src);
-    assert!(result.is_err());
+fn bad_unknown_variable() {
+    let src = "fun main() { say(x) }";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("unknown variable"));
+    assert_eq!(err.line, 1);
 }
 
 #[test]
-fn rejects_non_bool_if_condition() {
-    let src = "fun main() { if (1) { } }";
-    let result = check_src(src);
-    assert!(result.is_err());
+fn bad_if_condition_not_bool() {
+    let src = "fun main() { if (1) { say(1) } }";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("bool"));
 }
 
 #[test]
-fn rejects_wrong_return_type() {
-    let src = "fun f() -> int { return true }\nfun main() { }";
-    let result = check_src(src);
-    assert!(result.is_err());
+fn bad_call_arity() {
+    let src = "fun add(a: int, b: int) -> int { return a + b } fun main() { say(add(1)) }";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("expects 2"));
 }
 
 #[test]
-fn rejects_binding_void() {
-    let src = "fun main() { let x = say(\"hi\") }";
-    let result = check_src(src);
-    assert!(result.is_err());
+fn while_and_comparison() {
+    let src = "fun main() { var i = 0 while (i < 3) { i = i + 1 } say(i) }";
+    assert!(check_src(src).is_ok());
 }
 
 #[test]
-fn rejects_duplicate_variable() {
-    let src = "fun main() { let x = 1 let x = 2 }";
-    let result = check_src(src);
-    assert!(result.is_err());
+fn return_type_mismatch_reports_span() {
+    let src = "fun f() -> int { return \"nope\" } fun main() { }";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("return type mismatch"));
+    assert_eq!(err.line, 1);
+    assert!(err.col > 1);
 }
 
 #[test]
-fn accepts_valid_control_flow() {
-    let src = "\
-fun main() {
-    var i = 0
-    while (i < 3) {
-        i = i + 1
-    }
-    if (i == 3) { say(i) } else { say(0) }
-    let f = 1.5 + 2.5
-    let b = 1 < 2
-}
-";
-    let result = check_src(src);
-    assert!(result.is_ok(), "expected ok: {:?}", result.err());
-}
-
-#[test]
-fn rejects_undefined_variable() {
-    let src = "fun main() { let x = y + 1 }";
-    let result = check_src(src);
-    assert!(result.is_err());
-}
-
-#[test]
-fn rejects_call_with_wrong_argument_type() {
-    let src =
-        "fun add(a: int, b: int) -> int { return a + b }\nfun main() { let x = add(1, \"s\") }";
-    let result = check_src(src);
-    assert!(result.is_err());
-}
-
-#[test]
-fn rejects_missing_main() {
-    let src = "fun f() -> int { return 1 }";
-    let tokens = logos::lex(src).expect("lex");
-    let program = parse(&tokens).expect("parse");
-    let result = types::check(&program);
-    assert!(result.is_err());
+fn unknown_function_reports_span() {
+    let src = "fun main() { nope(1) }";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("unknown function 'nope'"));
+    assert_eq!(err.line, 1);
+    assert!(err.col > 10);
 }

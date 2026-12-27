@@ -5,7 +5,7 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
-logos = { path = "../lexer" }
+lexer = { path = "../lexer" }
 parser = { path = "../parser" }
 types = { path = "../types" }
 ir = { path = "../ir" }

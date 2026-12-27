@@ -4,8 +4,19 @@
 //! simple: the type checker has already validated the program, so codegen and
 //! the runtime can rely on the instruction shapes being well-typed.
 
-use parser::{BinOp, Expr, Function as AstFunction, Program as AstProgram, Stmt, UnaryOp};
+use parser::{
+    BinOp, Expr, ExprKind, Function as AstFunction, Program as AstProgram, Stmt, StmtKind, UnaryOp,
+};
 use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValType {
+    Int,
+    Float,
+    Bool,
+    Str,
+    Void,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Instr {
@@ -38,8 +49,11 @@ pub enum Instr {
 pub struct FunctionInstr {
     pub name: String,
     pub params: Vec<usize>,
+    pub param_types: Vec<ValType>,
+    pub ret: ValType,
     pub instrs: Vec<Instr>,
     pub nlocals: usize,
+    pub local_types: Vec<ValType>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,28 +62,19 @@ pub struct Program {
     pub functions: Vec<FunctionInstr>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ValType {
-    Int,
-    Float,
-    Bool,
-    Str,
-    Void,
-}
+// ValType is public (see above).
 
 struct Lowerer {
     string_table: Vec<String>,
     string_index: HashMap<String, usize>,
-    /// variable name -> slot
     env: HashMap<String, usize>,
-    /// variable name -> known string-table index (if currently a known string literal/concat)
     known_strings: HashMap<String, Option<usize>>,
-    /// variable name -> type
     types: HashMap<String, ValType>,
-    /// function name -> return type
     func_ret: HashMap<String, ValType>,
+    func_param_types: HashMap<String, Vec<ValType>>,
     next_slot: usize,
     instrs: Vec<Instr>,
+    local_types: Vec<ValType>,
 }
 
 impl Lowerer {
@@ -81,8 +86,10 @@ impl Lowerer {
             known_strings: HashMap::new(),
             types: HashMap::new(),
             func_ret: HashMap::new(),
+            func_param_types: HashMap::new(),
             next_slot: 0,
             instrs: Vec::new(),
+            local_types: Vec::new(),
         }
     }
 
@@ -96,9 +103,13 @@ impl Lowerer {
         idx
     }
 
-    fn fresh_slot(&mut self) -> usize {
+    fn fresh_slot(&mut self, ty: ValType) -> usize {
         let s = self.next_slot;
         self.next_slot += 1;
+        if self.local_types.len() <= s {
+            self.local_types.resize(s + 1, ValType::Int);
+        }
+        self.local_types[s] = ty;
         s
     }
 
@@ -118,7 +129,6 @@ impl Lowerer {
     }
 
     fn lower_program(mut self, program: &AstProgram) -> Result<Program, String> {
-        // Collect function return types first.
         for f in &program.functions {
             let ret = match f.ret {
                 Some(parser::TypeName::Int) => ValType::Int,
@@ -128,9 +138,20 @@ impl Lowerer {
                 None => ValType::Void,
             };
             self.func_ret.insert(f.name.clone(), ret);
+            let mut pts = Vec::new();
+            for (_, ty, _) in &f.params {
+                pts.push(match ty {
+                    parser::TypeName::Int => ValType::Int,
+                    parser::TypeName::Float => ValType::Float,
+                    parser::TypeName::Bool => ValType::Bool,
+                    parser::TypeName::String => ValType::Str,
+                });
+            }
+            self.func_param_types.insert(f.name.clone(), pts);
         }
-        // Builtin
         self.func_ret.insert("say".to_string(), ValType::Void);
+        self.func_param_types
+            .insert("say".to_string(), vec![ValType::Str]); // placeholder; say accepts any
 
         let mut functions = Vec::new();
         for f in &program.functions {
@@ -149,37 +170,46 @@ impl Lowerer {
         self.types.clear();
         self.instrs.clear();
         self.next_slot = 0;
+        self.local_types.clear();
 
         let mut params = Vec::new();
-        for (name, ty) in &f.params {
-            let slot = self.fresh_slot();
-            self.env.insert(name.clone(), slot);
-            self.known_strings.insert(name.clone(), None);
+        let mut param_types = Vec::new();
+        for (name, ty, _sp) in &f.params {
             let vt = match ty {
                 parser::TypeName::Int => ValType::Int,
                 parser::TypeName::Float => ValType::Float,
                 parser::TypeName::Bool => ValType::Bool,
                 parser::TypeName::String => ValType::Str,
             };
+            let slot = self.fresh_slot(vt);
+            self.env.insert(name.clone(), slot);
+            self.known_strings.insert(name.clone(), None);
             self.types.insert(name.clone(), vt);
             params.push(slot);
+            param_types.push(vt);
         }
 
         for s in &f.body {
             self.lower_stmt(s)?;
         }
 
-        // Ensure functions end with a return.
-        let needs_value =
-            self.func_ret.get(&f.name).copied().unwrap_or(ValType::Void) != ValType::Void;
+        let ret = self.func_ret.get(&f.name).copied().unwrap_or(ValType::Void);
         let ends_with_return = matches!(
             self.instrs.last(),
             Some(Instr::Return) | Some(Instr::ReturnVoid)
         );
         if !ends_with_return {
-            if needs_value {
-                // should not happen for type-checked programs, but be safe
-                self.emit(Instr::PushInt(0));
+            if ret != ValType::Void {
+                match ret {
+                    ValType::Int => self.emit(Instr::PushInt(0)),
+                    ValType::Float => self.emit(Instr::PushFloat(0.0)),
+                    ValType::Bool => self.emit(Instr::PushBool(false)),
+                    ValType::Str => {
+                        let idx = self.intern("");
+                        self.emit(Instr::PushStr(idx));
+                    }
+                    ValType::Void => {}
+                }
                 self.emit(Instr::Return);
             } else {
                 self.emit(Instr::ReturnVoid);
@@ -189,19 +219,23 @@ impl Lowerer {
         Ok(FunctionInstr {
             name: f.name.clone(),
             params,
+            param_types,
+            ret,
             instrs: self.instrs.clone(),
             nlocals: self.next_slot,
+            local_types: self.local_types.clone(),
         })
     }
 
     fn lower_stmt(&mut self, s: &Stmt) -> Result<(), String> {
-        match s {
-            Stmt::Let { name, expr } | Stmt::VarDecl { name, expr } => {
+        match &s.kind {
+            StmtKind::Let { name, expr } | StmtKind::VarDecl { name, expr } => {
                 let (known, ty) = self.lower_expr(expr)?;
                 let slot = if let Some(&existing) = self.env.get(name) {
                     existing
                 } else {
-                    let slot = self.fresh_slot();
+                    let vt = ty.unwrap_or(ValType::Int);
+                    let slot = self.fresh_slot(vt);
                     self.env.insert(name.clone(), slot);
                     slot
                 };
@@ -212,7 +246,7 @@ impl Lowerer {
                 }
                 Ok(())
             }
-            Stmt::Assign { name, expr } => {
+            StmtKind::Assign { name, expr } => {
                 let (known, ty) = self.lower_expr(expr)?;
                 let slot = *self
                     .env
@@ -225,7 +259,7 @@ impl Lowerer {
                 }
                 Ok(())
             }
-            Stmt::ExprStmt { expr } => {
+            StmtKind::ExprStmt { expr } => {
                 let (_known, ty) = self.lower_expr(expr)?;
                 // Pop only if expression produced a value (void calls produce nothing).
                 if ty != Some(ValType::Void) {
@@ -233,7 +267,7 @@ impl Lowerer {
                 }
                 Ok(())
             }
-            Stmt::If {
+            StmtKind::If {
                 cond,
                 then,
                 else_branch,
@@ -261,7 +295,7 @@ impl Lowerer {
                 self.invalidate_known();
                 Ok(())
             }
-            Stmt::While { cond, body } => {
+            StmtKind::While { cond, body } => {
                 let start = self.current();
                 self.lower_expr(cond)?;
                 let jump_out = self.current();
@@ -275,7 +309,7 @@ impl Lowerer {
                 self.invalidate_known();
                 Ok(())
             }
-            Stmt::Return { expr } => {
+            StmtKind::Return { expr } => {
                 if let Some(e) = expr {
                     self.lower_expr(e)?;
                     self.emit(Instr::Return);
@@ -290,25 +324,25 @@ impl Lowerer {
     /// Lower an expression, leaving its value on the stack.
     /// Returns (known_string_index, value_type).
     fn lower_expr(&mut self, e: &Expr) -> Result<(Option<usize>, Option<ValType>), String> {
-        match e {
-            Expr::Int(v) => {
+        match &e.kind {
+            ExprKind::Int(v) => {
                 self.emit(Instr::PushInt(*v));
                 Ok((None, Some(ValType::Int)))
             }
-            Expr::Float(v) => {
+            ExprKind::Float(v) => {
                 self.emit(Instr::PushFloat(*v));
                 Ok((None, Some(ValType::Float)))
             }
-            Expr::Bool(v) => {
+            ExprKind::Bool(v) => {
                 self.emit(Instr::PushBool(*v));
                 Ok((None, Some(ValType::Bool)))
             }
-            Expr::Str(s) => {
+            ExprKind::Str(s) => {
                 let idx = self.intern(s);
                 self.emit(Instr::PushStr(idx));
                 Ok((Some(idx), Some(ValType::Str)))
             }
-            Expr::Var(name) => {
+            ExprKind::Var(name) => {
                 let slot = *self
                     .env
                     .get(name)
@@ -318,7 +352,7 @@ impl Lowerer {
                 let ty = self.types.get(name).copied();
                 Ok((known, ty))
             }
-            Expr::Unary { op, operand } => {
+            ExprKind::Unary { op, operand } => {
                 let (_k, ty) = self.lower_expr(operand)?;
                 match op {
                     UnaryOp::Neg => self.emit(Instr::Neg),
@@ -326,7 +360,7 @@ impl Lowerer {
                 }
                 Ok((None, ty))
             }
-            Expr::Binary { op, lhs, rhs } => {
+            ExprKind::Binary { op, lhs, rhs } => {
                 // String concat folding when both sides are known.
                 if *op == BinOp::Add {
                     let left_known = self.expr_known_string(lhs);
@@ -361,9 +395,9 @@ impl Lowerer {
                 };
                 Ok((None, out_ty))
             }
-            Expr::Call { callee, args } => {
-                let name = match callee.as_ref() {
-                    Expr::Var(n) => n.clone(),
+            ExprKind::Call { callee, args } => {
+                let name = match &callee.kind {
+                    ExprKind::Var(n) => n.clone(),
                     _ => return Err("internal error: non-name call".to_string()),
                 };
                 for a in args {
@@ -380,13 +414,13 @@ impl Lowerer {
     }
 
     fn expr_known_string(&self, e: &Expr) -> Option<String> {
-        match e {
-            Expr::Str(s) => Some(s.clone()),
-            Expr::Var(name) => {
+        match &e.kind {
+            ExprKind::Str(s) => Some(s.clone()),
+            ExprKind::Var(name) => {
                 let idx = self.known_strings.get(name).cloned().flatten()?;
                 self.string_table.get(idx).cloned()
             }
-            Expr::Binary { op, lhs, rhs } if *op == BinOp::Add => {
+            ExprKind::Binary { op, lhs, rhs } if *op == BinOp::Add => {
                 let l = self.expr_known_string(lhs)?;
                 let r = self.expr_known_string(rhs)?;
                 Some(format!("{}{}", l, r))
@@ -396,13 +430,13 @@ impl Lowerer {
     }
 
     fn is_string_expr(&self, e: &Expr) -> bool {
-        match e {
-            Expr::Str(_) => true,
-            Expr::Var(name) => self.known_strings.get(name).cloned().flatten().is_some(),
-            Expr::Binary { op, lhs, rhs } if *op == BinOp::Add => {
+        match &e.kind {
+            ExprKind::Str(_) => true,
+            ExprKind::Var(name) => self.known_strings.get(name).cloned().flatten().is_some(),
+            ExprKind::Binary { op, lhs, rhs } if *op == BinOp::Add => {
                 self.is_string_expr(lhs) || self.is_string_expr(rhs)
             }
-            Expr::Call { .. } => false, // could be, but not in milestone 1
+            ExprKind::Call { .. } => false,
             _ => false,
         }
     }

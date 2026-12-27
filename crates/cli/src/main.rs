@@ -125,8 +125,8 @@ fn read_source(path: &str) -> Result<String, Diag> {
     })
 }
 
-fn lex_phase(path: &str, source: &str) -> Result<Vec<logos::Token>, Diag> {
-    logos::lex(source).map_err(|d| Diag {
+fn lex_phase(path: &str, source: &str) -> Result<Vec<lexer::Token>, Diag> {
+    lexer::lex(source).map_err(|d| Diag {
         file: path.to_string(),
         line: d.line,
         col: d.col,
@@ -135,7 +135,7 @@ fn lex_phase(path: &str, source: &str) -> Result<Vec<logos::Token>, Diag> {
     })
 }
 
-fn parse_phase(path: &str, tokens: &[logos::Token]) -> Result<parser::Program, Diag> {
+fn parse_phase(path: &str, tokens: &[lexer::Token]) -> Result<parser::Program, Diag> {
     parser::parse(tokens).map_err(|d| Diag {
         file: path.to_string(),
         line: d.line,
@@ -146,20 +146,12 @@ fn parse_phase(path: &str, tokens: &[logos::Token]) -> Result<parser::Program, D
 }
 
 fn check_phase(path: &str, program: &parser::Program) -> Result<(), Diag> {
-    types::check(program).map_err(|mut ds| {
-        let d = ds.pop().unwrap_or(types::Diagnostic {
-            message: "type error".to_string(),
-            line: 1,
-            col: 1,
-            help: "Fix the type error.".to_string(),
-        });
-        Diag {
-            file: path.to_string(),
-            line: if d.line == 0 { 1 } else { d.line },
-            col: if d.col == 0 { 1 } else { d.col },
-            message: d.message,
-            help: d.help,
-        }
+    types::check(program).map_err(|d| Diag {
+        file: path.to_string(),
+        line: if d.line == 0 { 1 } else { d.line },
+        col: if d.col == 0 { 1 } else { d.col },
+        message: d.message,
+        help: d.help,
     })
 }
 

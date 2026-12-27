@@ -1,7 +1,8 @@
 [package]
-name = "logos"
+name = "lexer"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
 [dependencies]
+logos = "0.15"

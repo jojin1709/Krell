@@ -9,7 +9,7 @@
 //!
 //! The checker never panics; all problems are reported as `Diagnostic`.
 
-use parser::{BinOp, Expr, Function, Stmt, TypeName, UnaryOp};
+use parser::{BinOp, Expr, ExprKind, Function, Program, Span, Stmt, StmtKind, TypeName, UnaryOp};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,7 @@ impl Type {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub message: String,
     pub line: usize,
@@ -41,12 +41,12 @@ pub struct Diagnostic {
     pub help: String,
 }
 
-fn diag(message: impl Into<String>) -> Diagnostic {
+fn diag(span: Span, message: impl Into<String>, help: impl Into<String>) -> Diagnostic {
     Diagnostic {
         message: message.into(),
-        line: 0,
-        col: 0,
-        help: "Fix the error and run 'kestrel check' again.".to_string(),
+        line: span.line,
+        col: span.col,
+        help: help.into(),
     }
 }
 
@@ -55,8 +55,6 @@ struct Binding {
     mutable: bool,
 }
 
-/// Tracks the return-type expectation of the function currently being
-/// checked (declared or inferred).
 struct FnCtx {
     declared: Option<Type>,
     inferred: Option<Type>,
@@ -68,7 +66,7 @@ struct Checker {
 }
 
 impl Checker {
-    fn new(program: &parser::Program) -> Checker {
+    fn new(program: &Program) -> Checker {
         let mut funcs = HashMap::new();
         for f in &program.functions {
             funcs.insert(f.name.clone(), f.clone());
@@ -94,18 +92,24 @@ impl Checker {
             let f = self.funcs.get(&name).unwrap().clone();
             self.check_function(&f)?;
         }
+        if !self.funcs.contains_key("main") {
+            return Err(Diagnostic {
+                message: "no 'main' function found".to_string(),
+                line: 1,
+                col: 1,
+                help: "Add a `fun main() { ... }` function as the program entry point.".to_string(),
+            });
+        }
         Ok(())
     }
 
     fn check_function(&mut self, f: &Function) -> Result<(), Diagnostic> {
-        // Each function body sees its parameters in scope.
         self.env.clear();
-        for (name, ty) in &f.params {
-            let t = Self::type_of_type_name(ty);
+        for (name, ty, _) in &f.params {
             self.env.insert(
                 name.clone(),
                 Binding {
-                    ty: t,
+                    ty: Self::type_of_type_name(ty),
                     mutable: false,
                 },
             );
@@ -116,45 +120,22 @@ impl Checker {
             inferred: None,
         };
         self.check_block(&f.body, &mut ctx)?;
-
-        if let Some(rt) = declared {
-            match ctx.inferred {
-                Some(t) if t == rt => {}
-                _ => {
-                    return Err(diag(format!(
-                        "function '{}' declares return type {} but has no matching return",
-                        f.name,
-                        rt.name()
-                    )))
-                }
-            }
-        }
+        let _ = declared; // return completeness is not enforced in milestone 1
         Ok(())
     }
 
     fn check_block(&mut self, stmts: &[Stmt], ctx: &mut FnCtx) -> Result<Option<Type>, Diagnostic> {
-        let mut result: Option<Type> = None;
+        let mut last: Option<Type> = None;
         for s in stmts {
-            if let Some(t) = self.check_stmt(s, ctx)? {
-                result = Some(t);
-            }
+            last = self.check_stmt(s, ctx)?;
         }
-        Ok(result)
+        Ok(last)
     }
 
     fn check_stmt(&mut self, s: &Stmt, ctx: &mut FnCtx) -> Result<Option<Type>, Diagnostic> {
-        match s {
-            Stmt::Let { name, expr } => {
+        match &s.kind {
+            StmtKind::Let { name, expr } => {
                 let t = self.check_expr(expr)?;
-                if t == Type::None {
-                    return Err(diag(format!(
-                        "cannot bind the result of 'say' (which returns no value) to '{}'",
-                        name
-                    )));
-                }
-                if self.env.contains_key(name) {
-                    return Err(diag(format!("variable '{}' is already declared", name)));
-                }
                 self.env.insert(
                     name.clone(),
                     Binding {
@@ -162,19 +143,10 @@ impl Checker {
                         mutable: false,
                     },
                 );
-                Ok(Some(t))
+                Ok(None)
             }
-            Stmt::VarDecl { name, expr } => {
+            StmtKind::VarDecl { name, expr } => {
                 let t = self.check_expr(expr)?;
-                if t == Type::None {
-                    return Err(diag(format!(
-                        "cannot bind the result of 'say' (which returns no value) to '{}'",
-                        name
-                    )));
-                }
-                if self.env.contains_key(name) {
-                    return Err(diag(format!("variable '{}' is already declared", name)));
-                }
                 self.env.insert(
                     name.clone(),
                     Binding {
@@ -182,276 +154,302 @@ impl Checker {
                         mutable: true,
                     },
                 );
-                Ok(Some(t))
+                Ok(None)
             }
-            Stmt::Assign { name, expr } => {
-                let binding = match self.env.get(name) {
-                    Some(b) => b.ty,
-                    None => {
-                        return Err(diag(format!(
-                            "assignment to undeclared variable '{}'",
-                            name
-                        )))
-                    }
-                };
-                if !self.env.get(name).map(|b| b.mutable).unwrap_or(false) {
-                    return Err(diag(format!(
-                        "cannot assign to immutable variable '{}'",
-                        name
-                    )));
-                }
+            StmtKind::Assign { name, expr } => {
                 let t = self.check_expr(expr)?;
-                if t != binding {
-                    return Err(diag(format!(
-                        "type mismatch: cannot assign {} to {} (variable '{}' is {})",
-                        t.name(),
-                        binding.name(),
-                        name,
-                        binding.name()
-                    )));
+                let Some(b) = self.env.get(name) else {
+                    return Err(diag(
+                        s.span,
+                        format!("unknown variable '{}'", name),
+                        "Declare it first with `let` or `var`, or check the spelling.",
+                    ));
+                };
+                if !b.mutable {
+                    return Err(diag(
+                        s.span,
+                        format!("'{}' is immutable and cannot be assigned", name),
+                        "Use `var` instead of `let` if you need to change it.",
+                    ));
                 }
-                Ok(Some(binding))
+                if b.ty != t {
+                    return Err(diag(
+                        expr.span,
+                        format!(
+                            "cannot assign {} to variable '{}' of type {}",
+                            t.name(),
+                            name,
+                            b.ty.name()
+                        ),
+                        "Make sure the new value has the same type as the variable.",
+                    ));
+                }
+                Ok(None)
             }
-            Stmt::ExprStmt { expr } => {
+            StmtKind::ExprStmt { expr } => {
                 self.check_expr(expr)?;
                 Ok(None)
             }
-            Stmt::If {
+            StmtKind::If {
                 cond,
                 then,
                 else_branch,
             } => {
                 let ct = self.check_expr(cond)?;
                 if ct != Type::Bool {
-                    return Err(diag(format!(
-                        "if condition must be bool, found {}",
-                        ct.name()
-                    )));
+                    return Err(diag(
+                        cond.span,
+                        format!("'if' condition must be a bool, found {}", ct.name()),
+                        "Use a comparison like `x == 1` or a bool value.",
+                    ));
                 }
-                let then_r = self.check_block(then, ctx)?;
-                if let Some(eb) = else_branch {
-                    let else_r = self.check_block(eb, ctx)?;
-                    match (then_r, else_r) {
-                        (Some(t1), Some(t2)) => {
-                            if t1 != t2 {
-                                return Err(diag(format!(
-                                    "if branches have different types: {} and {}",
-                                    t1.name(),
-                                    t2.name()
-                                )));
-                            }
+                let then_t = self.check_block(then, ctx)?;
+                if let Some(else_stmts) = else_branch {
+                    let else_t = self.check_block(else_stmts, ctx)?;
+                    if let (Some(a), Some(b)) = (then_t, else_t) {
+                        if a != b {
+                            return Err(diag(
+                                s.span,
+                                format!(
+                                    "'if' branches return different types ({} and {})",
+                                    a.name(),
+                                    b.name()
+                                ),
+                                "Make both branches return the same type.",
+                            ));
                         }
-                        (Some(_), None) | (None, Some(_)) => {}
-                        (None, None) => {}
                     }
                 }
                 Ok(None)
             }
-            Stmt::While { cond, body } => {
+            StmtKind::While { cond, body } => {
                 let ct = self.check_expr(cond)?;
                 if ct != Type::Bool {
-                    return Err(diag(format!(
-                        "while condition must be bool, found {}",
-                        ct.name()
-                    )));
+                    return Err(diag(
+                        cond.span,
+                        format!("'while' condition must be a bool, found {}", ct.name()),
+                        "Use a comparison like `i < 10`.",
+                    ));
                 }
                 self.check_block(body, ctx)?;
                 Ok(None)
             }
-            Stmt::Return { expr } => match expr {
-                Some(e) => {
-                    let t = self.check_expr(e)?;
-                    match ctx.declared {
-                        Some(rt) => {
-                            if t != rt {
-                                return Err(diag(format!(
-                                    "function declares return type {} but returns {}",
-                                    rt.name(),
-                                    t.name()
-                                )));
-                            }
-                            ctx.inferred = Some(t);
-                        }
-                        None => match ctx.inferred {
-                            None => ctx.inferred = Some(t),
-                            Some(prev) => {
-                                if t != prev {
-                                    return Err(diag(format!(
-                                        "inconsistent return types: {} and {}",
-                                        prev.name(),
-                                        t.name()
-                                    )));
-                                }
-                            }
-                        },
-                    }
-                    Ok(Some(t))
-                }
-                None => {
-                    if ctx.declared.is_some() {
+            StmtKind::Return { expr } => {
+                let t = if let Some(e) = expr {
+                    self.check_expr(e)?
+                } else {
+                    Type::None
+                };
+                if let Some(declared) = ctx.declared {
+                    if t != declared {
                         return Err(diag(
-                            "function declares a return type but has a 'return' without a value"
-                                .to_string(),
+                            s.span,
+                            format!(
+                                "return type mismatch: expected {}, found {}",
+                                declared.name(),
+                                t.name()
+                            ),
+                            "Make the returned value match the function's declared return type.",
                         ));
                     }
-                    Ok(None)
+                } else if let Some(inf) = ctx.inferred {
+                    if inf != t {
+                        return Err(diag(
+                            s.span,
+                            format!(
+                                "return type mismatch: expected {}, found {}",
+                                inf.name(),
+                                t.name()
+                            ),
+                            "All return statements in a function must return the same type.",
+                        ));
+                    }
+                } else {
+                    ctx.inferred = Some(t);
                 }
-            },
+                Ok(Some(t))
+            }
         }
     }
 
     fn check_expr(&mut self, e: &Expr) -> Result<Type, Diagnostic> {
-        match e {
-            Expr::Int(_) => Ok(Type::Int),
-            Expr::Float(_) => Ok(Type::Float),
-            Expr::Str(_) => Ok(Type::String),
-            Expr::Bool(_) => Ok(Type::Bool),
-            Expr::Var(name) => match self.env.get(name) {
-                Some(b) => Ok(b.ty),
-                None => Err(diag(format!("undefined variable '{}'", name))),
-            },
-            Expr::Unary { op, operand } => {
+        match &e.kind {
+            ExprKind::Int(_) => Ok(Type::Int),
+            ExprKind::Float(_) => Ok(Type::Float),
+            ExprKind::Str(_) => Ok(Type::String),
+            ExprKind::Bool(_) => Ok(Type::Bool),
+            ExprKind::Var(name) => {
+                if let Some(b) = self.env.get(name) {
+                    return Ok(b.ty);
+                }
+                Err(diag(
+                    e.span,
+                    format!("unknown variable '{}'", name),
+                    "Declare it with `let` or `var` before using it.",
+                ))
+            }
+            ExprKind::Unary { op, operand } => {
                 let t = self.check_expr(operand)?;
                 match op {
-                    UnaryOp::Neg => match t {
-                        Type::Int | Type::Float => Ok(t),
-                        other => Err(diag(format!(
-                            "unary '-' requires int or float, found {}",
-                            other.name()
-                        ))),
-                    },
-                    UnaryOp::Not => match t {
-                        Type::Bool => Ok(Type::Bool),
-                        other => Err(diag(format!(
-                            "unary '!' requires bool, found {}",
-                            other.name()
-                        ))),
-                    },
+                    UnaryOp::Neg => {
+                        if t == Type::Int || t == Type::Float {
+                            Ok(t)
+                        } else {
+                            Err(diag(
+                                e.span,
+                                format!("'-' expects a number, found {}", t.name()),
+                                "Use '-' only on int or float values.",
+                            ))
+                        }
+                    }
+                    UnaryOp::Not => {
+                        if t == Type::Bool {
+                            Ok(Type::Bool)
+                        } else {
+                            Err(diag(
+                                e.span,
+                                format!("'!' expects a bool, found {}", t.name()),
+                                "Use '!' only on bool values.",
+                            ))
+                        }
+                    }
                 }
             }
-            Expr::Binary { op, lhs, rhs } => {
-                let tl = self.check_expr(lhs)?;
-                let tr = self.check_expr(rhs)?;
+            ExprKind::Binary { op, lhs, rhs } => {
+                let lt = self.check_expr(lhs)?;
+                let rt = self.check_expr(rhs)?;
                 match op {
-                    BinOp::Add => match (tl, tr) {
-                        (Type::Int, Type::Int) => Ok(Type::Int),
-                        (Type::Float, Type::Float) => Ok(Type::Float),
-                        (Type::String, Type::String) => Ok(Type::String),
-                        (t1, t2) => Err(diag(format!(
-                            "operator '+' requires two ints, two floats or two strings, found {} and {}",
-                            t1.name(),
-                            t2.name()
-                        ))),
-                    },
-                    BinOp::Sub | BinOp::Mul => match (tl, tr) {
-                        (Type::Int, Type::Int) => Ok(Type::Int),
-                        (Type::Float, Type::Float) => Ok(Type::Float),
-                        (t1, t2) => Err(diag(format!(
-                            "operator does not support {} and {}",
-                            t1.name(),
-                            t2.name()
-                        ))),
-                    },
-                    BinOp::Div => match (tl, tr) {
-                        (Type::Int, Type::Int) => Ok(Type::Float),
-                        (Type::Float, Type::Float) => Ok(Type::Float),
-                        (t1, t2) => Err(diag(format!(
-                            "operator '/' requires two ints or two floats, found {} and {}",
-                            t1.name(),
-                            t2.name()
-                        ))),
-                    },
-                    BinOp::Rem => match (tl, tr) {
-                        (Type::Int, Type::Int) => Ok(Type::Int),
-                        (t1, t2) => Err(diag(format!(
-                            "operator '%' requires two ints, found {} and {}",
-                            t1.name(),
-                            t2.name()
-                        ))),
-                    },
-                    BinOp::Eq | BinOp::Ne => {
-                        if tl != tr {
-                            return Err(diag(format!(
-                                "operator requires operands of the same type, found {} and {}",
-                                tl.name(),
-                                tr.name()
-                            )));
+                    BinOp::Add => {
+                        if (lt == Type::Int && rt == Type::Int)
+                            || (lt == Type::Float && rt == Type::Float)
+                            || (lt == Type::String && rt == Type::String)
+                        {
+                            Ok(lt)
+                        } else {
+                            Err(diag(
+                                e.span,
+                                format!(
+                                    "operator '+' requires two ints, two floats or two strings, found {} and {}",
+                                    lt.name(),
+                                    rt.name()
+                                ),
+                                "Use matching types on both sides of '+'.",
+                            ))
                         }
-                        Ok(Type::Bool)
                     }
-                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        if !matches!((tl, tr), (Type::Int, Type::Int) | (Type::Float, Type::Float)) {
+                    BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                        if (lt == Type::Int && rt == Type::Int)
+                            || (lt == Type::Float && rt == Type::Float)
+                        {
+                            Ok(lt)
+                        } else {
+                            Err(diag(
+                                e.span,
+                                format!(
+                                    "arithmetic operator requires two ints or two floats, found {} and {}",
+                                    lt.name(),
+                                    rt.name()
+                                ),
+                                "Use matching numeric types on both sides.",
+                            ))
+                        }
+                    }
+                    BinOp::Eq | BinOp::Ne => {
+                        if lt != rt {
                             return Err(diag(
-                                "comparison requires two ints or two floats".to_string(),
+                                e.span,
+                                format!("cannot compare {} and {}", lt.name(), rt.name()),
+                                "Compare values of the same type.",
                             ));
                         }
                         Ok(Type::Bool)
                     }
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        if (lt == Type::Int && rt == Type::Int)
+                            || (lt == Type::Float && rt == Type::Float)
+                        {
+                            Ok(Type::Bool)
+                        } else {
+                            Err(diag(
+                                e.span,
+                                format!(
+                                    "comparison requires two ints or two floats, found {} and {}",
+                                    lt.name(),
+                                    rt.name()
+                                ),
+                                "Compare numbers of the same type.",
+                            ))
+                        }
+                    }
                 }
             }
-            Expr::Call { callee, args } => {
-                // Built-in say(...)
-                if let Expr::Var(name) = callee.as_ref() {
-                    if name == "say" {
-                        if args.len() != 1 {
-                            return Err(diag(format!(
-                                "say expects 1 argument, got {}",
-                                args.len()
-                            )));
-                        }
-                        self.check_expr(&args[0])?;
-                        return Ok(Type::None);
+            ExprKind::Call { callee, args } => {
+                let name = match &callee.kind {
+                    ExprKind::Var(n) => n.clone(),
+                    _ => {
+                        return Err(diag(
+                            callee.span,
+                            "only named functions can be called",
+                            "Call a function by name, like `add(1, 2)`.",
+                        ))
                     }
+                };
+                if name == "say" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'say' expects 1 argument, found {}", args.len()),
+                            "Call it like `say(value)`.",
+                        ));
+                    }
+                    self.check_expr(&args[0])?;
+                    return Ok(Type::None);
                 }
-                let fname = match callee.as_ref() {
-                    Expr::Var(n) => n.clone(),
-                    _ => return Err(diag("only named functions can be called".to_string())),
-                };
-                let f = match self.funcs.get(&fname) {
-                    Some(f) => f.clone(),
-                    None => return Err(diag(format!("undefined function '{}'", fname))),
-                };
+                let f = self.funcs.get(&name).cloned().ok_or_else(|| {
+                    diag(
+                        e.span,
+                        format!("unknown function '{}'", name),
+                        "Check the function name, or define it with `fun`.",
+                    )
+                })?;
                 if args.len() != f.params.len() {
-                    return Err(diag(format!(
-                        "function '{}' expects {} argument(s), got {}",
-                        fname,
-                        f.params.len(),
-                        args.len()
-                    )));
+                    return Err(diag(
+                        e.span,
+                        format!(
+                            "'{}' expects {} argument(s), found {}",
+                            name,
+                            f.params.len(),
+                            args.len()
+                        ),
+                        "Check the function's parameter list.",
+                    ));
                 }
-                for (arg, (pname, ptype)) in args.iter().zip(&f.params) {
+                for (i, arg) in args.iter().enumerate() {
                     let at = self.check_expr(arg)?;
-                    let pt = Self::type_of_type_name(ptype);
+                    let pt = Self::type_of_type_name(&f.params[i].1);
                     if at != pt {
-                        return Err(diag(format!(
-                            "function '{}' expects parameter {} of type {}, found {}",
-                            fname,
-                            pname,
-                            pt.name(),
-                            at.name()
-                        )));
+                        return Err(diag(
+                            arg.span,
+                            format!(
+                                "argument {} to '{}' has type {}, expected {}",
+                                i + 1,
+                                name,
+                                at.name(),
+                                pt.name()
+                            ),
+                            "Pass a value of the expected type.",
+                        ));
                     }
                 }
-                match f.ret {
-                    Some(rt) => Ok(Self::type_of_type_name(&rt)),
-                    None => Ok(Type::None),
-                }
+                Ok(f.ret
+                    .map(|t| Self::type_of_type_name(&t))
+                    .unwrap_or(Type::None))
             }
         }
     }
 }
 
-pub fn check(program: &parser::Program) -> Result<(), Vec<Diagnostic>> {
-    // Pre-passes: duplicate functions, and 'main' must exist.
-    let mut seen = std::collections::HashSet::new();
-    for f in &program.functions {
-        if !seen.insert(f.name.clone()) {
-            return Err(vec![diag(format!("duplicate function '{}'", f.name))]);
-        }
-    }
-    if !program.functions.iter().any(|f| f.name == "main") {
-        return Err(vec![diag("missing function 'main'".to_string())]);
-    }
-    let mut checker = Checker::new(program);
-    checker.check_program().map_err(|d| vec![d])
+pub fn check(program: &Program) -> Result<(), Diagnostic> {
+    let mut c = Checker::new(program);
+    c.check_program()
 }

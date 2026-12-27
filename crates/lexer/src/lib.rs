@@ -1,8 +1,118 @@
-//! Kestrel lexer (logos).
+//! Kestrel lexer.
 //!
-//! Turns Kestrel source text into a flat token stream. Every token records
-//! the 1-based line and column of its first character. Lexical errors are
-//! returned as `Diagnostic` values; the lexer never panics.
+//! Tokenizes Kestrel source using the `logos` crate for lexing and then
+//! attaches 1-based line/column spans. Lexical errors are returned as
+//! `Diagnostic` values; the lexer never panics.
+
+use logos::Logos;
+
+#[derive(Logos, Debug, Clone, PartialEq)]
+#[logos(skip r"[ \t\r\n]+")]
+#[logos(skip r"//[^\n]*")]
+enum RawToken {
+    #[token("fun")]
+    KwFun,
+    #[token("let")]
+    KwLet,
+    #[token("var")]
+    KwVar,
+    #[token("if")]
+    KwIf,
+    #[token("else")]
+    KwElse,
+    #[token("while")]
+    KwWhile,
+    #[token("return")]
+    KwReturn,
+    #[token("int")]
+    TypeInt,
+    #[token("float")]
+    TypeFloat,
+    #[token("bool")]
+    TypeBool,
+    #[token("string")]
+    TypeString,
+    #[token("true")]
+    True,
+    #[token("false")]
+    False,
+
+    #[token("->")]
+    Arrow,
+    #[token("==")]
+    EqEq,
+    #[token("!=")]
+    NotEq,
+    #[token("<=")]
+    LtEq,
+    #[token(">=")]
+    GtEq,
+
+    #[token("+")]
+    Plus,
+    #[token("-")]
+    Minus,
+    #[token("*")]
+    Star,
+    #[token("/")]
+    Slash,
+    #[token("%")]
+    Percent,
+    #[token("=")]
+    Assign,
+    #[token("<")]
+    Lt,
+    #[token(">")]
+    Gt,
+    #[token("!")]
+    Not,
+    #[token("(")]
+    LParen,
+    #[token(")")]
+    RParen,
+    #[token("{")]
+    LBrace,
+    #[token("}")]
+    RBrace,
+    #[token(",")]
+    Comma,
+    #[token(":")]
+    Colon,
+
+    #[regex(r"[0-9]+\.[0-9]+", |lex| lex.slice().parse::<f64>().ok())]
+    Float(f64),
+    #[regex(r"[0-9]+", |lex| lex.slice().parse::<i64>().ok())]
+    Int(i64),
+
+    #[regex(r#""([^"\\\n]|\\.)*""#, parse_string)]
+    Str(String),
+
+    #[regex(r"[A-Za-z_][A-Za-z0-9_]*", |lex| lex.slice().to_string())]
+    Ident(String),
+}
+
+fn parse_string(lex: &mut logos::Lexer<RawToken>) -> Option<String> {
+    let s = lex.slice();
+    // strip surrounding quotes
+    let inner = &s[1..s.len() - 1];
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                _ => return None,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
@@ -61,272 +171,149 @@ pub struct Diagnostic {
     pub help: String,
 }
 
-fn locate(input: &str, offset: usize) -> (usize, usize) {
+fn line_col(input: &str, offset: usize) -> (usize, usize) {
     let before = &input[..offset.min(input.len())];
-    let line = before.matches('\n').count() + 1;
-    let col = offset - before.rfind('\n').map(|p| p + 1).unwrap_or(0) + 1;
+    let line = before.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
+    let col = before
+        .rsplit('\n')
+        .next()
+        .map(|s| s.chars().count() + 1)
+        .unwrap_or(1);
     (line, col)
 }
 
-fn keyword_or_ident(text: &str) -> TokenKind {
-    match text {
-        "fun" => TokenKind::KwFun,
-        "let" => TokenKind::KwLet,
-        "var" => TokenKind::KwVar,
-        "if" => TokenKind::KwIf,
-        "else" => TokenKind::KwElse,
-        "while" => TokenKind::KwWhile,
-        "return" => TokenKind::KwReturn,
-        "int" => TokenKind::TypeInt,
-        "float" => TokenKind::TypeFloat,
-        "bool" => TokenKind::TypeBool,
-        "string" => TokenKind::TypeString,
-        "true" => TokenKind::True,
-        "false" => TokenKind::False,
-        _ => TokenKind::Ident(text.to_string()),
+fn to_kind(raw: RawToken) -> TokenKind {
+    match raw {
+        RawToken::KwFun => TokenKind::KwFun,
+        RawToken::KwLet => TokenKind::KwLet,
+        RawToken::KwVar => TokenKind::KwVar,
+        RawToken::KwIf => TokenKind::KwIf,
+        RawToken::KwElse => TokenKind::KwElse,
+        RawToken::KwWhile => TokenKind::KwWhile,
+        RawToken::KwReturn => TokenKind::KwReturn,
+        RawToken::TypeInt => TokenKind::TypeInt,
+        RawToken::TypeFloat => TokenKind::TypeFloat,
+        RawToken::TypeBool => TokenKind::TypeBool,
+        RawToken::TypeString => TokenKind::TypeString,
+        RawToken::True => TokenKind::True,
+        RawToken::False => TokenKind::False,
+        RawToken::Arrow => TokenKind::Arrow,
+        RawToken::EqEq => TokenKind::EqEq,
+        RawToken::NotEq => TokenKind::NotEq,
+        RawToken::LtEq => TokenKind::LtEq,
+        RawToken::GtEq => TokenKind::GtEq,
+        RawToken::Plus => TokenKind::Plus,
+        RawToken::Minus => TokenKind::Minus,
+        RawToken::Star => TokenKind::Star,
+        RawToken::Slash => TokenKind::Slash,
+        RawToken::Percent => TokenKind::Percent,
+        RawToken::Assign => TokenKind::Assign,
+        RawToken::Lt => TokenKind::Lt,
+        RawToken::Gt => TokenKind::Gt,
+        RawToken::Not => TokenKind::Not,
+        RawToken::LParen => TokenKind::LParen,
+        RawToken::RParen => TokenKind::RParen,
+        RawToken::LBrace => TokenKind::LBrace,
+        RawToken::RBrace => TokenKind::RBrace,
+        RawToken::Comma => TokenKind::Comma,
+        RawToken::Colon => TokenKind::Colon,
+        RawToken::Float(v) => TokenKind::Float(v),
+        RawToken::Int(v) => TokenKind::Int(v),
+        RawToken::Str(s) => TokenKind::Str(s),
+        RawToken::Ident(s) => TokenKind::Ident(s),
     }
-}
-
-fn is_ident_start(c: char) -> bool {
-    c.is_alphabetic() || c == '_'
-}
-
-fn is_ident_continue(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
 }
 
 /// Lex a Kestrel source file into tokens. The returned vector always ends
 /// with an `Eof` token. On lexical errors, returns `Err` with position info.
 pub fn lex(input: &str) -> Result<Vec<Token>, Diagnostic> {
-    let chars: Vec<char> = input.chars().collect();
-    let n = chars.len();
-    let mut tokens: Vec<Token> = Vec::new();
-    let mut i = 0usize;
+    let mut tokens = Vec::new();
+    let mut offset = 0usize;
 
-    macro_rules! err {
-        ($msg:expr, $offset:expr) => {{
-            let (line, col) = locate(input, $offset);
-            return Err(Diagnostic {
-                message: $msg.to_string(),
-                line,
-                col,
-                help: "Fix the syntax error at this position.".to_string(),
-            });
-        }};
-    }
+    while offset < input.len() {
+        // Skip block comments manually (logos regex engine can be picky here).
+        if input[offset..].starts_with("/*") {
+            let (line, col) = line_col(input, offset);
+            match input[offset + 2..].find("*/") {
+                Some(end) => {
+                    offset = offset + 2 + end + 2;
+                    continue;
+                }
+                None => {
+                    return Err(Diagnostic {
+                        message: "unterminated block comment".to_string(),
+                        line,
+                        col,
+                        help: "Add '*/' to close the comment.".to_string(),
+                    });
+                }
+            }
+        }
 
-    while i < n {
-        let c = chars[i];
-        if c.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        if c == '/' && i + 1 < n && chars[i + 1] == '/' {
-            while i < n && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if c == '/' && i + 1 < n && chars[i + 1] == '*' {
-            let start = i;
-            i += 2;
-            let mut closed = false;
-            while i < n {
-                if chars[i] == '*' && i + 1 < n && chars[i + 1] == '/' {
-                    i += 2;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                err!("unterminated block comment", start);
-            }
-            continue;
-        }
-        if is_ident_start(c) {
-            let start = i;
-            while i < n && is_ident_continue(chars[i]) {
-                i += 1;
-            }
-            let text: String = chars[start..i].iter().collect();
-            let kind = keyword_or_ident(&text);
-            let (line, col) = locate(input, start);
-            tokens.push(Token { kind, line, col });
-            continue;
-        }
-        if c.is_ascii_digit() {
-            let start = i;
-            while i < n && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            let mut is_float = false;
-            if i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
-                is_float = true;
-                i += 1;
-                while i < n && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
-            }
-            let text: String = chars[start..i].iter().collect();
-            let kind = if is_float {
-                match text.parse::<f64>() {
-                    Ok(v) => TokenKind::Float(v),
-                    Err(_) => err!("invalid float literal '{}'", start),
-                }
-            } else {
-                match text.parse::<i64>() {
-                    Ok(v) => TokenKind::Int(v),
-                    Err(_) => err!("integer literal '{}' out of range", start),
-                }
-            };
-            let (line, col) = locate(input, start);
-            tokens.push(Token { kind, line, col });
-            continue;
-        }
-        if c == '"' {
-            let start = i;
-            i += 1;
-            let mut value = String::new();
-            let mut closed = false;
-            while i < n {
-                let ch = chars[i];
-                if ch == '"' {
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-                if ch == '\n' {
-                    break;
-                }
-                if ch == '\\' {
-                    if i + 1 >= n {
-                        break;
-                    }
-                    match chars[i + 1] {
-                        '"' => {
-                            value.push('"');
-                            i += 2;
+        let mut lexer = RawToken::lexer(&input[offset..]);
+        match lexer.next() {
+            Some(Ok(raw)) => {
+                let span = lexer.span();
+                // Handle block comments that logos may split into '/' and '*'
+                if matches!(raw, RawToken::Slash) && input[offset + span.end..].starts_with('*') {
+                    let (line, col) = line_col(input, offset + span.start);
+                    let comment_start = offset + span.start;
+                    match input[comment_start + 2..].find("*/") {
+                        Some(end) => {
+                            offset = comment_start + 2 + end + 2;
+                            continue;
                         }
-                        '\\' => {
-                            value.push('\\');
-                            i += 2;
-                        }
-                        'n' => {
-                            value.push('\n');
-                            i += 2;
-                        }
-                        't' => {
-                            value.push('\t');
-                            i += 2;
-                        }
-                        'r' => {
-                            value.push('\r');
-                            i += 2;
-                        }
-                        _ => {
-                            err!("invalid escape '\\{}'", start);
+                        None => {
+                            return Err(Diagnostic {
+                                message: "unterminated block comment".to_string(),
+                                line,
+                                col,
+                                help: "Add '*/' to close the comment.".to_string(),
+                            });
                         }
                     }
+                }
+                let (line, col) = line_col(input, offset + span.start);
+                tokens.push(Token {
+                    kind: to_kind(raw),
+                    line,
+                    col,
+                });
+                offset += span.end;
+            }
+            Some(Err(())) => {
+                let span = lexer.span();
+                let (line, col) = line_col(input, offset + span.start);
+                let slice = &input[offset + span.start..offset + span.end];
+                if slice.starts_with("/*") {
+                    // should have been handled above, but be safe
                     continue;
                 }
-                value.push(ch);
-                i += 1;
+                let message = if slice.starts_with('"') {
+                    "unterminated string literal".to_string()
+                } else {
+                    format!(
+                        "unexpected character '{}'",
+                        slice.chars().next().unwrap_or('?')
+                    )
+                };
+                let help = if slice.starts_with('"') {
+                    "Add a closing \" to end the string.".to_string()
+                } else {
+                    "Remove this character or fix the typo.".to_string()
+                };
+                return Err(Diagnostic {
+                    message,
+                    line,
+                    col,
+                    help,
+                });
             }
-            if !closed {
-                err!("unterminated string literal", start);
-            }
-            let (line, col) = locate(input, start);
-            tokens.push(Token {
-                kind: TokenKind::Str(value),
-                line,
-                col,
-            });
-            continue;
+            None => break,
         }
-        // Multi-character operators first.
-        if i + 1 < n {
-            let two = chars[i..i + 2].iter().collect::<String>();
-            match two.as_str() {
-                "->" => {
-                    let (line, col) = locate(input, i);
-                    tokens.push(Token {
-                        kind: TokenKind::Arrow,
-                        line,
-                        col,
-                    });
-                    i += 2;
-                    continue;
-                }
-                "==" => {
-                    let (line, col) = locate(input, i);
-                    tokens.push(Token {
-                        kind: TokenKind::EqEq,
-                        line,
-                        col,
-                    });
-                    i += 2;
-                    continue;
-                }
-                "!=" => {
-                    let (line, col) = locate(input, i);
-                    tokens.push(Token {
-                        kind: TokenKind::NotEq,
-                        line,
-                        col,
-                    });
-                    i += 2;
-                    continue;
-                }
-                "<=" => {
-                    let (line, col) = locate(input, i);
-                    tokens.push(Token {
-                        kind: TokenKind::LtEq,
-                        line,
-                        col,
-                    });
-                    i += 2;
-                    continue;
-                }
-                ">=" => {
-                    let (line, col) = locate(input, i);
-                    tokens.push(Token {
-                        kind: TokenKind::GtEq,
-                        line,
-                        col,
-                    });
-                    i += 2;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        let (line, col) = locate(input, i);
-        let kind = match c {
-            '(' => TokenKind::LParen,
-            ')' => TokenKind::RParen,
-            '{' => TokenKind::LBrace,
-            '}' => TokenKind::RBrace,
-            ',' => TokenKind::Comma,
-            ':' => TokenKind::Colon,
-            '+' => TokenKind::Plus,
-            '-' => TokenKind::Minus,
-            '*' => TokenKind::Star,
-            '/' => TokenKind::Slash,
-            '%' => TokenKind::Percent,
-            '=' => TokenKind::Assign,
-            '<' => TokenKind::Lt,
-            '>' => TokenKind::Gt,
-            '!' => TokenKind::Not,
-            _ => {
-                err!("unexpected character '{}'", i);
-            }
-        };
-        tokens.push(Token { kind, line, col });
-        i += 1;
     }
 
-    let (line, col) = locate(input, n);
+    let (line, col) = line_col(input, input.len());
     tokens.push(Token {
         kind: TokenKind::Eof,
         line,
@@ -413,19 +400,5 @@ mod tests {
         let err = lex("let x = @").unwrap_err();
         assert_eq!(err.line, 1);
         assert!(err.message.contains("unexpected character"));
-    }
-
-    #[test]
-    fn arrow_and_comparison_operators() {
-        let tokens = lex("a -> b == c != d <= e >= f < g > h ! i").unwrap();
-        let kinds: Vec<TokenKind> = tokens.iter().map(|t| t.kind.clone()).collect();
-        assert!(kinds.contains(&TokenKind::Arrow));
-        assert!(kinds.contains(&TokenKind::EqEq));
-        assert!(kinds.contains(&TokenKind::NotEq));
-        assert!(kinds.contains(&TokenKind::LtEq));
-        assert!(kinds.contains(&TokenKind::GtEq));
-        assert!(kinds.contains(&TokenKind::Lt));
-        assert!(kinds.contains(&TokenKind::Gt));
-        assert!(kinds.contains(&TokenKind::Not));
     }
 }

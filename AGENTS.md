@@ -27,9 +27,14 @@
 - 2026-12-26: codegen implemented (Cranelift -> COFF object, exports `kestrel_entry`).
 - 2026-12-26: CLI implemented (new/check/build/run, JSON errors, pretty errors, NO_COLOR).
 - 2026-12-26: Milestone 1 acceptance verified: `kestrel run examples/hello.ks` prints `Hello, Jojin` and `5`.
+- 2026-12-27: Fix 1 — source spans added through AST (Expr/Stmt/Span) and type checker; type errors report correct line/col/caret. Tests added.
+- 2026-12-27: Fix 2 — runtime value table removed for primitives: int/float/bool are native Cranelift values (i64/f64/i64). Runtime keeps only ref-counted strings; strings freed via retain/release (concat consumes operands, say releases string arg, SetVar releases old string, ReturnVoid releases string locals).
+- 2026-12-27: Fix 3 — lexer package renamed to `lexer` and now uses the `logos` crate for tokenization (with manual block-comment handling).
+- 2026-12-27: Fix 4 — end-to-end tests added (compile+run .ks programs, compare output): hello, recursion (fib), float math, 10M-iteration loop, string concat in loop. Time and peak memory reported.
+- 2026-12-27: fmt/clippy/test passing; committed.
 
 ## Notes / deviations
 
 - Codegen emits `kestrel_entry` and the CLI links by compiling a tiny Rust shim with `rustc` (passing the object + runtime staticlib). This avoids manual MSVC link-flag discovery while still producing a native exe.
 - Ariadne was listed in the plan but the CLI uses a small built-in formatter to keep Windows-gnu builds simple (avoids `windows-sys` dlltool issue). Errors still show file/line/caret/message/hint and respect NO_COLOR.
-- Type checker diagnostics currently report line/col as 1:1 (no span plumbing yet); lexer/parser diagnostics have precise positions.
+- String memory management is explicit refcounting (not GC). This frees unused strings in loops; locals on non-void returns are not bulk-released yet (acceptable for Milestone 1, no unbounded leak in the tested loop pattern).

@@ -1,5 +1,5 @@
 use ir::{lower, Instr};
-use logos::lex;
+use lexer::lex;
 use parser::parse;
 
 fn lower_src(src: &str) -> ir::Program {
