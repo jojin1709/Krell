@@ -15,6 +15,7 @@ struct StrEntry {
 struct Store {
     strings: HashMap<i64, StrEntry>,
     next: i64,
+    free: Vec<i64>,
 }
 
 impl Store {
@@ -22,11 +23,15 @@ impl Store {
         Self {
             strings: HashMap::new(),
             next: 1,
+            free: Vec::new(),
         }
     }
     fn insert(&mut self, s: String) -> i64 {
-        let id = self.next;
-        self.next += 1;
+        let id = self.free.pop().unwrap_or_else(|| {
+            let id = self.next;
+            self.next += 1;
+            id
+        });
         self.strings.insert(id, StrEntry { s, refs: 1 });
         id
     }
@@ -39,11 +44,16 @@ impl Store {
         }
     }
     fn release(&mut self, id: i64) {
+        let mut should_remove = false;
         if let Some(e) = self.strings.get_mut(&id) {
             e.refs -= 1;
             if e.refs <= 0 {
-                self.strings.remove(&id);
+                should_remove = true;
             }
+        }
+        if should_remove {
+            self.strings.remove(&id);
+            self.free.push(id);
         }
     }
 }
@@ -142,12 +152,11 @@ mod tests {
         let c = kestrel_rt_concat(a, b);
         let s = with_store(|st| st.get(c)).unwrap();
         assert_eq!(s, "Hello, Jojin");
-        kestrel_rt_str_release(a);
-        kestrel_rt_str_release(b);
+        // concat consumed a and b
+        assert!(with_store(|st| st.get(a)).is_none());
+        assert!(with_store(|st| st.get(b)).is_none());
         kestrel_rt_str_release(c);
-        // after release, entries should be gone
-        let gone = with_store(|st| st.strings.contains_key(&c));
-        assert!(!gone);
+        assert!(with_store(|st| st.get(c)).is_none());
     }
 
     #[test]
@@ -160,5 +169,28 @@ mod tests {
         kestrel_rt_str_release(a);
         let gone = with_store(|st| st.get(a));
         assert!(gone.is_none());
+    }
+
+    #[test]
+    fn str_eq_works() {
+        let a = unsafe { kestrel_rt_new_string(b"abc".as_ptr() as i64, 3) };
+        let b = unsafe { kestrel_rt_new_string(b"abc".as_ptr() as i64, 3) };
+        let c = unsafe { kestrel_rt_new_string(b"def".as_ptr() as i64, 3) };
+        assert_eq!(kestrel_rt_str_eq(a, b), 1);
+        assert_eq!(kestrel_rt_str_eq(a, c), 0);
+        kestrel_rt_str_release(a);
+        kestrel_rt_str_release(b);
+        kestrel_rt_str_release(c);
+    }
+
+    #[test]
+    fn say_functions_do_not_panic() {
+        kestrel_rt_say_int(42);
+        kestrel_rt_say_bool(1);
+        kestrel_rt_say_bool(0);
+        kestrel_rt_say_float(3.5);
+        let s = unsafe { kestrel_rt_new_string(b"ok".as_ptr() as i64, 2) };
+        kestrel_rt_say_string(s);
+        kestrel_rt_str_release(s);
     }
 }

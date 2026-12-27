@@ -484,11 +484,16 @@ fn define_function(
             }
             Instr::Return => {
                 let (v, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);
-                // Release string locals (they are owned). The returned value is already
-                // on the stack; if it's a string local we retained/owned it, so do not
-                // double-release by leaving locals as-is (we just skip releasing locals).
-                // Simple safe choice: don't release locals on return.
-                // (Temps on the stack were already consumed.)
+                // Release all string locals. The return value already owns its own ref
+                // (GetVar retains, PushStr/Concat produce owned refs), so this is safe
+                // even when returning a string local.
+                for (slot, ty) in local_tys.iter().enumerate().take(f.nlocals) {
+                    if *ty == Ty::Str {
+                        let val = builder.use_var(vars[slot]);
+                        let callee = module.declare_func_in_func(rt.str_release, builder.func);
+                        builder.ins().call(callee, &[val]);
+                    }
+                }
                 let _ = vty;
                 builder.ins().return_(&[v]);
                 terminated = true;

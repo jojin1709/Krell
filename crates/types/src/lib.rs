@@ -61,7 +61,7 @@ struct FnCtx {
 }
 
 struct Checker {
-    env: HashMap<String, Binding>,
+    scopes: Vec<HashMap<String, Binding>>,
     funcs: HashMap<String, Function>,
 }
 
@@ -72,7 +72,7 @@ impl Checker {
             funcs.insert(f.name.clone(), f.clone());
         }
         Checker {
-            env: HashMap::new(),
+            scopes: vec![HashMap::new()],
             funcs,
         }
     }
@@ -103,10 +103,31 @@ impl Checker {
         Ok(())
     }
 
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+    fn declare(&mut self, name: String, binding: Binding) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name, binding);
+        }
+    }
+    fn lookup(&self, name: &str) -> Option<&Binding> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(b) = scope.get(name) {
+                return Some(b);
+            }
+        }
+        None
+    }
+
     fn check_function(&mut self, f: &Function) -> Result<(), Diagnostic> {
-        self.env.clear();
+        self.scopes.clear();
+        self.scopes.push(HashMap::new());
         for (name, ty, _) in &f.params {
-            self.env.insert(
+            self.declare(
                 name.clone(),
                 Binding {
                     ty: Self::type_of_type_name(ty),
@@ -125,10 +146,12 @@ impl Checker {
     }
 
     fn check_block(&mut self, stmts: &[Stmt], ctx: &mut FnCtx) -> Result<Option<Type>, Diagnostic> {
+        self.push_scope();
         let mut last: Option<Type> = None;
         for s in stmts {
             last = self.check_stmt(s, ctx)?;
         }
+        self.pop_scope();
         Ok(last)
     }
 
@@ -136,7 +159,21 @@ impl Checker {
         match &s.kind {
             StmtKind::Let { name, expr } => {
                 let t = self.check_expr(expr)?;
-                self.env.insert(
+                if t == Type::None {
+                    return Err(diag(
+                        expr.span,
+                        "cannot bind a void value to a variable",
+                        "This expression does not produce a value.",
+                    ));
+                }
+                if self.scopes.last().is_some_and(|sc| sc.contains_key(name)) {
+                    return Err(diag(
+                        s.span,
+                        format!("variable '{}' is already declared in this scope", name),
+                        "Use a different name, or assign to the existing variable.",
+                    ));
+                }
+                self.declare(
                     name.clone(),
                     Binding {
                         ty: t,
@@ -147,7 +184,21 @@ impl Checker {
             }
             StmtKind::VarDecl { name, expr } => {
                 let t = self.check_expr(expr)?;
-                self.env.insert(
+                if t == Type::None {
+                    return Err(diag(
+                        expr.span,
+                        "cannot bind a void value to a variable",
+                        "This expression does not produce a value.",
+                    ));
+                }
+                if self.scopes.last().is_some_and(|sc| sc.contains_key(name)) {
+                    return Err(diag(
+                        s.span,
+                        format!("variable '{}' is already declared in this scope", name),
+                        "Use a different name, or assign to the existing variable.",
+                    ));
+                }
+                self.declare(
                     name.clone(),
                     Binding {
                         ty: t,
@@ -158,7 +209,7 @@ impl Checker {
             }
             StmtKind::Assign { name, expr } => {
                 let t = self.check_expr(expr)?;
-                let Some(b) = self.env.get(name) else {
+                let Some(b) = self.lookup(name) else {
                     return Err(diag(
                         s.span,
                         format!("unknown variable '{}'", name),
@@ -172,14 +223,15 @@ impl Checker {
                         "Use `var` instead of `let` if you need to change it.",
                     ));
                 }
-                if b.ty != t {
+                let bty = b.ty;
+                if bty != t {
                     return Err(diag(
                         expr.span,
                         format!(
                             "cannot assign {} to variable '{}' of type {}",
                             t.name(),
                             name,
-                            b.ty.name()
+                            bty.name()
                         ),
                         "Make sure the new value has the same type as the variable.",
                     ));
@@ -279,7 +331,7 @@ impl Checker {
             ExprKind::Str(_) => Ok(Type::String),
             ExprKind::Bool(_) => Ok(Type::Bool),
             ExprKind::Var(name) => {
-                if let Some(b) = self.env.get(name) {
+                if let Some(b) = self.lookup(name) {
                     return Ok(b.ty);
                 }
                 Err(diag(

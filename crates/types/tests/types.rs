@@ -88,3 +88,63 @@ fn unknown_function_reports_span() {
     assert_eq!(err.line, 1);
     assert!(err.col > 10);
 }
+
+#[test]
+fn rejects_assign_to_undeclared() {
+    let src = "fun main() { y = 5 }";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("unknown variable"));
+}
+
+#[test]
+fn rejects_binding_void() {
+    let src = "fun main() { let x = say(\"hi\") }";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("void"));
+}
+
+#[test]
+fn rejects_duplicate_variable_same_scope() {
+    let src = "fun main() { let x = 1 let x = 2 }";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("already declared"));
+}
+
+#[test]
+fn accepts_valid_control_flow() {
+    let src = r#"
+fun main() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+    if (i == 3) { say(i) } else { say(0) }
+    let f = 1.5 + 2.5
+    let b = 1 < 2
+}
+"#;
+    assert!(check_src(src).is_ok());
+}
+
+#[test]
+fn rejects_missing_main() {
+    let src = "fun f() -> int { return 1 }";
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("main"));
+}
+
+#[test]
+fn rejects_use_outside_block() {
+    let src = r#"
+fun main() {
+    if (true) {
+        let x = 1
+        say(x)
+    }
+    say(x)
+}
+"#;
+    let err = check_src(src).unwrap_err();
+    assert!(err.message.contains("unknown variable 'x'"));
+    assert_eq!(err.line, 7);
+}

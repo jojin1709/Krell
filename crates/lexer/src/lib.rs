@@ -401,4 +401,18 @@ mod tests {
         assert_eq!(err.line, 1);
         assert!(err.message.contains("unexpected character"));
     }
+
+    #[test]
+    fn arrow_and_comparison_operators() {
+        let tokens = lex("a -> b == c != d <= e >= f < g > h ! i").unwrap();
+        let kinds: Vec<TokenKind> = tokens.iter().map(|t| t.kind.clone()).collect();
+        assert!(kinds.contains(&TokenKind::Arrow));
+        assert!(kinds.contains(&TokenKind::EqEq));
+        assert!(kinds.contains(&TokenKind::NotEq));
+        assert!(kinds.contains(&TokenKind::LtEq));
+        assert!(kinds.contains(&TokenKind::GtEq));
+        assert!(kinds.contains(&TokenKind::Lt));
+        assert!(kinds.contains(&TokenKind::Gt));
+        assert!(kinds.contains(&TokenKind::Not));
+    }
 }

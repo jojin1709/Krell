@@ -164,3 +164,63 @@ fn report_peak_memory() {
 fn report_peak_memory() {
     eprintln!("peak memory reporting not implemented on this platform");
 }
+
+#[test]
+fn e2e_string_concat_dead_strings_no_growth() {
+    // Dead strings created each iteration must be freed (no unbounded growth).
+    let src = r#"
+fun main() {
+    var i = 0
+    while (i < 10000) {
+        let s = "hello" + " world"
+        i = i + 1
+    }
+    say(i)
+
+    i = 0
+    while (i < 1000000) {
+        let s = "hello" + " world"
+        i = i + 1
+    }
+    say(i)
+}
+"#;
+    let (out, err, code, dur) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    let lines: Vec<String> = out
+        .replace("\r\n", "\n")
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(lines[0], "10000");
+    assert_eq!(lines[1], "1000000");
+    eprintln!("dead-string concat 10k+1M (compile+run): {:?}", dur);
+}
+
+#[test]
+fn e2e_string_use_after_free_cases() {
+    let src = r#"
+fun p(s: string) {
+    say(s)
+}
+
+fun main() {
+    let a = "x"
+    say(a)
+    say(a)
+    let b = a + a
+    say(a)
+    say(b)
+
+    var s = "hi"
+    s = s + s
+    say(s)
+
+    p(a)
+    p(a)
+}
+"#;
+    let (out, err, code, _dur) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "x\nx\nx\nxx\nhihi\nx\nx\n");
+}

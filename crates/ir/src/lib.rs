@@ -67,7 +67,7 @@ pub struct Program {
 struct Lowerer {
     string_table: Vec<String>,
     string_index: HashMap<String, usize>,
-    env: HashMap<String, usize>,
+    scopes: Vec<HashMap<String, usize>>,
     known_strings: HashMap<String, Option<usize>>,
     types: HashMap<String, ValType>,
     func_ret: HashMap<String, ValType>,
@@ -82,7 +82,7 @@ impl Lowerer {
         Self {
             string_table: Vec::new(),
             string_index: HashMap::new(),
-            env: HashMap::new(),
+            scopes: vec![HashMap::new()],
             known_strings: HashMap::new(),
             types: HashMap::new(),
             func_ret: HashMap::new(),
@@ -91,6 +91,26 @@ impl Lowerer {
             instrs: Vec::new(),
             local_types: Vec::new(),
         }
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+    fn declare_name(&mut self, name: String, slot: usize) {
+        if let Some(s) = self.scopes.last_mut() {
+            s.insert(name, slot);
+        }
+    }
+    fn lookup_name(&self, name: &str) -> Option<usize> {
+        for s in self.scopes.iter().rev() {
+            if let Some(&v) = s.get(name) {
+                return Some(v);
+            }
+        }
+        None
     }
 
     fn intern(&mut self, s: &str) -> usize {
@@ -165,7 +185,8 @@ impl Lowerer {
     }
 
     fn lower_function(&mut self, f: &AstFunction) -> Result<FunctionInstr, String> {
-        self.env.clear();
+        self.scopes.clear();
+        self.scopes.push(HashMap::new());
         self.known_strings.clear();
         self.types.clear();
         self.instrs.clear();
@@ -182,16 +203,18 @@ impl Lowerer {
                 parser::TypeName::String => ValType::Str,
             };
             let slot = self.fresh_slot(vt);
-            self.env.insert(name.clone(), slot);
+            self.declare_name(name.clone(), slot);
             self.known_strings.insert(name.clone(), None);
             self.types.insert(name.clone(), vt);
             params.push(slot);
             param_types.push(vt);
         }
 
+        self.push_scope();
         for s in &f.body {
             self.lower_stmt(s)?;
         }
+        self.pop_scope();
 
         let ret = self.func_ret.get(&f.name).copied().unwrap_or(ValType::Void);
         let ends_with_return = matches!(
@@ -231,12 +254,12 @@ impl Lowerer {
         match &s.kind {
             StmtKind::Let { name, expr } | StmtKind::VarDecl { name, expr } => {
                 let (known, ty) = self.lower_expr(expr)?;
-                let slot = if let Some(&existing) = self.env.get(name) {
+                let slot = if let Some(existing) = self.lookup_name(name) {
                     existing
                 } else {
                     let vt = ty.unwrap_or(ValType::Int);
                     let slot = self.fresh_slot(vt);
-                    self.env.insert(name.clone(), slot);
+                    self.declare_name(name.clone(), slot);
                     slot
                 };
                 self.emit(Instr::SetVar(slot));
@@ -248,9 +271,8 @@ impl Lowerer {
             }
             StmtKind::Assign { name, expr } => {
                 let (known, ty) = self.lower_expr(expr)?;
-                let slot = *self
-                    .env
-                    .get(name)
+                let slot = self
+                    .lookup_name(name)
                     .ok_or_else(|| format!("internal error: unknown variable '{}'", name))?;
                 self.emit(Instr::SetVar(slot));
                 self.known_strings.insert(name.clone(), known);
@@ -275,17 +297,21 @@ impl Lowerer {
                 self.lower_expr(cond)?;
                 let jump_to_else = self.current();
                 self.emit(Instr::JumpIfFalse(usize::MAX));
+                self.push_scope();
                 for st in then {
                     self.lower_stmt(st)?;
                 }
+                self.pop_scope();
                 if let Some(else_stmts) = else_branch {
                     let jump_to_end = self.current();
                     self.emit(Instr::Jump(usize::MAX));
                     let else_target = self.current();
                     self.patch(jump_to_else, else_target);
+                    self.push_scope();
                     for st in else_stmts {
                         self.lower_stmt(st)?;
                     }
+                    self.pop_scope();
                     let end = self.current();
                     self.patch(jump_to_end, end);
                 } else {
@@ -300,9 +326,11 @@ impl Lowerer {
                 self.lower_expr(cond)?;
                 let jump_out = self.current();
                 self.emit(Instr::JumpIfFalse(usize::MAX));
+                self.push_scope();
                 for st in body {
                     self.lower_stmt(st)?;
                 }
+                self.pop_scope();
                 self.emit(Instr::Jump(start));
                 let end = self.current();
                 self.patch(jump_out, end);
@@ -343,9 +371,8 @@ impl Lowerer {
                 Ok((Some(idx), Some(ValType::Str)))
             }
             ExprKind::Var(name) => {
-                let slot = *self
-                    .env
-                    .get(name)
+                let slot = self
+                    .lookup_name(name)
                     .ok_or_else(|| format!("internal error: unknown variable '{}'", name))?;
                 self.emit(Instr::GetVar(slot));
                 let known = self.known_strings.get(name).cloned().flatten();

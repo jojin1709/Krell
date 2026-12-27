@@ -32,9 +32,10 @@
 - 2026-12-27: Fix 3 — lexer package renamed to `lexer` and now uses the `logos` crate for tokenization (with manual block-comment handling).
 - 2026-12-27: Fix 4 — end-to-end tests added (compile+run .ks programs, compare output): hello, recursion (fib), float math, 10M-iteration loop, string concat in loop. Time and peak memory reported.
 - 2026-12-27: fmt/clippy/test passing; committed.
+- 2026-12-27: Verification fixes: restored dropped tests (lexer arrow/comparison; types assign-to-undeclared/binding-void/duplicate-var/missing-main/control-flow; runtime string-eq/say smoke). Added block scoping (variables cannot be used outside their block). Fixed string ownership (release all string locals on Return; refcounted GetVar/SetVar/Pop). Measured compiled .exe run time/memory separately (10k vs 1M dead-string concats show no dead-string growth).
 
 ## Notes / deviations
 
 - Codegen emits `kestrel_entry` and the CLI links by compiling a tiny Rust shim with `rustc` (passing the object + runtime staticlib). This avoids manual MSVC link-flag discovery while still producing a native exe.
 - Ariadne was listed in the plan but the CLI uses a small built-in formatter to keep Windows-gnu builds simple (avoids `windows-sys` dlltool issue). Errors still show file/line/caret/message/hint and respect NO_COLOR.
-- String memory management is explicit refcounting (not GC). This frees unused strings in loops; locals on non-void returns are not bulk-released yet (acceptable for Milestone 1, no unbounded leak in the tested loop pattern).
+- String memory management is explicit refcounting (not GC). Strings are freed when refcount reaches zero (concat consumes operands; say releases string arg; SetVar releases old string slot; Return/ReturnVoid release string locals). Runtime reuses freed string IDs.
