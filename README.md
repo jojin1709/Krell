@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logo.jpg" width="120" height="120" alt="Kestrel Logo" />
+</p>
+
 <h1 align="center">Kestrel</h1>
 
 <p align="center"><em>A beginner-friendly, fast, memory-safe programming language that compiles to native code.</em></p>
