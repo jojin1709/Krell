@@ -1,19 +1,55 @@
 //! Kestrel runtime.
 //!
 //! Runtime support for compiled Kestrel programs.
-//! Int/float/bool are native Cranelift values; only strings are heap-managed
-//! by this runtime. Strings are reference-counted and freed when released.
+//! Int/float/bool are native Cranelift values (i64/f64/i64).
+//! Strings, structs, and arrays live in a single reference-counted `Store`.
+//! Handle `0` is permanently reserved as empty/null (`retain(0)` and
+//! `release(0)` are no-ops). Nested objects are released **iteratively**
+//! using an explicit work stack, never recursion.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
-struct StrEntry {
-    s: String,
+/// Kind codes passed across the C ABI (matches `ir::ValKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValKind {
+    Int,
+    Float,
+    Bool,
+    Heap,
+}
+
+impl ValKind {
+    fn from_i64(v: i64) -> Self {
+        match v {
+            1 => ValKind::Float,
+            2 => ValKind::Bool,
+            3 => ValKind::Heap,
+            _ => ValKind::Int,
+        }
+    }
+}
+
+struct StructMeta {
+    name: String,
+    field_names: Vec<String>,
+    field_kinds: Vec<ValKind>,
+}
+
+enum HeapObj {
+    Str(String),
+    Array { elem_kind: ValKind, items: Vec<i64> },
+    Struct { struct_id: usize, fields: Vec<i64> },
+}
+
+struct Entry {
+    obj: HeapObj,
     refs: i64,
 }
 
 struct Store {
-    strings: HashMap<i64, StrEntry>,
+    objects: HashMap<i64, Entry>,
+    struct_metas: Vec<StructMeta>,
     next: i64,
     free: Vec<i64>,
 }
@@ -21,47 +57,285 @@ struct Store {
 impl Store {
     fn new() -> Self {
         Self {
-            strings: HashMap::new(),
-            next: 1,
+            objects: HashMap::new(),
+            struct_metas: Vec::new(),
+            next: 1, // handle 0 is reserved as null/empty
             free: Vec::new(),
         }
     }
-    fn insert(&mut self, s: String) -> i64 {
+
+    fn insert(&mut self, obj: HeapObj) -> i64 {
         let id = self.free.pop().unwrap_or_else(|| {
             let id = self.next;
             self.next += 1;
             id
         });
-        self.strings.insert(id, StrEntry { s, refs: 1 });
+        self.objects.insert(id, Entry { obj, refs: 1 });
         id
     }
-    fn get(&self, id: i64) -> Option<String> {
-        self.strings.get(&id).map(|e| e.s.clone())
+
+    fn get_str(&self, id: i64) -> Option<String> {
+        match self.objects.get(&id)?.obj {
+            HeapObj::Str(ref s) => Some(s.clone()),
+            _ => None,
+        }
     }
+
     fn retain(&mut self, id: i64) {
-        if let Some(e) = self.strings.get_mut(&id) {
+        if id == 0 {
+            return;
+        }
+        if let Some(e) = self.objects.get_mut(&id) {
             e.refs += 1;
         }
     }
-    fn release(&mut self, id: i64) {
-        let mut should_remove = false;
-        if let Some(e) = self.strings.get_mut(&id) {
-            e.refs -= 1;
-            if e.refs <= 0 {
-                should_remove = true;
+
+    /// Iteratively decrement refcounts and free dead objects using an explicit
+    /// work stack so arbitrarily deep chains never overflow the call stack.
+    fn release(&mut self, root_id: i64) {
+        if root_id == 0 {
+            return;
+        }
+        let mut stack = vec![root_id];
+        while let Some(id) = stack.pop() {
+            if id == 0 {
+                continue;
+            }
+            let should_remove = match self.objects.get_mut(&id) {
+                Some(e) => {
+                    e.refs -= 1;
+                    e.refs <= 0
+                }
+                None => false,
+            };
+            if should_remove {
+                if let Some(entry) = self.objects.remove(&id) {
+                    self.free.push(id);
+                    match entry.obj {
+                        HeapObj::Str(_) => {}
+                        HeapObj::Array { elem_kind, items } => {
+                            if elem_kind == ValKind::Heap {
+                                for child in items {
+                                    if child != 0 {
+                                        stack.push(child);
+                                    }
+                                }
+                            }
+                        }
+                        HeapObj::Struct { struct_id, fields } => {
+                            if let Some(meta) = self.struct_metas.get(struct_id) {
+                                for (i, child) in fields.into_iter().enumerate() {
+                                    if meta.field_kinds.get(i) == Some(&ValKind::Heap) && child != 0
+                                    {
+                                        stack.push(child);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        if should_remove {
-            self.strings.remove(&id);
-            self.free.push(id);
+    }
+
+    fn register_struct(&mut self, id: usize, name: String, nfields: usize) {
+        if self.struct_metas.len() <= id {
+            self.struct_metas.resize_with(id + 1, || StructMeta {
+                name: String::new(),
+                field_names: Vec::new(),
+                field_kinds: Vec::new(),
+            });
+        }
+        self.struct_metas[id] = StructMeta {
+            name,
+            field_names: vec![String::new(); nfields],
+            field_kinds: vec![ValKind::Int; nfields],
+        };
+    }
+
+    fn register_struct_field(&mut self, id: usize, idx: usize, name: String, kind: ValKind) {
+        if let Some(meta) = self.struct_metas.get_mut(id) {
+            if idx < meta.field_names.len() {
+                meta.field_names[idx] = name;
+                meta.field_kinds[idx] = kind;
+            }
         }
     }
+
+    /// Iteratively format any heap object (string, array, struct) with cycle detection.
+    fn format_heap(&self, root_id: i64) -> String {
+        enum Frame {
+            Enter { id: i64, quote_str: bool },
+            Text(String),
+            Exit(i64),
+        }
+
+        let mut out = String::new();
+        let mut active = HashSet::new();
+        let mut stack = vec![Frame::Enter {
+            id: root_id,
+            quote_str: false,
+        }];
+
+        while let Some(frame) = stack.pop() {
+            match frame {
+                Frame::Text(t) => out.push_str(&t),
+                Frame::Exit(id) => {
+                    active.remove(&id);
+                }
+                Frame::Enter { id, quote_str } => {
+                    if id == 0 {
+                        out.push_str("<empty>");
+                        continue;
+                    }
+                    if active.contains(&id) {
+                        out.push_str("<cycle>");
+                        continue;
+                    }
+                    let Some(entry) = self.objects.get(&id) else {
+                        out.push_str("<invalid>");
+                        continue;
+                    };
+                    match &entry.obj {
+                        HeapObj::Str(s) => {
+                            if quote_str {
+                                out.push_str(&format!("{:?}", s));
+                            } else {
+                                out.push_str(s);
+                            }
+                        }
+                        HeapObj::Array { elem_kind, items } => {
+                            if items.is_empty() {
+                                out.push_str("[]");
+                                continue;
+                            }
+                            active.insert(id);
+                            stack.push(Frame::Exit(id));
+                            stack.push(Frame::Text("]".to_string()));
+                            for i in (0..items.len()).rev() {
+                                let raw = items[i];
+                                match elem_kind {
+                                    ValKind::Heap => stack.push(Frame::Enter {
+                                        id: raw,
+                                        quote_str: true,
+                                    }),
+                                    ValKind::Int => stack.push(Frame::Text(raw.to_string())),
+                                    ValKind::Float => {
+                                        let f = f64::from_bits(raw as u64);
+                                        stack.push(Frame::Text(format_float(f)));
+                                    }
+                                    ValKind::Bool => {
+                                        stack.push(Frame::Text(if raw != 0 {
+                                            "true".to_string()
+                                        } else {
+                                            "false".to_string()
+                                        }));
+                                    }
+                                }
+                                if i > 0 {
+                                    stack.push(Frame::Text(", ".to_string()));
+                                }
+                            }
+                            stack.push(Frame::Text("[".to_string()));
+                        }
+                        HeapObj::Struct { struct_id, fields } => {
+                            let meta = self.struct_metas.get(*struct_id);
+                            let name = meta
+                                .map(|m| m.name.as_str())
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or("struct");
+                            if fields.is_empty() {
+                                out.push_str(name);
+                                out.push_str(" {}");
+                                continue;
+                            }
+                            active.insert(id);
+                            stack.push(Frame::Exit(id));
+                            stack.push(Frame::Text(" }".to_string()));
+                            for i in (0..fields.len()).rev() {
+                                let raw = fields[i];
+                                let kind = meta
+                                    .and_then(|m| m.field_kinds.get(i).copied())
+                                    .unwrap_or(ValKind::Int);
+                                match kind {
+                                    ValKind::Heap => stack.push(Frame::Enter {
+                                        id: raw,
+                                        quote_str: true,
+                                    }),
+                                    ValKind::Int => stack.push(Frame::Text(raw.to_string())),
+                                    ValKind::Float => {
+                                        let f = f64::from_bits(raw as u64);
+                                        stack.push(Frame::Text(format_float(f)));
+                                    }
+                                    ValKind::Bool => {
+                                        stack.push(Frame::Text(if raw != 0 {
+                                            "true".to_string()
+                                        } else {
+                                            "false".to_string()
+                                        }));
+                                    }
+                                }
+                                let fname = meta
+                                    .and_then(|m| m.field_names.get(i))
+                                    .map(|s| s.as_str())
+                                    .unwrap_or("?");
+                                stack.push(Frame::Text(format!("{}: ", fname)));
+                                if i > 0 {
+                                    stack.push(Frame::Text(", ".to_string()));
+                                }
+                            }
+                            stack.push(Frame::Text(format!("{} {{ ", name)));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    fn live_count(&self) -> usize {
+        self.objects.len()
+    }
+}
+
+fn format_float(v: f64) -> String {
+    if v.fract() == 0.0 && v.is_finite() {
+        format!("{:.1}", v)
+    } else {
+        format!("{}", v)
+    }
+}
+
+fn format_div_zero_error(file: &str, line: i64) -> String {
+    format!(
+        "runtime error at {}:{}\n  division by zero is not allowed",
+        file, line
+    )
+}
+
+fn format_oob_error(file: &str, line: i64, idx: i64, len: i64) -> String {
+    format!(
+        "runtime error at {}:{}\n  index {} is out of bounds for array of length {}",
+        file, line, idx, len
+    )
+}
+
+/// # Safety
+/// If `ptr != 0` and `len > 0`, `ptr` must point to `len` valid bytes.
+unsafe fn read_utf8(ptr: i64, len: i64) -> String {
+    if ptr == 0 || len <= 0 {
+        return String::new();
+    }
+    let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
+    String::from_utf8_lossy(slice).into_owned()
 }
 
 fn store() -> &'static Mutex<Store> {
     static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
     STORE.get_or_init(|| Mutex::new(Store::new()))
 }
+
 fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
     match store().lock() {
         Ok(mut g) => f(&mut g),
@@ -72,49 +346,322 @@ fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
     }
 }
 
-/// # Safety
-/// ptr must point to len bytes.
-#[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_new_string(ptr: i64, len: i64) -> i64 {
-    if ptr == 0 || len <= 0 {
-        return with_store(|s| s.insert(String::new()));
-    }
-    let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
-    let s = String::from_utf8_lossy(slice).into_owned();
-    with_store(|st| st.insert(s))
-}
+// ---------- Reference counting ----------
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_retain(h: i64) {
+pub extern "C" fn kestrel_rt_retain(h: i64) {
     with_store(|s| s.retain(h));
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_release(h: i64) {
+pub extern "C" fn kestrel_rt_release(h: i64) {
     with_store(|s| s.release(h));
 }
 
 #[no_mangle]
+pub extern "C" fn kestrel_rt_str_retain(h: i64) {
+    kestrel_rt_retain(h);
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_str_release(h: i64) {
+    kestrel_rt_release(h);
+}
+
+// ---------- Strings ----------
+
+/// # Safety
+/// ptr must point to len bytes.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_new_string(ptr: i64, len: i64) -> i64 {
+    let s = unsafe { read_utf8(ptr, len) };
+    with_store(|st| st.insert(HeapObj::Str(s)))
+}
+
+#[no_mangle]
 pub extern "C" fn kestrel_rt_concat(a: i64, b: i64) -> i64 {
-    let sa = with_store(|s| s.get(a)).unwrap_or_default();
-    let sb = with_store(|s| s.get(b)).unwrap_or_default();
-    let out = with_store(|s| s.insert(format!("{}{}", sa, sb)));
-    // consume inputs
-    with_store(|s| s.release(a));
-    with_store(|s| s.release(b));
+    let (sa, sb) = with_store(|s| {
+        (
+            s.get_str(a).unwrap_or_default(),
+            s.get_str(b).unwrap_or_default(),
+        )
+    });
+    let out = with_store(|s| {
+        let id = s.insert(HeapObj::Str(format!("{}{}", sa, sb)));
+        // consume inputs
+        s.release(a);
+        s.release(b);
+        id
+    });
     out
 }
 
 #[no_mangle]
 pub extern "C" fn kestrel_rt_str_eq(a: i64, b: i64) -> i64 {
-    let sa = with_store(|s| s.get(a));
-    let sb = with_store(|s| s.get(b));
+    let (sa, sb) = with_store(|s| (s.get_str(a), s.get_str(b)));
     if sa == sb {
         1
     } else {
         0
     }
 }
+
+// ---------- Struct metadata & operations ----------
+
+/// # Safety
+/// `name_ptr` must point to `name_len` valid bytes.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_register_struct(
+    id: i64,
+    name_ptr: i64,
+    name_len: i64,
+    nfields: i64,
+) {
+    let name = unsafe { read_utf8(name_ptr, name_len) };
+    let n = nfields.max(0) as usize;
+    with_store(|s| s.register_struct(id.max(0) as usize, name, n));
+}
+
+/// # Safety
+/// `name_ptr` must point to `name_len` valid bytes.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_register_struct_field(
+    id: i64,
+    field_idx: i64,
+    name_ptr: i64,
+    name_len: i64,
+    kind: i64,
+) {
+    let name = unsafe { read_utf8(name_ptr, name_len) };
+    let k = ValKind::from_i64(kind);
+    with_store(|s| s.register_struct_field(id.max(0) as usize, field_idx.max(0) as usize, name, k));
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_struct_new(struct_id: i64, nfields: i64) -> i64 {
+    let n = nfields.max(0) as usize;
+    with_store(|s| {
+        s.insert(HeapObj::Struct {
+            struct_id: struct_id.max(0) as usize,
+            fields: vec![0; n],
+        })
+    })
+}
+
+/// Store an initial field value directly without releasing the old slot or `h`.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_struct_init_field(h: i64, offset: i64, val: i64) {
+    with_store(|s| {
+        if let Some(entry) = s.objects.get_mut(&h) {
+            if let HeapObj::Struct { fields, .. } = &mut entry.obj {
+                let idx = offset.max(0) as usize;
+                if idx < fields.len() {
+                    fields[idx] = val;
+                }
+            }
+        }
+    });
+}
+
+/// Read field at `offset` (retaining if `is_heap != 0`), then release `h`.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_struct_get(h: i64, offset: i64, is_heap: i64) -> i64 {
+    with_store(|s| {
+        let val = match s.objects.get(&h).map(|e| &e.obj) {
+            Some(HeapObj::Struct { fields, .. }) => {
+                fields.get(offset.max(0) as usize).copied().unwrap_or(0)
+            }
+            _ => 0,
+        };
+        if is_heap != 0 {
+            s.retain(val);
+        }
+        s.release(h);
+        val
+    })
+}
+
+/// Replace field at `offset` with `val` (consuming `val`), release old field
+/// if `is_heap != 0`, then release `h`.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_struct_set(h: i64, offset: i64, val: i64, is_heap: i64) {
+    with_store(|s| {
+        let mut old = 0i64;
+        if let Some(entry) = s.objects.get_mut(&h) {
+            if let HeapObj::Struct { fields, .. } = &mut entry.obj {
+                let idx = offset.max(0) as usize;
+                if idx < fields.len() {
+                    old = fields[idx];
+                    fields[idx] = val;
+                }
+            }
+        }
+        if is_heap != 0 {
+            s.release(old);
+        }
+        s.release(h);
+    });
+}
+
+// ---------- Array operations ----------
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_array_new(elem_kind: i64) -> i64 {
+    let k = ValKind::from_i64(elem_kind);
+    with_store(|s| {
+        s.insert(HeapObj::Array {
+            elem_kind: k,
+            items: Vec::new(),
+        })
+    })
+}
+
+/// Append `val` (consuming it) while constructing an array literal (does NOT release `h`).
+#[no_mangle]
+pub extern "C" fn kestrel_rt_array_push_init(h: i64, val: i64) {
+    with_store(|s| {
+        if let Some(entry) = s.objects.get_mut(&h) {
+            if let HeapObj::Array { items, .. } = &mut entry.obj {
+                items.push(val);
+            }
+        }
+    });
+}
+
+/// Append `val` (consuming it) and release the temporary array handle `h`.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_array_push(h: i64, val: i64) {
+    with_store(|s| {
+        if let Some(entry) = s.objects.get_mut(&h) {
+            if let HeapObj::Array { items, .. } = &mut entry.obj {
+                items.push(val);
+            }
+        }
+        s.release(h);
+    });
+}
+
+/// Return array length and release the temporary array handle `h`.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_array_len(h: i64) -> i64 {
+    with_store(|s| {
+        let len = match s.objects.get(&h).map(|e| &e.obj) {
+            Some(HeapObj::Array { items, .. }) => items.len() as i64,
+            _ => 0,
+        };
+        s.release(h);
+        len
+    })
+}
+
+/// Bounds-checked array read. Retains element if `elem_is_heap != 0`, releases `h`.
+///
+/// # Safety
+/// `file_ptr` must point to `file_len` valid bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_array_get(
+    h: i64,
+    idx: i64,
+    elem_is_heap: i64,
+    file_ptr: i64,
+    file_len: i64,
+    line: i64,
+) -> i64 {
+    let result = with_store(|s| {
+        let (len, val) = match s.objects.get(&h).map(|e| &e.obj) {
+            Some(HeapObj::Array { items, .. }) => {
+                let len = items.len() as i64;
+                if idx < 0 || idx >= len {
+                    (len, None)
+                } else {
+                    (len, Some(items[idx as usize]))
+                }
+            }
+            _ => (0, None),
+        };
+        match val {
+            Some(v) => {
+                if elem_is_heap != 0 {
+                    s.retain(v);
+                }
+                s.release(h);
+                Ok(v)
+            }
+            None => Err(len),
+        }
+    });
+    match result {
+        Ok(v) => v,
+        Err(len) => unsafe { kestrel_rt_panic_oob(file_ptr, file_len, line, idx, len) },
+    }
+}
+
+/// Bounds-checked array write. Consumes `val`, releases old element if heap, releases `h`.
+///
+/// # Safety
+/// `file_ptr` must point to `file_len` valid bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_array_set(
+    h: i64,
+    idx: i64,
+    val: i64,
+    elem_is_heap: i64,
+    file_ptr: i64,
+    file_len: i64,
+    line: i64,
+) {
+    let result = with_store(|s| {
+        let oob_len = match s.objects.get_mut(&h).map(|e| &mut e.obj) {
+            Some(HeapObj::Array { items, .. }) => {
+                let len = items.len() as i64;
+                if idx < 0 || idx >= len {
+                    Some(len)
+                } else {
+                    let old = items[idx as usize];
+                    items[idx as usize] = val;
+                    if elem_is_heap != 0 {
+                        s.release(old);
+                    }
+                    s.release(h);
+                    None
+                }
+            }
+            _ => Some(0),
+        };
+        oob_len
+    });
+    if let Some(len) = result {
+        unsafe { kestrel_rt_panic_oob(file_ptr, file_len, line, idx, len) };
+    }
+}
+
+// ---------- Runtime errors (friendly message, exit code 1, no crash) ----------
+
+/// # Safety
+/// `file_ptr` must point to `file_len` valid bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_panic_div_zero(file_ptr: i64, file_len: i64, line: i64) -> ! {
+    let file = unsafe { read_utf8(file_ptr, file_len) };
+    eprintln!("{}", format_div_zero_error(&file, line));
+    std::process::exit(1);
+}
+
+/// # Safety
+/// `file_ptr` must point to `file_len` valid bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_panic_oob(
+    file_ptr: i64,
+    file_len: i64,
+    line: i64,
+    idx: i64,
+    len: i64,
+) -> ! {
+    let file = unsafe { read_utf8(file_ptr, file_len) };
+    eprintln!("{}", format_oob_error(&file, line, idx, len));
+    std::process::exit(1);
+}
+
+// ---------- Printing ----------
 
 #[no_mangle]
 pub extern "C" fn kestrel_rt_say_int(v: i64) {
@@ -123,11 +670,7 @@ pub extern "C" fn kestrel_rt_say_int(v: i64) {
 
 #[no_mangle]
 pub extern "C" fn kestrel_rt_say_float(v: f64) {
-    if v.fract() == 0.0 && v.is_finite() {
-        println!("{:.1}", v);
-    } else {
-        println!("{}", v);
-    }
+    println!("{}", format_float(v));
 }
 
 #[no_mangle]
@@ -137,7 +680,13 @@ pub extern "C" fn kestrel_rt_say_bool(v: i64) {
 
 #[no_mangle]
 pub extern "C" fn kestrel_rt_say_string(h: i64) {
-    let s = with_store(|s| s.get(h)).unwrap_or_else(|| "<bad string>".to_string());
+    let s = with_store(|s| s.get_str(h)).unwrap_or_else(|| "<bad string>".to_string());
+    println!("{}", s);
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_say_heap(h: i64) {
+    let s = with_store(|s| s.format_heap(h));
     println!("{}", s);
 }
 
@@ -150,13 +699,12 @@ mod tests {
         let a = unsafe { kestrel_rt_new_string(b"Hello, ".as_ptr() as i64, 7) };
         let b = unsafe { kestrel_rt_new_string(b"Jojin".as_ptr() as i64, 5) };
         let c = kestrel_rt_concat(a, b);
-        let s = with_store(|st| st.get(c)).unwrap();
+        let s = with_store(|st| st.get_str(c)).unwrap();
         assert_eq!(s, "Hello, Jojin");
-        // concat consumed a and b
-        assert!(with_store(|st| st.get(a)).is_none());
-        assert!(with_store(|st| st.get(b)).is_none());
+        assert!(with_store(|st| st.get_str(a)).is_none());
+        assert!(with_store(|st| st.get_str(b)).is_none());
         kestrel_rt_str_release(c);
-        assert!(with_store(|st| st.get(c)).is_none());
+        assert!(with_store(|st| st.get_str(c)).is_none());
     }
 
     #[test]
@@ -164,10 +712,10 @@ mod tests {
         let a = unsafe { kestrel_rt_new_string(b"hi".as_ptr() as i64, 2) };
         kestrel_rt_str_retain(a);
         kestrel_rt_str_release(a);
-        let still = with_store(|st| st.get(a));
+        let still = with_store(|st| st.get_str(a));
         assert_eq!(still.as_deref(), Some("hi"));
         kestrel_rt_str_release(a);
-        let gone = with_store(|st| st.get(a));
+        let gone = with_store(|st| st.get_str(a));
         assert!(gone.is_none());
     }
 
@@ -192,5 +740,128 @@ mod tests {
         let s = unsafe { kestrel_rt_new_string(b"ok".as_ptr() as i64, 2) };
         kestrel_rt_say_string(s);
         kestrel_rt_str_release(s);
+    }
+
+    #[test]
+    fn m2_iterative_release_100k_deep_chain_reaches_zero() {
+        let mut st = Store::new();
+        st.register_struct(0, "Node".to_string(), 2);
+        st.register_struct_field(0, 0, "val".to_string(), ValKind::Int);
+        st.register_struct_field(0, 1, "next".to_string(), ValKind::Heap);
+
+        let depth = 100_000;
+        let mut cur = 0i64;
+        for i in 0..depth {
+            let children = st.insert(HeapObj::Array {
+                elem_kind: ValKind::Heap,
+                items: if cur == 0 { Vec::new() } else { vec![cur] },
+            });
+            let node = st.insert(HeapObj::Struct {
+                struct_id: 0,
+                fields: vec![i as i64, children],
+            });
+            cur = node;
+        }
+        assert_eq!(st.live_count(), depth * 2);
+        // Must free all 200,000 objects iteratively without overflowing the stack.
+        st.release(cur);
+        assert_eq!(st.live_count(), 0);
+    }
+
+    #[test]
+    fn m2_self_assign_and_array_element_self_assign() {
+        let mut st = Store::new();
+        let s = st.insert(HeapObj::Str("hello".to_string()));
+        let arr = st.insert(HeapObj::Array {
+            elem_kind: ValKind::Heap,
+            items: vec![s],
+        });
+
+        // Simulate `arr = arr`: retain before release.
+        st.retain(arr);
+        st.release(arr);
+        assert_eq!(st.live_count(), 2);
+
+        // Simulate `arr[0] = arr[0]`: retain element, swap, release old.
+        st.retain(arr);
+        let elem = match &st.objects.get(&arr).unwrap().obj {
+            HeapObj::Array { items, .. } => items[0],
+            _ => unreachable!(),
+        };
+        st.retain(elem);
+        st.release(arr);
+        // Set slot 0 with `elem`, release old.
+        let old = match &mut st.objects.get_mut(&arr).unwrap().obj {
+            HeapObj::Array { items, .. } => {
+                let o = items[0];
+                items[0] = elem;
+                o
+            }
+            _ => unreachable!(),
+        };
+        st.release(old);
+        assert_eq!(st.live_count(), 2);
+        assert_eq!(st.get_str(elem).as_deref(), Some("hello"));
+
+        st.release(arr);
+        assert_eq!(st.live_count(), 0);
+    }
+
+    #[test]
+    fn m2_say_formats_structs_arrays_and_cycles() {
+        let mut st = Store::new();
+        st.register_struct(0, "Point".to_string(), 2);
+        st.register_struct_field(0, 0, "x".to_string(), ValKind::Int);
+        st.register_struct_field(0, 1, "label".to_string(), ValKind::Heap);
+
+        let lbl = st.insert(HeapObj::Str("origin".to_string()));
+        let pt = st.insert(HeapObj::Struct {
+            struct_id: 0,
+            fields: vec![1, lbl],
+        });
+        assert_eq!(st.format_heap(pt), "Point { x: 1, label: \"origin\" }");
+
+        let arr = st.insert(HeapObj::Array {
+            elem_kind: ValKind::Int,
+            items: vec![1, 2, 3],
+        });
+        assert_eq!(st.format_heap(arr), "[1, 2, 3]");
+
+        // Create a deliberate cycle to confirm formatter never hangs/overflows.
+        let cyc = st.insert(HeapObj::Array {
+            elem_kind: ValKind::Heap,
+            items: Vec::new(),
+        });
+        st.retain(cyc);
+        if let Some(entry) = st.objects.get_mut(&cyc) {
+            if let HeapObj::Array { items, .. } = &mut entry.obj {
+                items.push(cyc);
+            }
+        }
+        assert_eq!(st.format_heap(cyc), "[<cycle>]");
+
+        st.release(pt);
+        st.release(arr);
+        // Break cycle before checking zero leak for non-cyclic objects.
+        if let Some(entry) = st.objects.get_mut(&cyc) {
+            if let HeapObj::Array { items, .. } = &mut entry.obj {
+                items.clear();
+            }
+        }
+        st.release(cyc);
+        st.release(cyc);
+        assert_eq!(st.live_count(), 0);
+    }
+
+    #[test]
+    fn m2_error_messages_include_file_and_line() {
+        let dz = format_div_zero_error("math.ks", 7);
+        assert!(dz.contains("math.ks:7"));
+        assert!(dz.contains("division by zero"));
+
+        let oob = format_oob_error("list.ks", 12, 5, 3);
+        assert!(oob.contains("list.ks:12"));
+        assert!(oob.contains("index 5"));
+        assert!(oob.contains("length 3"));
     }
 }
