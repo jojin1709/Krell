@@ -482,22 +482,29 @@ fun main() {
 - `or` fallback whose type does not match `T`.
 - `catch err { ... }` block that can fall through without exiting (`return`/`fail`/`break`/`continue`).
 
+- **No hidden exceptions** and **no heap allocation on the success path** for fallible results (including future `m[k]` map lookups).
+- `or` does not clash with any existing operator (Kestrel has no `||` operator).
+- `main` may be declared `fun main() -> !`: if it fails, the runtime prints the error message to `stderr` and exits with code `1`.
+- Ignoring a fallible result (`T !` or `!`) as a bare statement or passing it where `T` is expected is a compile error.
+- `expr or fallback` is **short-circuiting**: `fallback` is evaluated **only** when `expr` fails.
+
+#### Calling convention (zero-allocation success path)
+- Every fallible function `fun f(...) -> T !` (or `-> !`) receives a hidden last parameter `err_out: *mut i64` pointing to a caller-owned stack slot initialized to `0`.
+- **On success (`Ok`)**: leave `*err_out == 0` and return `T` directly in the normal return register (`rax` for `i64`/handle, `xmm0` for `f64`; void for `-> !`). Zero heap allocation occurs.
+- **On failure (`Err`)**: store the owned error `string` handle into `*err_out` (non-zero handle) and return a dummy `0` (`0.0` for `f64`) that the caller ignores.
+- Future map lookups `m[k]` use the exact same convention (`kestrel_rt_map_get(..., err_out: *mut i64) -> i64`).
+
 #### Runtime behaviour & memory ownership
-- Represented in the existing `thread_local! RefCell<Store>` slab as:
-  ```rust
-  HeapObj::Result {
-      is_ok: bool,
-      val_kind: ValKind,
-      value: i64, // on err, always ValKind::Heap pointing to a Str
-  }
-  ```
-- No new ABI return registers needed (still one `i64` handle).
-- **Iterative release**: when a `Result` refcount hits `0`, `release()` pushes `value` onto the explicit `Vec<i64>` stack if `!is_ok` or `val_kind == ValKind::Heap`.
-- `try` / `or` / `catch` consume the `Result` handle and transfer ownership of the inner `ok` value (or `err` string). On `try` error propagation, all heap locals in the current function are released before returning the error `Result`.
+- No `HeapObj::Result` allocation is needed on either path — only the error `string` itself is a normal refcounted handle when an error actually happens.
+- `try`: checks `err_slot != 0`; if set, releases all heap locals in the current function, writes `err_slot` into the caller's `err_out`, and returns immediately.
+- `or`: branches on `err_slot != 0`; on success uses `val` and skips `fallback`; on error releases `err_slot` and evaluates `fallback`.
+- `catch err { ... }`: branches on `err_slot != 0`; on error binds `err` (immutable `string`, owning `err_slot`), runs the exiting handler block, and releases `err` on exit.
+- `main() -> !`: `kestrel_entry` passes a stack `err_slot = 0` to `main`; if `err_slot != 0` on return, calls `kestrel_rt_panic_error(err_slot)` which prints the error to `stderr` and exits with code `1`.
 - `say()` on a fallible type is a compile error (caller must unwrap first).
 
 #### Tests
-- `divide` success/failure via `or`, `catch`, and `try` propagation across multiple functions.
+- `divide` success/failure via `or` (confirming `fallback` does **not** run on success), `catch`, and `try` propagation across multiple functions.
+- `fun main() -> !` exiting with code `1` and printing the error message to `stderr`.
 - Void-or-error `-> !` functions.
 - Heap value inside `T !` (e.g. `fun load() -> string !`, `-> [int] !`) verifying zero leaks on both `ok` and `err` paths with `KESTREL_CHECK_LEAKS=1`.
 - Compile errors: unhandled `T !` / `!`, `fail` outside fallible function, `try` outside fallible function, non-string `fail`, mismatched `or` type, falling through `catch`.

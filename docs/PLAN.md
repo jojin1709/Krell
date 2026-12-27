@@ -92,53 +92,30 @@ Design details live in `spec/grammar.md`. Build order:
    - [x] Add `examples/structs.ks` and `examples/arrays.ks`.
    - [x] Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all`, update `AGENTS.md`, `README.md`, commit, and push.
 
-### Milestone 3 — modules/imports, error handling, and maps (design only, awaiting OK)
+### Milestone 3 — errors, then maps, then imports
 
-Full specification lives in `spec/grammar.md` (Section 7). No compiler code written yet.
+Full specification lives in `spec/grammar.md` (Section 7).
+Work order: **1. Error handling → 2. Maps → 3. Modules/imports** (finish and test each end to end before starting the next).
 
-Build order:
+#### Stage 3.1 — Error handling (`T !`, `!`, `fail`, `try`, `or`, `catch`)
+- Calling convention: hidden last `err_out: *mut i64` parameter; **zero heap allocation on the success path** (`*err_out == 0`).
+- `main() -> !` supported (prints error to `stderr` and exits `1`).
+- `or` short-circuits (only evaluates `fallback` on error); no clash with any existing operator.
+- Ignoring a fallible result is a compile error.
+- [ ] `lexer`: add `fail`, `try`, `catch`, `or` keywords.
+- [ ] `parser`: add `TypeName::Fallible(Option<Box<TypeName>>)`, `StmtKind::Fail`, `ExprKind::Try`, `ExprKind::Or`, `ExprKind::Catch`.
+- [ ] `types`: enforce handling of all `T !` / `!` values, `fail`/`try` inside fallible functions only, `string` error payload, exiting `catch` block, `main() -> !`.
+- [ ] `ir`: add `FunctionInstr::is_fallible`, `Fail`, `CallFallible` + `err_slot` handling for `try`, short-circuit `or`, and `catch`.
+- [ ] `runtime`: add `kestrel_rt_panic_error(err_handle: i64) -> !`.
+- [ ] `codegen`: hidden `err_out: *mut i64` param on fallible functions, `kestrel_entry` support for `main() -> !`, `try`/`or`/`catch` lowering with full heap cleanup.
+- [ ] E2E tests (with `KESTREL_CHECK_LEAKS=1` + green MSVC CI).
 
-1. **`lexer`**
-   - [ ] Add keywords: `import`, `as`, `fail`, `try`, `catch`, `or`.
-   - [ ] Unit tests for new keywords and ensuring identifiers aren't split.
+#### Stage 3.2 — Maps (`map[K, V]`) — after 3.1 is complete
+- `m[k]` uses the same `err_out: *mut i64` convention (zero heap allocation on hit).
+- [ ] Implement across `parser`, `types`, `ir`, `runtime`, `codegen`, `cli`, and E2E tests.
 
-2. **`parser`**
-   - [ ] Add `ImportDecl { path, alias, span }` to `Program`.
-   - [ ] Extend `TypeName` with `Map(Box<TypeName>, Box<TypeName>)`, `Qualified(String, String)`, and `Fallible(Box<TypeName>)` (`T !` and `!`).
-   - [ ] Add `StmtKind::Fail { expr }`.
-   - [ ] Add `ExprKind::Try`, `ExprKind::Or`, `ExprKind::Catch`, `ExprKind::MapLit`, and module-qualified calls/struct literals (`mod.fn(...)`, `mod.Struct { ... }`).
-   - [ ] Parser tests: imports, `as` alias, `T !` / `!`, `fail`/`try`/`or`/`catch`, map literals, empty `{}`, malformed syntax errors.
-
-3. **Module loader (`cli` / workspace helper) & `types`**
-   - [ ] Resolve relative `import` paths from the importing file's directory; canonicalize paths.
-   - [ ] Detect **missing files**, **circular imports** (full chain `a.ks -> b.ks -> a.ks`), and **duplicate aliases**.
-   - [ ] Cache diamond imports (loaded/checked/lowered once).
-   - [ ] Check `T !` / `!`: force callers to handle via `try`, `or`, or `catch`; reject `fail`/`try` outside fallible functions; require `string` for `fail`; require exiting `catch` block; auto-wrap `return val` in `-> T !`.
-   - [ ] Check `map[K, V]`: allow only `int`/`bool`/`string` keys; reject `float`/struct/array/map keys; contextual empty `{}`; `m[k]` returns `V !`; check `len`/`has`/`remove`/`keys` and `for k in m`.
-   - [ ] Unit tests for every valid and invalid case (spanned diagnostics with hints).
-
-4. **`ir`**
-   - [ ] Mangle imported module symbols (`__mod<id>_<name>`) and register imported structs in `Program::structs`.
-   - [ ] Add `ValType::Result(Box<ValType>)` and `ValType::Map(Box<ValType>, Box<ValType>)`.
-   - [ ] Add instructions: `MakeOk`, `MakeErr`, `UnwrapOr`, `UnwrapTry`, `UnwrapCatch`, `NewMap`, `MapGet`, `MapSet`, `MapHas`, `MapRemove`, `MapLen`, `MapKeys`.
-   - [ ] Lower `for k in m` by snapshotting the map handle and `keys(m)` array once before looping.
-   - [ ] IR tests for symbol mangling, `try`/`or`/`catch` cleanup, and map lowering.
-
-5. **`runtime`**
-   - [ ] Add `HeapObj::Result` and `HeapObj::Map` (insertion-ordered `entries: Vec<(i64, i64)>` + `HashMap<MapKey, usize>`) to the `thread_local! RefCell<Store>` slab.
-   - [ ] Extend **iterative** `release()` to push heap children of `Result` and `Map` (both heap keys and heap values).
-   - [ ] Extend iterative cycle-safe `format_heap()` for `Map` (`{"k": v, ...}`).
-   - [ ] Runtime tests: `Result` ok/err ownership, `Map` insert/overwrite/remove/order/self-assign, iterative release of nested maps/results, live count == 0.
-
-6. **`codegen`**
-   - [ ] Lower `Result` and `Map` instructions and register imported struct metadata in `kestrel_entry`.
-   - [ ] Verify `try` error propagation releases all heap locals before returning the error `Result`.
-   - [ ] Add codegen verifier test covering `Result` and `Map` ops.
-
-7. **`cli` & end-to-end verification**
-   - [ ] Add `examples/modules/`, `examples/errors.ks`, and `examples/maps.ks`.
-   - [ ] E2E tests (with `KESTREL_CHECK_LEAKS=1` and `KESTREL_REPORT_PEAK_MEM=1`): imports, `as` alias, diamond import, missing file, circular import, `try`/`or`/`catch`/`fail`, `-> !`, maps, missing key, insertion order, mutating during `for-in`.
-   - [ ] Update `README.md`, `AGENTS.md`, run `fmt`/`clippy`/`test`, commit, push, and verify green Windows MSVC CI.
+#### Stage 3.3 — Modules / Imports (`import "..." [as alias]`) — after 3.2 is complete
+- [ ] Implement across `lexer`, `parser`, module loader/`types`, `ir`, `codegen`, `cli`, and E2E tests.
 
 ### Later (only on request)
 
