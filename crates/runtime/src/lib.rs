@@ -7,8 +7,8 @@
 //! `release(0)` are no-ops). Nested objects are released **iteratively**
 //! using an explicit work stack, never recursion.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::cell::RefCell;
+use std::collections::HashSet;
 
 /// Kind codes passed across the C ABI (matches `ir::ValKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,44 +48,74 @@ struct Entry {
 }
 
 struct Store {
-    objects: HashMap<i64, Entry>,
+    /// 1-indexed slab: slot `0` is permanently `None` (reserved as null/empty handle).
+    objects: Vec<Option<Entry>>,
     struct_metas: Vec<StructMeta>,
-    next: i64,
     free: Vec<i64>,
+    live: i64,
 }
 
 impl Store {
     fn new() -> Self {
         Self {
-            objects: HashMap::new(),
+            objects: vec![None], // handle 0 is reserved as null/empty
             struct_metas: Vec::new(),
-            next: 1, // handle 0 is reserved as null/empty
             free: Vec::new(),
+            live: 0,
         }
     }
 
+    #[inline]
+    fn slot_index(id: i64) -> Option<usize> {
+        if id <= 0 {
+            None
+        } else {
+            Some(id as usize)
+        }
+    }
+
+    #[inline]
+    fn get(&self, id: i64) -> Option<&Entry> {
+        let idx = Self::slot_index(id)?;
+        self.objects.get(idx)?.as_ref()
+    }
+
+    #[inline]
+    fn get_mut(&mut self, id: i64) -> Option<&mut Entry> {
+        let idx = Self::slot_index(id)?;
+        self.objects.get_mut(idx)?.as_mut()
+    }
+
     fn insert(&mut self, obj: HeapObj) -> i64 {
-        let id = self.free.pop().unwrap_or_else(|| {
-            let id = self.next;
-            self.next += 1;
-            id
-        });
-        self.objects.insert(id, Entry { obj, refs: 1 });
+        let entry = Entry { obj, refs: 1 };
+        self.live += 1;
+        if let Some(id) = self.free.pop() {
+            if let Some(slot) = self.objects.get_mut(id as usize) {
+                *slot = Some(entry);
+                return id;
+            }
+        }
+        let id = self.objects.len() as i64;
+        self.objects.push(Some(entry));
         id
     }
 
-    fn get_str(&self, id: i64) -> Option<String> {
-        match self.objects.get(&id)?.obj {
-            HeapObj::Str(ref s) => Some(s.clone()),
+    #[inline]
+    fn get_str_ref(&self, id: i64) -> Option<&str> {
+        match &self.get(id)?.obj {
+            HeapObj::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
+    #[cfg(test)]
+    fn get_str(&self, id: i64) -> Option<String> {
+        self.get_str_ref(id).map(|s| s.to_string())
+    }
+
+    #[inline]
     fn retain(&mut self, id: i64) {
-        if id == 0 {
-            return;
-        }
-        if let Some(e) = self.objects.get_mut(&id) {
+        if let Some(e) = self.get_mut(id) {
             e.refs += 1;
         }
     }
@@ -93,15 +123,15 @@ impl Store {
     /// Iteratively decrement refcounts and free dead objects using an explicit
     /// work stack so arbitrarily deep chains never overflow the call stack.
     fn release(&mut self, root_id: i64) {
-        if root_id == 0 {
+        if root_id <= 0 {
             return;
         }
         let mut stack = vec![root_id];
         while let Some(id) = stack.pop() {
-            if id == 0 {
+            let Some(idx) = Self::slot_index(id) else {
                 continue;
-            }
-            let should_remove = match self.objects.get_mut(&id) {
+            };
+            let should_remove = match self.objects.get_mut(idx).and_then(|s| s.as_mut()) {
                 Some(e) => {
                     e.refs -= 1;
                     e.refs <= 0
@@ -109,14 +139,15 @@ impl Store {
                 None => false,
             };
             if should_remove {
-                if let Some(entry) = self.objects.remove(&id) {
+                if let Some(entry) = self.objects[idx].take() {
+                    self.live -= 1;
                     self.free.push(id);
                     match entry.obj {
                         HeapObj::Str(_) => {}
                         HeapObj::Array { elem_kind, items } => {
                             if elem_kind == ValKind::Heap {
                                 for child in items {
-                                    if child != 0 {
+                                    if child > 0 {
                                         stack.push(child);
                                     }
                                 }
@@ -125,7 +156,7 @@ impl Store {
                         HeapObj::Struct { struct_id, fields } => {
                             if let Some(meta) = self.struct_metas.get(struct_id) {
                                 for (i, child) in fields.into_iter().enumerate() {
-                                    if meta.field_kinds.get(i) == Some(&ValKind::Heap) && child != 0
+                                    if meta.field_kinds.get(i) == Some(&ValKind::Heap) && child > 0
                                     {
                                         stack.push(child);
                                     }
@@ -192,7 +223,7 @@ impl Store {
                         out.push_str("<cycle>");
                         continue;
                     }
-                    let Some(entry) = self.objects.get(&id) else {
+                    let Some(entry) = self.get(id) else {
                         out.push_str("<invalid>");
                         continue;
                     };
@@ -293,9 +324,9 @@ impl Store {
         out
     }
 
-    #[cfg(test)]
+    #[inline]
     fn live_count(&self) -> usize {
-        self.objects.len()
+        self.live.max(0) as usize
     }
 }
 
@@ -338,19 +369,13 @@ unsafe fn read_utf8(ptr: i64, len: i64) -> String {
     String::from_utf8_lossy(slice).into_owned()
 }
 
-fn store() -> &'static Mutex<Store> {
-    static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
-    STORE.get_or_init(|| Mutex::new(Store::new()))
+thread_local! {
+    static STORE: RefCell<Store> = RefCell::new(Store::new());
 }
 
+#[inline]
 fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
-    match store().lock() {
-        Ok(mut g) => f(&mut g),
-        Err(poisoned) => {
-            let mut g = poisoned.into_inner();
-            f(&mut g)
-        }
-    }
+    STORE.with(|cell| f(&mut cell.borrow_mut()))
 }
 
 // ---------- Reference counting ----------
@@ -367,7 +392,7 @@ pub extern "C" fn kestrel_rt_release(h: i64) {
 
 #[no_mangle]
 pub extern "C" fn kestrel_rt_live_count() -> i64 {
-    with_store(|s| s.objects.len() as i64)
+    with_store(|s| s.live_count() as i64)
 }
 
 #[no_mangle]
@@ -392,30 +417,29 @@ pub unsafe extern "C" fn kestrel_rt_new_string(ptr: i64, len: i64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn kestrel_rt_concat(a: i64, b: i64) -> i64 {
-    let (sa, sb) = with_store(|s| {
-        (
-            s.get_str(a).unwrap_or_default(),
-            s.get_str(b).unwrap_or_default(),
-        )
-    });
-    let out = with_store(|s| {
-        let id = s.insert(HeapObj::Str(format!("{}{}", sa, sb)));
+    with_store(|s| {
+        let sa = s.get_str_ref(a).unwrap_or("");
+        let sb = s.get_str_ref(b).unwrap_or("");
+        let mut out = String::with_capacity(sa.len() + sb.len());
+        out.push_str(sa);
+        out.push_str(sb);
+        let id = s.insert(HeapObj::Str(out));
         // consume inputs
         s.release(a);
         s.release(b);
         id
-    });
-    out
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn kestrel_rt_str_eq(a: i64, b: i64) -> i64 {
-    let (sa, sb) = with_store(|s| (s.get_str(a), s.get_str(b)));
-    if sa == sb {
-        1
-    } else {
-        0
-    }
+    with_store(|s| {
+        if s.get_str_ref(a) == s.get_str_ref(b) {
+            1
+        } else {
+            0
+        }
+    })
 }
 
 // ---------- Struct metadata & operations ----------
@@ -464,7 +488,7 @@ pub extern "C" fn kestrel_rt_struct_new(struct_id: i64, nfields: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn kestrel_rt_struct_init_field(h: i64, offset: i64, val: i64) {
     with_store(|s| {
-        if let Some(entry) = s.objects.get_mut(&h) {
+        if let Some(entry) = s.get_mut(h) {
             if let HeapObj::Struct { fields, .. } = &mut entry.obj {
                 let idx = offset.max(0) as usize;
                 if idx < fields.len() {
@@ -479,7 +503,7 @@ pub extern "C" fn kestrel_rt_struct_init_field(h: i64, offset: i64, val: i64) {
 #[no_mangle]
 pub extern "C" fn kestrel_rt_struct_get(h: i64, offset: i64, is_heap: i64) -> i64 {
     with_store(|s| {
-        let val = match s.objects.get(&h).map(|e| &e.obj) {
+        let val = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Struct { fields, .. }) => {
                 fields.get(offset.max(0) as usize).copied().unwrap_or(0)
             }
@@ -499,7 +523,7 @@ pub extern "C" fn kestrel_rt_struct_get(h: i64, offset: i64, is_heap: i64) -> i6
 pub extern "C" fn kestrel_rt_struct_set(h: i64, offset: i64, val: i64, is_heap: i64) {
     with_store(|s| {
         let mut old = 0i64;
-        if let Some(entry) = s.objects.get_mut(&h) {
+        if let Some(entry) = s.get_mut(h) {
             if let HeapObj::Struct { fields, .. } = &mut entry.obj {
                 let idx = offset.max(0) as usize;
                 if idx < fields.len() {
@@ -532,7 +556,7 @@ pub extern "C" fn kestrel_rt_array_new(elem_kind: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn kestrel_rt_array_push_init(h: i64, val: i64) {
     with_store(|s| {
-        if let Some(entry) = s.objects.get_mut(&h) {
+        if let Some(entry) = s.get_mut(h) {
             if let HeapObj::Array { items, .. } = &mut entry.obj {
                 items.push(val);
             }
@@ -544,7 +568,7 @@ pub extern "C" fn kestrel_rt_array_push_init(h: i64, val: i64) {
 #[no_mangle]
 pub extern "C" fn kestrel_rt_array_push(h: i64, val: i64) {
     with_store(|s| {
-        if let Some(entry) = s.objects.get_mut(&h) {
+        if let Some(entry) = s.get_mut(h) {
             if let HeapObj::Array { items, .. } = &mut entry.obj {
                 items.push(val);
             }
@@ -557,7 +581,7 @@ pub extern "C" fn kestrel_rt_array_push(h: i64, val: i64) {
 #[no_mangle]
 pub extern "C" fn kestrel_rt_array_len(h: i64) -> i64 {
     with_store(|s| {
-        let len = match s.objects.get(&h).map(|e| &e.obj) {
+        let len = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Array { items, .. }) => items.len() as i64,
             _ => 0,
         };
@@ -580,7 +604,7 @@ pub unsafe extern "C" fn kestrel_rt_array_get(
     line: i64,
 ) -> i64 {
     let result = with_store(|s| {
-        let (len, val) = match s.objects.get(&h).map(|e| &e.obj) {
+        let (len, val) = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Array { items, .. }) => {
                 let len = items.len() as i64;
                 if idx < 0 || idx >= len {
@@ -622,25 +646,22 @@ pub unsafe extern "C" fn kestrel_rt_array_set(
     file_len: i64,
     line: i64,
 ) {
-    let result = with_store(|s| {
-        let oob_len = match s.objects.get_mut(&h).map(|e| &mut e.obj) {
-            Some(HeapObj::Array { items, .. }) => {
-                let len = items.len() as i64;
-                if idx < 0 || idx >= len {
-                    Some(len)
-                } else {
-                    let old = items[idx as usize];
-                    items[idx as usize] = val;
-                    if elem_is_heap != 0 {
-                        s.release(old);
-                    }
-                    s.release(h);
-                    None
+    let result = with_store(|s| match s.get_mut(h).map(|e| &mut e.obj) {
+        Some(HeapObj::Array { items, .. }) => {
+            let len = items.len() as i64;
+            if idx < 0 || idx >= len {
+                Some(len)
+            } else {
+                let old = items[idx as usize];
+                items[idx as usize] = val;
+                if elem_is_heap != 0 {
+                    s.release(old);
                 }
+                s.release(h);
+                None
             }
-            _ => Some(0),
-        };
-        oob_len
+        }
+        _ => Some(0),
     });
     if let Some(len) = result {
         unsafe { kestrel_rt_panic_oob(file_ptr, file_len, line, idx, len) };
@@ -701,8 +722,7 @@ pub extern "C" fn kestrel_rt_say_bool(v: i64) {
 
 #[no_mangle]
 pub extern "C" fn kestrel_rt_say_string(h: i64) {
-    let s = with_store(|s| s.get_str(h)).unwrap_or_else(|| "<bad string>".to_string());
-    println!("{}", s);
+    with_store(|s| println!("{}", s.get_str_ref(h).unwrap_or("<bad string>")));
 }
 
 #[no_mangle]
@@ -805,14 +825,14 @@ mod tests {
 
         // Simulate `arr[0] = arr[0]`: retain element, swap, release old.
         st.retain(arr);
-        let elem = match &st.objects.get(&arr).unwrap().obj {
+        let elem = match &st.get(arr).unwrap().obj {
             HeapObj::Array { items, .. } => items[0],
             _ => unreachable!(),
         };
         st.retain(elem);
         st.release(arr);
         // Set slot 0 with `elem`, release old.
-        let old = match &mut st.objects.get_mut(&arr).unwrap().obj {
+        let old = match &mut st.get_mut(arr).unwrap().obj {
             HeapObj::Array { items, .. } => {
                 let o = items[0];
                 items[0] = elem;
@@ -854,7 +874,7 @@ mod tests {
             items: Vec::new(),
         });
         st.retain(cyc);
-        if let Some(entry) = st.objects.get_mut(&cyc) {
+        if let Some(entry) = st.get_mut(cyc) {
             if let HeapObj::Array { items, .. } = &mut entry.obj {
                 items.push(cyc);
             }
@@ -864,7 +884,7 @@ mod tests {
         st.release(pt);
         st.release(arr);
         // Break cycle before checking zero leak for non-cyclic objects.
-        if let Some(entry) = st.objects.get_mut(&cyc) {
+        if let Some(entry) = st.get_mut(cyc) {
             if let HeapObj::Array { items, .. } = &mut entry.obj {
                 items.clear();
             }
