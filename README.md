@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/logo.jpg" width="120" height="120" alt="Kestrel Logo" />
+  <img src="docs/assets/emblem.svg" width="108" height="108" alt="Kestrel Logo" />
 </p>
 
 <h1 align="center">Kestrel</h1>
