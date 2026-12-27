@@ -1,8 +1,9 @@
-# Kestrel Language Specification (Milestone 1 + Milestone 2 Design)
+# Kestrel Language Specification (Milestone 1 + Milestone 2 + Milestone 3 Design)
 
 Status:
 - **Milestone 1** — implemented (lexer, parser, type checker, IR, Cranelift codegen, refcounted string runtime, CLI `new`/`check`/`build`/`run`).
-- **Milestone 2** — **Design only (awaiting approval)** — structs and arrays only.
+- **Milestone 2** — implemented (structs, arrays, `for-in`, `else if`, `break`/`continue`, iterative refcounting, cycle-safe `say()`, checked OOB/div-zero errors, `thread_local!` slab store, Windows MSVC CI green).
+- **Milestone 3** — **Design only (awaiting approval)** — modules/imports, explicit error handling, and maps.
 
 ## 1. Design goals
 
@@ -23,6 +24,7 @@ Status:
 | Keywords | `fun`, `let`, `var`, `if`, `else`, `while`, `return` |
 | M2 Keywords | `struct`, `for`, `in` |
 | Control Keywords | `break`, `continue` |
+| M3 Keywords | `import`, `as`, `fail`, `try`, `catch`, `or` |
 | Type names | `int`, `float`, `bool`, `string` (also keywords in type position) |
 | Integer literal | `[0-9]+` |
 | Float literal | `[0-9]+ '.' [0-9]+` |
@@ -35,14 +37,15 @@ No semicolons anywhere. Statements are separated by whitespace/newlines.
 ## 3. Grammar (EBNF)
 
 ```ebnf
-program        := top-level*
+program        := import_decl* top-level*
+import_decl    := "import" STRING [ "as" IDENT ]
 top-level      := function | struct_def
 
 struct_def     := "struct" IDENT "{" [ struct_field ("," struct_field)* ","? ] "}"
 struct_field   := IDENT ":" type
 
 function       := "fun" IDENT "(" [ param ("," param)* ] ")"
-                  [ "->" type ]
+                  [ "->" ( type [ "!" ] | "!" ) ]
                   block
 
 param          := IDENT ":" type
@@ -57,33 +60,39 @@ statement      := "let" IDENT [ ":" type ] "=" expr
                 | "break"
                 | "continue"
                 | "return" [ expr ]
+                | "fail" expr
                 | lvalue "=" expr
                 | expr                       // expression statement
 
 lvalue         := IDENT ( "." IDENT | "[" expr "]" )*
 
 type           := "int" | "float" | "bool" | "string"
-                | IDENT                      // declared struct type
+                | [ IDENT "." ] IDENT        // declared struct type (optional module alias)
                 | "[" type "]"               // array type
+                | "map" "[" type "," type "]" // map type (M3)
 
-expr           := comparison
+expr           := error_handle
+error_handle   := comparison ( "or" error_handle | "catch" IDENT block )?
 comparison     := additive ( ("==" | "!=" | "<" | "<=" | ">" | ">=") additive )?
 additive       := multiplicative ( ("+" | "-") multiplicative )*
 multiplicative := unary ( ("*" | "/" | "%") unary )*
-unary          := ("-" | "!") unary | postfix
+unary          := ("-" | "!" | "try") unary | postfix
 postfix        := primary ( "(" [ expr ("," expr)* ] ")"
                           | "." IDENT
                           | "[" expr "]" )*
 primary        := INT | FLOAT | STRING | "true" | "false"
                 | struct_lit
                 | array_lit
+                | map_lit
                 | IDENT
                 | "(" expr ")"
 
-struct_lit     := IDENT "{" [ field_init ("," field_init)* ","? ] "}"
+struct_lit     := [ IDENT "." ] IDENT "{" [ field_init ("," field_init)* ","? ] "}"
 field_init     := IDENT ":" expr
 
 array_lit      := "[" [ expr ("," expr)* ","? ] "]"
+map_lit        := "{" [ map_entry ("," map_entry)* ","? ] "}"
+map_entry      := expr ":" expr
 ```
 
 Notes on grammar disambiguation:
@@ -351,3 +360,221 @@ source file and line number, then exits cleanly with code `1`:
 To support this, codegen embeds the source filename as a read-only data symbol
 and IR carries a `line: usize` alongside instructions (parallel `lines: Vec<usize>`
 in `FunctionInstr`).
+
+---
+
+## 7. Milestone 3 Design — Modules, Error Handling, and Maps (awaiting approval)
+
+### 7.1 Modules / Imports
+
+#### Example code
+
+```kestrel
+// math.ks
+struct Vec2 {
+    x: int,
+    y: int,
+}
+
+fun add(a: int, b: int) -> int {
+    return a + b
+}
+```
+
+```kestrel
+// main.ks
+import "math.ks"
+import "utils/strings.ks" as str
+
+fun main() {
+    let v = math.Vec2 { x: 2, y: 3 }
+    say(math.add(v.x, v.y))
+    say(str.shout("ready"))
+}
+```
+
+#### Rules
+- Imports appear only at the top of a file and are resolved relative to the **importing file's directory**.
+- Default alias is the file stem (`"math.ks"` → `math`, `"utils/strings.ks"` → `strings`). `as IDENT` overrides the alias.
+- Module-qualified access: `mod.fn(...)` and `mod.Struct { ... }` / `mod.Struct`.
+- All top-level `fun` and `struct` declarations in an imported file are accessible under its alias (visibility modifiers like `pub` are out of scope for M3).
+- Only the entry file's `main()` runs; imported files may omit `main()` (if present, it is not invoked).
+- **Diamond imports** (A imports B and C; both B and C import D) compile D **once**, cached by canonical path.
+
+#### Compile errors
+- **Missing file**: points at the `import` string literal with the resolved path and hint.
+- **Circular import**: DFS `loading_stack` detects cycles and prints the full chain (`a.ks -> b.ks -> a.ks`).
+- **Duplicate alias or duplicate import** in the same file.
+- **Unknown module alias** or **unknown function/struct** in an imported module.
+
+#### Runtime behaviour & memory ownership
+- Zero runtime import cost: everything is statically resolved and compiled into one native `.exe` with mangled internal names (`__mod<id>_<name>`).
+- Struct metadata for imported structs is registered in `kestrel_entry` alongside entry-file structs.
+- Ownership ABI is identical to single-file programs (caller passes owned handles; callee releases locals on return).
+
+#### Tests
+- Basic import, `as` alias, nested subdirectory import, imported struct creation/field mutation.
+- Diamond import (no duplicate symbol/metadata errors).
+- Missing file error, circular import error (`a -> b -> a` and 3-file cycle), duplicate alias error, unknown member error.
+- E2E with `KESTREL_CHECK_LEAKS=1`.
+
+---
+
+### 7.2 Error Handling (Explicit, No Hidden Exceptions)
+
+Errors are **visible in function return types** (`T !` or `!` for void-or-error) and carry a `string` error message in Milestone 3. There are no hidden exceptions and no stack unwinding.
+
+#### Example code
+
+```kestrel
+fun divide(a: int, b: int) -> int ! {
+    if (b == 0) {
+        fail "cannot divide by zero"
+    }
+    return a / b
+}
+
+fun safe_ratio(a: int, b: int) -> int ! {
+    let q = try divide(a, b)      // propagates error to caller
+    return q * 2
+}
+
+fun save_item(name: string) -> ! {
+    if (name == "") {
+        fail "name cannot be empty"
+    }
+}
+
+fun main() {
+    // 1. Inline fallback with `or`
+    let x = divide(10, 0) or 0
+    say(x)
+
+    // 2. Explicit handler block with `catch err { ... }`
+    let y = divide(10, 2) catch err {
+        say("oops: " + err)
+        return
+    }
+    say(y)
+
+    // 3. Handling a void-or-error (`!`) call
+    save_item("note") catch err {
+        say("save failed: " + err)
+        return
+    }
+}
+```
+
+#### Rules
+- `-> T !` means "returns `T` on success, or fails with a `string` error".
+- `-> !` means "returns nothing on success, or fails with a `string` error".
+- `fail expr` requires `expr: string` and is allowed only inside a function returning `T !` or `!`.
+- `try expr` unwraps `T !` → `T` (or `!` → void) on success, and immediately returns the error to the caller on failure. Allowed only inside a function returning `U !` or `!`.
+- `expr or fallback` unwraps `T !` → `T`, evaluating `fallback` (must have type `T`) only if `expr` failed.
+- `expr catch err { ... }` unwraps `T !` → `T` (or `!` → void); on error, binds `err: string` (immutable, scoped to the block) and runs the block, which **must** end with `return`, `fail`, `break`, or `continue`.
+- Returning a plain `T` inside a `-> T !` function automatically wraps it as `Ok(value)`.
+
+#### Compile errors
+- Using a `T !` value directly where `T` is expected (e.g. `say(divide(10, 2))` or `divide(10, 2) + 1`).
+- Discarding a `T !` or `!` call result as a bare statement without `try`, `or`, or `catch`.
+- Using `fail` or `try` inside a function whose return type does not end with `!`.
+- `fail` with a non-`string` expression.
+- `or` fallback whose type does not match `T`.
+- `catch err { ... }` block that can fall through without exiting (`return`/`fail`/`break`/`continue`).
+
+#### Runtime behaviour & memory ownership
+- Represented in the existing `thread_local! RefCell<Store>` slab as:
+  ```rust
+  HeapObj::Result {
+      is_ok: bool,
+      val_kind: ValKind,
+      value: i64, // on err, always ValKind::Heap pointing to a Str
+  }
+  ```
+- No new ABI return registers needed (still one `i64` handle).
+- **Iterative release**: when a `Result` refcount hits `0`, `release()` pushes `value` onto the explicit `Vec<i64>` stack if `!is_ok` or `val_kind == ValKind::Heap`.
+- `try` / `or` / `catch` consume the `Result` handle and transfer ownership of the inner `ok` value (or `err` string). On `try` error propagation, all heap locals in the current function are released before returning the error `Result`.
+- `say()` on a fallible type is a compile error (caller must unwrap first).
+
+#### Tests
+- `divide` success/failure via `or`, `catch`, and `try` propagation across multiple functions.
+- Void-or-error `-> !` functions.
+- Heap value inside `T !` (e.g. `fun load() -> string !`, `-> [int] !`) verifying zero leaks on both `ok` and `err` paths with `KESTREL_CHECK_LEAKS=1`.
+- Compile errors: unhandled `T !` / `!`, `fail` outside fallible function, `try` outside fallible function, non-string `fail`, mismatched `or` type, falling through `catch`.
+
+---
+
+### 7.3 Maps
+
+#### Example code
+
+```kestrel
+fun main() {
+    let scores = { "alice": 10, "bob": 20 }
+    scores["carol"] = 30
+    scores["alice"] = 15
+
+    say(len(scores))             // 3
+    say(has(scores, "bob"))      // true
+    say(scores)                  // {"alice": 15, "bob": 20, "carol": 30}
+
+    // Missing key returns V ! (must be handled explicitly)
+    let bob = scores["bob"] or 0
+    let missing = scores["dave"] or -1
+    say(bob)                     // 20
+    say(missing)                 // -1
+
+    // Iteration order is guaranteed insertion order
+    for name in scores {
+        say(name)
+    }
+
+    let ks = keys(scores)
+    say(ks)                      // ["alice", "bob", "carol"]
+
+    let removed = remove(scores, "bob")
+    say(removed)                 // true
+
+    let empty: map[string, int] = {}
+    empty["x"] = 1
+}
+```
+
+#### Rules
+- Type syntax: `map[K, V]`.
+- **Allowed key types (`K`)**: `int`, `bool`, and `string` (exact equality, deterministic hashing).
+  - `float`, `struct`, `[T]`, `map`, and `T !` keys are **compile errors** in Milestone 3.
+- **Value types (`V`)**: any non-void, non-fallible type (`int`, `float`, `bool`, `string`, `struct`, `[T]`, nested `map`).
+- Empty literal `{}` requires an expected type annotation or context (just like `[]`).
+- **Missing key behaviour**: reading `m[k]` returns **`V !`** (error string `"key not found"`), integrating directly with Section 7.2 (`or`, `catch`, `try`). Never crashes and never silently fabricates a zero value.
+- Writing `m[k] = v` inserts or overwrites (allowed through both `let` and `var` bindings and parameters, matching M2).
+- **Iteration order**: **insertion order**. Updating an existing key preserves its position; `remove(m, k)` removes it from the order.
+- Builtins:
+  - `len(m) -> int` (reuses `len`)
+  - `has(m, k) -> bool`
+  - `remove(m, k) -> bool` (returns `true` if key existed and was removed)
+  - `keys(m) -> [K]` (returns a new array of keys in insertion order)
+- `for k in m { ... }` iterates over keys (`k: K`, immutable, scoped to body) in insertion order, snapshotting the map handle and key array once before the loop.
+- `say(m)` prints `{"k": v, ...}` using the iterative cycle-safe formatter (`<cycle>` on cycles, strings quoted).
+
+#### Compile errors
+- Disallowed key type (`map[float, int]`, `map[Point, int]`, `map[[int], int]`).
+- Empty `{}` without a known expected type.
+- Mismatched key or value types in literal, read, write, `has`, or `remove`.
+- Using `m[k]` directly where `V` is expected (without `or`, `catch`, or `try`).
+
+#### Runtime behaviour & memory ownership
+- Stored in the unified `thread_local! RefCell<Store>` slab as `HeapObj::Map { key_kind, val_kind, entries: Vec<(i64, i64)>, index: HashMap<MapKey, usize> }`.
+- Shared reference semantics (assigning `let b = a` shares the same map).
+- Overwriting `m[k] = v` consumes `v` and releases the old value if `val_kind == ValKind::Heap`.
+- `remove(m, k)` releases both the removed key (if heap) and value (if heap).
+- Self-assignment `m[k] = (m[k] or fallback)` retains on read before releasing on write.
+- **Iterative release**: when a map's refcount hits `0`, `release()` pushes all heap-typed keys and values onto the explicit `Vec<i64>` work stack.
+
+#### Tests
+- Literal, empty `{}` with annotation, insert/overwrite, `len`, `has`, `remove`, `keys`, insertion-order `for-in`.
+- Missing key handled via `or`, `catch`, and `try`.
+- Nested maps (`map[string, [int]]`, `map[string, Point]`), aliasing, `say()` formatting + cycle detection.
+- Mutating map during `for-in` (snapshot prevents UAF / infinite loop).
+- Compile errors: invalid key types, empty `{}` without type, unhandled `m[k]`, type mismatches.
+- E2E with `KESTREL_CHECK_LEAKS=1` (zero live heap objects at exit).

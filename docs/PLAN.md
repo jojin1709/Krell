@@ -92,9 +92,57 @@ Design details live in `spec/grammar.md`. Build order:
    - [x] Add `examples/structs.ks` and `examples/arrays.ks`.
    - [x] Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all`, update `AGENTS.md`, `README.md`, commit, and push.
 
+### Milestone 3 — modules/imports, error handling, and maps (design only, awaiting OK)
+
+Full specification lives in `spec/grammar.md` (Section 7). No compiler code written yet.
+
+Build order:
+
+1. **`lexer`**
+   - [ ] Add keywords: `import`, `as`, `fail`, `try`, `catch`, `or`.
+   - [ ] Unit tests for new keywords and ensuring identifiers aren't split.
+
+2. **`parser`**
+   - [ ] Add `ImportDecl { path, alias, span }` to `Program`.
+   - [ ] Extend `TypeName` with `Map(Box<TypeName>, Box<TypeName>)`, `Qualified(String, String)`, and `Fallible(Box<TypeName>)` (`T !` and `!`).
+   - [ ] Add `StmtKind::Fail { expr }`.
+   - [ ] Add `ExprKind::Try`, `ExprKind::Or`, `ExprKind::Catch`, `ExprKind::MapLit`, and module-qualified calls/struct literals (`mod.fn(...)`, `mod.Struct { ... }`).
+   - [ ] Parser tests: imports, `as` alias, `T !` / `!`, `fail`/`try`/`or`/`catch`, map literals, empty `{}`, malformed syntax errors.
+
+3. **Module loader (`cli` / workspace helper) & `types`**
+   - [ ] Resolve relative `import` paths from the importing file's directory; canonicalize paths.
+   - [ ] Detect **missing files**, **circular imports** (full chain `a.ks -> b.ks -> a.ks`), and **duplicate aliases**.
+   - [ ] Cache diamond imports (loaded/checked/lowered once).
+   - [ ] Check `T !` / `!`: force callers to handle via `try`, `or`, or `catch`; reject `fail`/`try` outside fallible functions; require `string` for `fail`; require exiting `catch` block; auto-wrap `return val` in `-> T !`.
+   - [ ] Check `map[K, V]`: allow only `int`/`bool`/`string` keys; reject `float`/struct/array/map keys; contextual empty `{}`; `m[k]` returns `V !`; check `len`/`has`/`remove`/`keys` and `for k in m`.
+   - [ ] Unit tests for every valid and invalid case (spanned diagnostics with hints).
+
+4. **`ir`**
+   - [ ] Mangle imported module symbols (`__mod<id>_<name>`) and register imported structs in `Program::structs`.
+   - [ ] Add `ValType::Result(Box<ValType>)` and `ValType::Map(Box<ValType>, Box<ValType>)`.
+   - [ ] Add instructions: `MakeOk`, `MakeErr`, `UnwrapOr`, `UnwrapTry`, `UnwrapCatch`, `NewMap`, `MapGet`, `MapSet`, `MapHas`, `MapRemove`, `MapLen`, `MapKeys`.
+   - [ ] Lower `for k in m` by snapshotting the map handle and `keys(m)` array once before looping.
+   - [ ] IR tests for symbol mangling, `try`/`or`/`catch` cleanup, and map lowering.
+
+5. **`runtime`**
+   - [ ] Add `HeapObj::Result` and `HeapObj::Map` (insertion-ordered `entries: Vec<(i64, i64)>` + `HashMap<MapKey, usize>`) to the `thread_local! RefCell<Store>` slab.
+   - [ ] Extend **iterative** `release()` to push heap children of `Result` and `Map` (both heap keys and heap values).
+   - [ ] Extend iterative cycle-safe `format_heap()` for `Map` (`{"k": v, ...}`).
+   - [ ] Runtime tests: `Result` ok/err ownership, `Map` insert/overwrite/remove/order/self-assign, iterative release of nested maps/results, live count == 0.
+
+6. **`codegen`**
+   - [ ] Lower `Result` and `Map` instructions and register imported struct metadata in `kestrel_entry`.
+   - [ ] Verify `try` error propagation releases all heap locals before returning the error `Result`.
+   - [ ] Add codegen verifier test covering `Result` and `Map` ops.
+
+7. **`cli` & end-to-end verification**
+   - [ ] Add `examples/modules/`, `examples/errors.ks`, and `examples/maps.ks`.
+   - [ ] E2E tests (with `KESTREL_CHECK_LEAKS=1` and `KESTREL_REPORT_PEAK_MEM=1`): imports, `as` alias, diamond import, missing file, circular import, `try`/`or`/`catch`/`fail`, `-> !`, maps, missing key, insertion order, mutating during `for-in`.
+   - [ ] Update `README.md`, `AGENTS.md`, run `fmt`/`clippy`/`test`, commit, push, and verify green Windows MSVC CI.
+
 ### Later (only on request)
 
-Memory management beyond refcounting (cycle collector / weak refs), Resource Contracts, stdlib,
+Visibility modifiers (`pub`), cycle collection / weak refs, Resource Contracts, stdlib,
 web, AI agents, mobile, self-hosting; website/playground UI (Apple-style,
 flat, spacious).
 
