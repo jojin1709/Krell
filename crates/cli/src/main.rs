@@ -1,1 +1,476 @@
-// cli crate
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(name = "kestrel")]
+#[command(about = "Kestrel — a friendly little language that compiles to native code.", long_about = None)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Create a new Kestrel project folder with a hello.ks starter file.
+    New {
+        /// Name of the project folder to create
+        name: String,
+    },
+    /// Check a Kestrel source file for errors (no output file).
+    Check {
+        /// Path to a .ks source file
+        file: String,
+        /// Emit machine-readable JSON errors
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compile a Kestrel source file to a native executable.
+    Build {
+        /// Path to a .ks source file
+        file: String,
+    },
+    /// Compile and run a Kestrel source file.
+    Run {
+        /// Path to a .ks source file
+        file: String,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::New { name } => cmd_new(&name),
+        Commands::Check { file, json } => cmd_check(&file, json),
+        Commands::Build { file } => cmd_build(&file).map(|_| ()).into_exit(),
+        Commands::Run { file } => cmd_run(&file),
+    }
+}
+
+trait IntoExit {
+    fn into_exit(self) -> ExitCode;
+}
+
+impl IntoExit for Result<(), String> {
+    fn into_exit(self) -> ExitCode {
+        match self {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(1)
+            }
+        }
+    }
+}
+
+impl IntoExit for ExitCode {
+    fn into_exit(self) -> ExitCode {
+        self
+    }
+}
+
+fn cmd_new(name: &str) -> ExitCode {
+    let dir = PathBuf::from(name);
+    if dir.exists() {
+        eprintln!(
+            "Oops — '{}' already exists. Pick a different name or remove the existing folder.",
+            name
+        );
+        return ExitCode::from(1);
+    }
+    if let Err(e) = fs::create_dir_all(&dir) {
+        eprintln!("Couldn't create '{}': {}", name, e);
+        return ExitCode::from(1);
+    }
+    let hello = r#"fun add(a: int, b: int) -> int {
+    return a + b
+}
+
+fun main() {
+    let name = "Jojin"
+    var total = add(2, 3)
+    say("Hello, " + name)
+    say(total)
+}
+"#;
+    let file = dir.join("hello.ks");
+    if let Err(e) = fs::write(&file, hello) {
+        eprintln!("Couldn't write {}: {}", file.display(), e);
+        return ExitCode::from(1);
+    }
+    println!("Created a new Kestrel project in {}/", name);
+    println!("  Try: kestrel run {}/hello.ks", name);
+    ExitCode::SUCCESS
+}
+
+#[derive(Clone)]
+struct Diag {
+    file: String,
+    line: usize,
+    col: usize,
+    message: String,
+    help: String,
+}
+
+fn read_source(path: &str) -> Result<String, Diag> {
+    fs::read_to_string(path).map_err(|e| Diag {
+        file: path.to_string(),
+        line: 1,
+        col: 1,
+        message: format!("could not read file: {e}"),
+        help: "Check that the file path is correct and readable.".to_string(),
+    })
+}
+
+fn lex_phase(path: &str, source: &str) -> Result<Vec<logos::Token>, Diag> {
+    logos::lex(source).map_err(|d| Diag {
+        file: path.to_string(),
+        line: d.line,
+        col: d.col,
+        message: d.message,
+        help: d.help,
+    })
+}
+
+fn parse_phase(path: &str, tokens: &[logos::Token]) -> Result<parser::Program, Diag> {
+    parser::parse(tokens).map_err(|d| Diag {
+        file: path.to_string(),
+        line: d.line,
+        col: d.col,
+        message: d.message,
+        help: d.help,
+    })
+}
+
+fn check_phase(path: &str, program: &parser::Program) -> Result<(), Diag> {
+    types::check(program).map_err(|mut ds| {
+        let d = ds.pop().unwrap_or(types::Diagnostic {
+            message: "type error".to_string(),
+            line: 1,
+            col: 1,
+            help: "Fix the type error.".to_string(),
+        });
+        Diag {
+            file: path.to_string(),
+            line: if d.line == 0 { 1 } else { d.line },
+            col: if d.col == 0 { 1 } else { d.col },
+            message: d.message,
+            help: d.help,
+        }
+    })
+}
+
+fn emit_json(diag: &Diag) {
+    // Manual JSON to avoid adding serde.
+    let msg = json_escape(&diag.message);
+    let help = json_escape(&diag.help);
+    let file = json_escape(&diag.file);
+    println!(
+        "{{\"file\":\"{}\",\"line\":{},\"col\":{},\"message\":\"{}\",\"help\":\"{}\"}}",
+        file, diag.line, diag.col, msg, help
+    );
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn emit_pretty(diag: &Diag, source: Option<&str>) {
+    let use_color = env::var_os("NO_COLOR").is_none();
+    let red = if use_color { "\x1b[31m" } else { "" };
+    let yellow = if use_color { "\x1b[33m" } else { "" };
+    let bold = if use_color { "\x1b[1m" } else { "" };
+    let reset = if use_color { "\x1b[0m" } else { "" };
+    let cyan = if use_color { "\x1b[36m" } else { "" };
+
+    eprintln!("{bold}{red}Uh oh — Kestrel tripped over something:{reset}");
+    eprintln!(
+        "  {cyan}--> {}:{}:{}{reset}",
+        diag.file, diag.line, diag.col
+    );
+    if let Some(src) = source {
+        if let Some(line) = src.lines().nth(diag.line.saturating_sub(1)) {
+            eprintln!("   |");
+            eprintln!("{:>3}| {}", diag.line, line);
+            let caret_col = diag.col.saturating_sub(1);
+            let spaces = " ".repeat(caret_col);
+            eprintln!("   | {spaces}{red}^{reset}");
+        }
+    }
+    eprintln!("   = {bold}What happened:{reset} {}", diag.message);
+    eprintln!("   = {yellow}Hint:{reset} {}", diag.help);
+}
+
+fn report(diag: &Diag, source: Option<&str>, json: bool) {
+    if json {
+        emit_json(diag);
+    } else {
+        emit_pretty(diag, source);
+    }
+}
+
+fn compile_to_object(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
+    let tokens = lex_phase(path, source)?;
+    let program = parse_phase(path, &tokens)?;
+    check_phase(path, &program)?;
+    let ir_program = ir::lower(&program).map_err(|msg| Diag {
+        file: path.to_string(),
+        line: 1,
+        col: 1,
+        message: msg,
+        help: "This is a compiler bug in lowering. Please report it.".to_string(),
+    })?;
+    codegen::generate(&ir_program).map_err(|msg| Diag {
+        file: path.to_string(),
+        line: 1,
+        col: 1,
+        message: msg,
+        help: "This is a compiler bug in code generation. Please report it.".to_string(),
+    })
+}
+
+fn cmd_check(path: &str, json: bool) -> ExitCode {
+    let source = match read_source(path) {
+        Ok(s) => s,
+        Err(d) => {
+            report(&d, None, json);
+            return ExitCode::from(1);
+        }
+    };
+    let tokens = match lex_phase(path, &source) {
+        Ok(t) => t,
+        Err(d) => {
+            report(&d, Some(&source), json);
+            return ExitCode::from(1);
+        }
+    };
+    let program = match parse_phase(path, &tokens) {
+        Ok(p) => p,
+        Err(d) => {
+            report(&d, Some(&source), json);
+            return ExitCode::from(1);
+        }
+    };
+    match check_phase(path, &program) {
+        Ok(()) => {
+            if json {
+                println!("{{\"ok\":true,\"file\":\"{}\"}}", json_escape(path));
+            } else {
+                println!("All clear! {} looks good.", path);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(d) => {
+            report(&d, Some(&source), json);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn find_runtime_lib() -> Result<PathBuf, String> {
+    // Look relative to the executable, then in target/debug and target/release.
+    let exe = env::current_exe().map_err(|e| format!("could not locate kestrel exe: {e}"))?;
+    let exe_dir = exe.parent().unwrap_or_else(|| Path::new("."));
+
+    let candidates = [
+        exe_dir.join("kestrel_runtime.lib"),
+        exe_dir.join("libkestrel_runtime.a"),
+        PathBuf::from("target/debug/kestrel_runtime.lib"),
+        PathBuf::from("target/release/kestrel_runtime.lib"),
+        PathBuf::from("target/debug/libkestrel_runtime.a"),
+        PathBuf::from("target/release/libkestrel_runtime.a"),
+    ];
+    for c in &candidates {
+        if c.exists() {
+            return Ok(c.clone());
+        }
+    }
+
+    // Try cargo metadata-based target dir.
+    if let Ok(output) = Command::new("cargo")
+        .args(["metadata", "--format-version=1", "--no-deps"])
+        .output()
+    {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            // very small manual parse: look for "target_directory":"..."
+            if let Some(idx) = stdout.find("\"target_directory\":\"") {
+                let rest = &stdout[idx + "\"target_directory\":\"".len()..];
+                if let Some(end) = rest.find('"') {
+                    let target_dir = rest[..end].replace("\\\\", "\\");
+                    for profile in ["debug", "release"] {
+                        let p = PathBuf::from(&target_dir)
+                            .join(profile)
+                            .join("kestrel_runtime.lib");
+                        if p.exists() {
+                            return Ok(p);
+                        }
+                        let p2 = PathBuf::from(&target_dir)
+                            .join(profile)
+                            .join("libkestrel_runtime.a");
+                        if p2.exists() {
+                            return Ok(p2);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Err("could not find the Kestrel runtime library (kestrel_runtime.lib). Try building the project with `cargo build -p runtime` first.".to_string())
+}
+
+fn ensure_runtime_built() -> Result<PathBuf, String> {
+    if let Ok(p) = find_runtime_lib() {
+        return Ok(p);
+    }
+    // Try to build it.
+    let status = Command::new("cargo")
+        .args(["build", "-p", "runtime"])
+        .status()
+        .map_err(|e| format!("failed to run cargo to build runtime: {e}"))?;
+    if !status.success() {
+        return Err("failed to build the Kestrel runtime (cargo build -p runtime).".to_string());
+    }
+    find_runtime_lib()
+}
+
+fn link_exe(obj_path: &Path, exe_path: &Path) -> Result<(), String> {
+    let runtime = ensure_runtime_built()?;
+    let _runtime_dir = runtime
+        .parent()
+        .ok_or_else(|| "runtime library path has no parent".to_string())?;
+
+    // Write shim.
+    let shim_dir = exe_path
+        .parent()
+        .ok_or_else(|| "output path has no parent".to_string())?;
+    let shim_path = shim_dir.join("__kestrel_shim.rs");
+    let shim = r#"extern "C" { fn kestrel_entry(); }
+fn main() {
+    unsafe { kestrel_entry(); }
+}
+"#;
+    fs::write(&shim_path, shim).map_err(|e| format!("could not write shim: {e}"))?;
+
+    let mut cmd = Command::new("rustc");
+    cmd.arg(&shim_path)
+        .arg("-O")
+        .arg("-o")
+        .arg(exe_path)
+        .arg("-C")
+        .arg(format!("link-arg={}", obj_path.display()))
+        .arg("-C")
+        .arg(format!("link-arg={}", runtime.display()))
+        .arg("-C")
+        .arg("link-arg=-lmingwex")
+        .arg("-C")
+        .arg("link-arg=-lmsvcrt");
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to run rustc linker: {e}"))?;
+    let _ = fs::remove_file(&shim_path);
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "linking failed (rustc):\n{}",
+            stderr.lines().take(20).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    Ok(())
+}
+
+fn build_exe(path: &str, source: &str) -> Result<PathBuf, Diag> {
+    let obj_bytes = compile_to_object(path, source)?;
+
+    let src_path = PathBuf::from(path);
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("program");
+    let out_dir = src_path.parent().unwrap_or_else(|| Path::new("."));
+    let obj_path = out_dir.join(format!("{}.obj", stem));
+    let exe_path = out_dir.join(format!("{}.exe", stem));
+
+    fs::write(&obj_path, &obj_bytes).map_err(|e| Diag {
+        file: path.to_string(),
+        line: 1,
+        col: 1,
+        message: format!("could not write object file: {e}"),
+        help: "Check that the output directory is writable.".to_string(),
+    })?;
+
+    link_exe(&obj_path, &exe_path).map_err(|msg| Diag {
+        file: path.to_string(),
+        line: 1,
+        col: 1,
+        message: msg,
+        help: "Make sure Rust (rustc) and the MSVC toolchain are installed. The runtime must be built first (`cargo build -p runtime`).".to_string(),
+    })?;
+
+    // Clean up object file.
+    let _ = fs::remove_file(&obj_path);
+
+    Ok(exe_path)
+}
+
+fn cmd_build(path: &str) -> Result<PathBuf, String> {
+    let source = read_source(path).map_err(|d| {
+        emit_pretty(&d, None);
+        "build failed".to_string()
+    })?;
+    let exe = build_exe(path, &source).map_err(|d| {
+        emit_pretty(&d, Some(&source));
+        "build failed".to_string()
+    })?;
+    println!("Built {} — nice!", exe.display());
+    Ok(exe)
+}
+
+fn cmd_run(path: &str) -> ExitCode {
+    let source = match read_source(path) {
+        Ok(s) => s,
+        Err(d) => {
+            emit_pretty(&d, None);
+            return ExitCode::from(1);
+        }
+    };
+    let exe = match build_exe(path, &source) {
+        Ok(p) => p,
+        Err(d) => {
+            emit_pretty(&d, Some(&source));
+            return ExitCode::from(1);
+        }
+    };
+
+    let status = match Command::new(&exe).status() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Couldn't run {}: {e}", exe.display());
+            return ExitCode::from(1);
+        }
+    };
+
+    if status.success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(status.code().unwrap_or(1) as u8)
+    }
+}

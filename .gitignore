@@ -1,2 +1,6 @@
 /target
 Cargo.lock
+
+examples/*.exe
+examples/*.obj
+examples/__kestrel_shim.rs

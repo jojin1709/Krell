@@ -22,4 +22,14 @@
 - 2026-12-26: lexer (`logos`) implemented with tests.
 - 2026-12-26: parser implemented with tests (incl. precedence, statements, broken programs).
 - 2026-12-26: type checker implemented with tests.
-- 2026-12-26: design notes for ir/codegen/runtime/cli written in `docs/DESIGN.md`.
+- 2026-12-26: IR lowering implemented with tests (string folding, jumps).
+- 2026-12-26: runtime staticlib implemented (value table, string/arith/say, truthy).
+- 2026-12-26: codegen implemented (Cranelift -> COFF object, exports `kestrel_entry`).
+- 2026-12-26: CLI implemented (new/check/build/run, JSON errors, pretty errors, NO_COLOR).
+- 2026-12-26: Milestone 1 acceptance verified: `kestrel run examples/hello.ks` prints `Hello, Jojin` and `5`.
+
+## Notes / deviations
+
+- Codegen emits `kestrel_entry` and the CLI links by compiling a tiny Rust shim with `rustc` (passing the object + runtime staticlib). This avoids manual MSVC link-flag discovery while still producing a native exe.
+- Ariadne was listed in the plan but the CLI uses a small built-in formatter to keep Windows-gnu builds simple (avoids `windows-sys` dlltool issue). Errors still show file/line/caret/message/hint and respect NO_COLOR.
+- Type checker diagnostics currently report line/col as 1:1 (no span plumbing yet); lexer/parser diagnostics have precise positions.

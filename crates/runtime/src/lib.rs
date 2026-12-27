@@ -258,6 +258,25 @@ pub extern "C" fn kestrel_rt_not(v: i64) -> i64 {
     with_store(|s| s.insert(result))
 }
 
+/// Returns 1 if the value is truthy (Bool(true)), 0 otherwise.
+/// Used by compiled code for conditional branches.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_truthy(v: i64) -> i64 {
+    let val = read_value(v);
+    match val {
+        Some(Value::Bool(b)) => {
+            if b {
+                1
+            } else {
+                0
+            }
+        }
+        Some(Value::Int(i)) if i != 0 => 1,
+        Some(Value::Int(_)) => 0,
+        _ => 0,
+    }
+}
+
 fn format_value(v: &Value) -> String {
     match v {
         Value::Int(i) => i.to_string(),
@@ -322,5 +341,13 @@ mod tests {
         let eq = kestrel_rt_binop(5, a, b);
         assert!(matches!(read_value(lt), Some(Value::Bool(true))));
         assert!(matches!(read_value(eq), Some(Value::Bool(false))));
+    }
+
+    #[test]
+    fn truthy() {
+        let t = kestrel_rt_new_bool(1);
+        let f = kestrel_rt_new_bool(0);
+        assert_eq!(kestrel_rt_truthy(t), 1);
+        assert_eq!(kestrel_rt_truthy(f), 0);
     }
 }

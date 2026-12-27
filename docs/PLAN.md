@@ -23,11 +23,11 @@ Goal: `kestrel run examples/hello.ks` compiles to a native exe and runs it.
 - [ ] lexer: tokens, positions, comments, string escapes.
 - [ ] parser: recursive descent + Pratt expression parsing; AST.
 - [ ] types: own type checker (int/float/bool/string, let/var, if/else, while, functions, inference).
-- [ ] ir: simple linear IR (registers/SSA-less opcodes).
+- [x] ir: simple linear IR (stack-based opcodes).
 - [gen] codegen: Cranelift (cranelift-object) → object file; link with MSVC link.exe.
-- [ ] runtime: print/say builtin implemented in a small Rust runtime library.
-- [ ] cli: clap-based `new`, `check`, `build`, `run`; ariadne error rendering.
-- [ ] examples/hello.ks; `kestrel run examples/hello.ks` prints "Hello, Jojin" and 5.
+- [x] runtime: print/say builtin implemented in a small Rust runtime library.
+- [x] cli: clap-based `new`, `check`, `build`, `run`; friendly error rendering (+ JSON).
+- [x] examples/hello.ks; `kestrel run examples/hello.ks` prints "Hello, Jojin" and 5.
 
 ## Later (only on request)
 
