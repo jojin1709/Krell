@@ -12,22 +12,25 @@
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20x86__64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x86_64">
-  <img src="https://img.shields.io/badge/Status-Milestone%202%20Complete-238636?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-Milestone%203%20Complete-238636?style=flat-square" alt="Status">
+  <a href="https://github.com/jojin1709/kestrel/actions/workflows/ci.yml"><img src="https://github.com/jojin1709/kestrel/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
   <br>
   <a href="https://github.com/jojin1709/kestrel"><img src="https://img.shields.io/github/stars/jojin1709/kestrel?style=social" alt="GitHub stars"></a>
   <a href="https://github.com/sponsors/jojin1709"><img src="https://img.shields.io/github/sponsors/jojin1709?style=social&label=Sponsor" alt="GitHub Sponsors"></a>
 </p>
 
-<p align="center">Pure Rust + Cranelift · Native executables · Structs &amp; arrays · Explicit refcounting (no GC) · Friendly errors</p>
+<p align="center">Pure Rust + Cranelift · Native executables · Structs, arrays &amp; maps · Explicit errors · Modules · No GC</p>
 
 <p align="center">
   <a href="spec/grammar.md">Language Spec</a> ·
   <a href="docs/PLAN.md">Build Plan</a> ·
   <a href="docs/DESIGN.md">Design Notes</a> ·
-  <a href="examples/hello.ks">Hello Example</a> ·
+  <a href="examples/hello.ks">Hello</a> ·
   <a href="examples/structs.ks">Structs</a> ·
   <a href="examples/arrays.ks">Arrays</a> ·
+  <a href="examples/maps.ks">Maps</a> ·
+  <a href="examples/modules/main.ks">Modules</a> ·
   <a href="https://github.com/jojin1709/kestrel/issues">Issues</a>
 </p>
 
@@ -37,9 +40,10 @@
 
 ## Why Kestrel
 
-- **Clean, Readable Syntax** — Small keyword surface, type inference for `let`/`var`, no semicolons, `struct`, `for-in`, `if`/`else if`/`else`, `while`, `break`, and `continue`.
+- **Clean, Readable Syntax** — Small keyword surface, type inference for `let`/`var`, no semicolons, `struct`, `map`, `import`, `for-in`, `if`/`else if`/`else`, `while`, `break`, and `continue`.
+- **Explicit Error Handling (No Hidden Exceptions)** — Fallible functions (`-> T !` / `-> !`) use a hidden `err_out` pointer with **zero heap allocation on the success path**. Callers must handle errors with `try`, short-circuiting `or`, or `catch err { ... }`. `main() -> !` prints the error and exits `1`.
 - **Native Speed via Cranelift** — Compiles straight to native `x86_64` COFF object code and links a standalone `.exe` — no interpreter or VM overhead.
-- **No Garbage Collector** — `int`, `float`, and `bool` are native Cranelift values (`i64`/`f64`/`i64`). Heap values (`string`, `struct`, `[T]`) live in a single reference-counted runtime `Store` with **iterative** release (explicit work stack, safe at 100,000+ depth).
+- **No Garbage Collector** — `int`, `float`, and `bool` are native Cranelift values (`i64`/`f64`/`i64`). Heap values (`string`, `struct`, `[T]`, `map[K, V]`) live in a single `thread_local!` reference-counted slab `Store` with **iterative** release (safe at 100,000+ depth).
 - **Safe Runtime Errors** — Array out-of-bounds, integer/float divide by zero, integer modulo by zero, and `i64::MIN / -1` print a friendly message with file and line and exit with code `1` — never a crash.
 - **Compiler Never Panics** — Compile errors report file, line, column, caret, plain-English explanation, and a suggested fix. Supports `NO_COLOR` and `--json` for tooling.
 - **Simple, Modular Workspace** — Seven focused Rust crates (`lexer` → `parser` → `types` → `ir` → `codegen` → `runtime` → `cli`).
@@ -143,6 +147,8 @@ cargo run -p cli -- check --json examples/arrays.ks
 cargo run -p cli -- run examples/hello.ks
 cargo run -p cli -- run examples/structs.ks
 cargo run -p cli -- run examples/arrays.ks
+cargo run -p cli -- run examples/maps.ks
+cargo run -p cli -- run examples/modules/main.ks
 ```
 
 ### CLI Commands
@@ -150,9 +156,9 @@ cargo run -p cli -- run examples/arrays.ks
 | Command | Description |
 | --- | --- |
 | `kestrel new <name>` | Create a new project folder with a starter `hello.ks` file. |
-| `kestrel check [--json] <file>` | Lex, parse, and type-check a file without emitting an executable. |
+| `kestrel check [--json] <file>` | Lex, parse, load imports, and type-check a file without emitting an executable. |
 | `kestrel build <file>` | Compile to native object code and link `<name>.exe` with the runtime. |
-| `kestrel run <file>` | Build and execute the resulting native executable (set `KESTREL_CHECK_LEAKS=1` to verify zero live heap objects at exit). |
+| `kestrel run <file>` | Build and execute the resulting native executable (`KESTREL_CHECK_LEAKS=1` checks zero live heap objects; `KESTREL_REPORT_PEAK_MEM=1` prints peak working set MB). |
 
 ---
 
@@ -169,7 +175,8 @@ cargo run -p cli -- run examples/arrays.ks
 | Milestone | Scope | Status |
 | --- | --- | --- |
 | **Milestone 1** | Pipeline + `hello.ks`: `int`, `float`, `bool`, `string`, `let`/`var`, block scoping, `if`/`else`, `while`, functions, `say()`, refcounted strings, CLI, E2E tests. | **Done** |
-| **Milestone 2** | Structs & arrays: struct defs/literals/field access, array literals/indexing/`len`/`push`, `for-in` loops (snapshotted), iterative refcount release, cycle-safe `say()`, checked out-of-bounds & divide-by-zero runtime errors, zero-leak E2E checks. | **Done** |
+| **Milestone 2** | Structs & arrays: struct defs/literals/field access, array literals/indexing/`len`/`push`, `for-in` loops (snapshotted), `else if`, `break`/`continue`, iterative refcount release, cycle-safe `say()`, checked out-of-bounds & divide-by-zero runtime errors, `thread_local!` slab store, zero-leak E2E checks. | **Done** |
+| **Milestone 3** | Explicit error handling (`T !`, `!`, `fail`, `try`, short-circuit `or`, `catch`, zero-alloc `err_out` ABI, `main() -> !`), insertion-ordered maps (`map[K, V]`, `has`/`remove`/`keys`/`len`, fallible `m[k]`), and relative modules/imports (`as` alias, diamond cache, circular import detection). | **Done** |
 | **Later** | Cycle collection / weak refs, Resource Contracts, stdlib, and future language features (not yet implemented). | Out of scope until requested |
 
 ---
@@ -191,12 +198,12 @@ flowchart LR
 | Crate | Responsibility |
 | --- | --- |
 | [`crates/lexer`](crates/lexer) | `logos`-based tokenizer with `line`/`col` positions, comments, and string escapes. |
-| [`crates/parser`](crates/parser) | Recursive-descent + Pratt expression parser producing a spanned AST with nesting-depth guard (`MAX_DEPTH = 128`). |
-| [`crates/types`](crates/types) | Type checker with lexical block scoping, struct cycle detection, inference, builtins (`say`/`len`/`push`), and spanned diagnostics. |
-| [`crates/ir`](crates/ir) | Linear stack-machine IR with struct/array ops, `for-in` snapshot, block-exit cleanup, source lines, and string folding. |
-| [`crates/codegen`](crates/codegen) | Cranelift (`cranelift-object`) lowering to Windows `x86_64` COFF object with checked div/mod/overflow and startup struct metadata. |
-| [`crates/runtime`](crates/runtime) | Rust `staticlib` with unified refcounted `Store`, iterative release, cycle-safe `say_heap`, and friendly OOB/div-zero errors. |
-| [`crates/cli`](crates/cli) | `clap` CLI (`new`, `check [--json]`, `build`, `run`), pretty error formatter (`NO_COLOR`), and linker shim. |
+| [`crates/parser`](crates/parser) | Recursive-descent + Pratt expression parser producing a spanned AST with nesting-depth guard (`MAX_DEPTH = 64`). |
+| [`crates/types`](crates/types) | Type checker with lexical block scoping, struct cycle detection, fallible error checking, maps, builtins (`say`/`len`/`push`/`has`/`remove`/`keys`), and spanned diagnostics. |
+| [`crates/ir`](crates/ir) | Linear stack-machine IR with struct/array/map/error ops, `for-in` snapshot, block/loop-exit cleanup, source lines, and slot-keyed string folding. |
+| [`crates/codegen`](crates/codegen) | Cranelift (`cranelift-object`) lowering to Windows `x86_64` COFF object with hidden `err_out` ABI, checked div/mod/overflow, and startup struct metadata. |
+| [`crates/runtime`](crates/runtime) | Rust `staticlib` with `thread_local!` refcounted slab `Store`, iterative release, insertion-ordered maps, cycle-safe `say_heap`, and friendly OOB/div-zero errors. |
+| [`crates/cli`](crates/cli) | `clap` CLI (`new`, `check [--json]`, `build`, `run`), module loader (`modules.rs`), pretty error formatter (`NO_COLOR`), and linker shim with leak & peak-mem checks. |
 
 ---
 
