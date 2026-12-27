@@ -3,19 +3,58 @@
 //! A small stack-machine IR lowered from the typed AST. The IR is intentionally
 //! simple: the type checker has already validated the program, so codegen and
 //! the runtime can rely on the instruction shapes being well-typed.
+//!
+//! Milestone 2 extends the IR with structs, arrays, `for-in` loops (snapshotting
+//! the array handle and length once), `ReleaseVar` for block/loop exit cleanup,
+//! struct layout metadata, source filename, and per-instruction line numbers.
 
 use parser::{
-    BinOp, Expr, ExprKind, Function as AstFunction, Program as AstProgram, Stmt, StmtKind, UnaryOp,
+    BinOp, Expr, ExprKind, Function as AstFunction, Program as AstProgram, Stmt, StmtKind,
+    TypeName, UnaryOp,
 };
 use std::collections::HashMap;
 
+/// Runtime storage/formatting kind for an array element or struct field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValKind {
+    Int,
+    Float,
+    Bool,
+    Heap,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValType {
     Int,
     Float,
     Bool,
     Str,
+    Struct(usize),
+    Array(Box<ValType>),
     Void,
+}
+
+impl ValType {
+    pub fn is_heap(&self) -> bool {
+        matches!(self, ValType::Str | ValType::Struct(_) | ValType::Array(_))
+    }
+
+    pub fn val_kind(&self) -> ValKind {
+        match self {
+            ValType::Int => ValKind::Int,
+            ValType::Float => ValKind::Float,
+            ValType::Bool => ValKind::Bool,
+            ValType::Str | ValType::Struct(_) | ValType::Array(_) => ValKind::Heap,
+            ValType::Void => ValKind::Int,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructLayout {
+    pub name: String,
+    pub field_names: Vec<String>,
+    pub field_types: Vec<ValType>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,12 +75,47 @@ pub enum Instr {
     JumpIfFalse(usize),
     SetVar(usize),
     GetVar(usize),
-    /// Pop one value and discard it (used for expression statements).
+    /// Pop one value and discard it (releases if heap-typed).
     Pop,
+    /// Release a heap local slot and reset it to 0 (safe before Return).
+    ReleaseVar(usize),
+    /// Pop `nfields` field values (in declaration order) and push a new struct handle.
+    NewStruct {
+        struct_id: usize,
+        nfields: usize,
+    },
+    /// Pop a struct handle, read field at `offset` (retaining if heap), release struct handle, push field.
+    GetField {
+        offset: usize,
+        is_heap: bool,
+    },
+    /// Pop new value and struct handle, release old field if heap, store new value, release struct handle.
+    SetField {
+        offset: usize,
+        is_heap: bool,
+    },
+    /// Pop `len` element values and push a new array handle.
+    NewArray {
+        len: usize,
+        elem_kind: ValKind,
+    },
+    /// Pop index and array handle, bounds-check, read element (retaining if heap), release array handle, push element.
+    GetIndex {
+        elem_is_heap: bool,
+    },
+    /// Pop new value, index, and array handle, bounds-check, release old element if heap, store new value, release array handle.
+    SetIndex {
+        elem_is_heap: bool,
+    },
+    /// Pop array handle, push its length as int, release array handle.
+    ArrayLen,
+    /// Pop value and array handle, append value (consuming it), release array handle.
+    ArrayPush,
     /// Return from the current function. If the function returns a value,
     /// the value must already be on the stack (and will be consumed by codegen).
+    /// Codegen releases all heap locals before returning.
     Return,
-    /// Return with no value.
+    /// Return with no value. Codegen releases all heap locals before returning.
     ReturnVoid,
 }
 
@@ -52,58 +126,103 @@ pub struct FunctionInstr {
     pub param_types: Vec<ValType>,
     pub ret: ValType,
     pub instrs: Vec<Instr>,
+    /// 1-based source line corresponding to each instruction in `instrs`.
+    pub lines: Vec<usize>,
     pub nlocals: usize,
     pub local_types: Vec<ValType>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Program {
+    pub source_file: String,
     pub string_table: Vec<String>,
+    pub structs: Vec<StructLayout>,
     pub functions: Vec<FunctionInstr>,
 }
 
-// ValType is public (see above).
-
 struct Lowerer {
+    source_file: String,
     string_table: Vec<String>,
     string_index: HashMap<String, usize>,
+    structs: Vec<StructLayout>,
+    struct_ids: HashMap<String, usize>,
     scopes: Vec<HashMap<String, usize>>,
+    scope_heap_slots: Vec<Vec<usize>>,
     known_strings: HashMap<String, Option<usize>>,
-    types: HashMap<String, ValType>,
+    types: HashMap<usize, ValType>,
     func_ret: HashMap<String, ValType>,
     func_param_types: HashMap<String, Vec<ValType>>,
     next_slot: usize,
     instrs: Vec<Instr>,
+    lines: Vec<usize>,
+    cur_line: usize,
     local_types: Vec<ValType>,
 }
 
 impl Lowerer {
-    fn new() -> Self {
+    fn new(source_file: &str) -> Self {
         Self {
+            source_file: source_file.to_string(),
             string_table: Vec::new(),
             string_index: HashMap::new(),
+            structs: Vec::new(),
+            struct_ids: HashMap::new(),
             scopes: vec![HashMap::new()],
+            scope_heap_slots: vec![Vec::new()],
             known_strings: HashMap::new(),
             types: HashMap::new(),
             func_ret: HashMap::new(),
             func_param_types: HashMap::new(),
             next_slot: 0,
             instrs: Vec::new(),
+            lines: Vec::new(),
+            cur_line: 1,
             local_types: Vec::new(),
+        }
+    }
+
+    fn resolve_type(&self, ty: &TypeName) -> Result<ValType, String> {
+        match ty {
+            TypeName::Int => Ok(ValType::Int),
+            TypeName::Float => Ok(ValType::Float),
+            TypeName::Bool => Ok(ValType::Bool),
+            TypeName::String => Ok(ValType::Str),
+            TypeName::Named(name) => {
+                let &id = self
+                    .struct_ids
+                    .get(name)
+                    .ok_or_else(|| format!("internal error: unknown struct '{}'", name))?;
+                Ok(ValType::Struct(id))
+            }
+            TypeName::Array(inner) => Ok(ValType::Array(Box::new(self.resolve_type(inner)?))),
         }
     }
 
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
+        self.scope_heap_slots.push(Vec::new());
     }
-    fn pop_scope(&mut self) {
+
+    fn pop_scope_and_release(&mut self) {
         self.scopes.pop();
+        if let Some(slots) = self.scope_heap_slots.pop() {
+            for slot in slots.into_iter().rev() {
+                self.emit(Instr::ReleaseVar(slot));
+            }
+        }
     }
-    fn declare_name(&mut self, name: String, slot: usize) {
+
+    fn declare_name(&mut self, name: String, slot: usize, is_heap: bool) {
         if let Some(s) = self.scopes.last_mut() {
             s.insert(name, slot);
         }
+        if is_heap {
+            if let Some(hs) = self.scope_heap_slots.last_mut() {
+                hs.push(slot);
+            }
+        }
     }
+
     fn lookup_name(&self, name: &str) -> Option<usize> {
         for s in self.scopes.iter().rev() {
             if let Some(&v) = s.get(name) {
@@ -129,12 +248,14 @@ impl Lowerer {
         if self.local_types.len() <= s {
             self.local_types.resize(s + 1, ValType::Int);
         }
-        self.local_types[s] = ty;
+        self.local_types[s] = ty.clone();
+        self.types.insert(s, ty);
         s
     }
 
     fn emit(&mut self, instr: Instr) {
         self.instrs.push(instr);
+        self.lines.push(self.cur_line.max(1));
     }
 
     fn current(&self) -> usize {
@@ -149,35 +270,44 @@ impl Lowerer {
     }
 
     fn lower_program(mut self, program: &AstProgram) -> Result<Program, String> {
+        // Pass 1: register struct IDs and names so self/forward references work.
+        for sd in &program.structs {
+            let id = self.structs.len();
+            self.struct_ids.insert(sd.name.clone(), id);
+            self.structs.push(StructLayout {
+                name: sd.name.clone(),
+                field_names: Vec::new(),
+                field_types: Vec::new(),
+            });
+        }
+        // Pass 2: resolve struct field layouts.
+        for (id, sd) in program.structs.iter().enumerate() {
+            let mut field_names = Vec::with_capacity(sd.fields.len());
+            let mut field_types = Vec::with_capacity(sd.fields.len());
+            for f in &sd.fields {
+                field_names.push(f.name.clone());
+                field_types.push(self.resolve_type(&f.ty)?);
+            }
+            self.structs[id].field_names = field_names;
+            self.structs[id].field_types = field_types;
+        }
+
+        // Register function signatures.
         for f in &program.functions {
             let ret = match f.ret.as_ref() {
-                Some(parser::TypeName::Int) => ValType::Int,
-                Some(parser::TypeName::Float) => ValType::Float,
-                Some(parser::TypeName::Bool) => ValType::Bool,
-                Some(parser::TypeName::String) => ValType::Str,
-                Some(parser::TypeName::Named(_)) | Some(parser::TypeName::Array(_)) => {
-                    return Err("structs and arrays are not supported in IR yet".to_string());
-                }
+                Some(t) => self.resolve_type(t)?,
                 None => ValType::Void,
             };
             self.func_ret.insert(f.name.clone(), ret);
             let mut pts = Vec::new();
             for (_, ty, _) in &f.params {
-                pts.push(match ty {
-                    parser::TypeName::Int => ValType::Int,
-                    parser::TypeName::Float => ValType::Float,
-                    parser::TypeName::Bool => ValType::Bool,
-                    parser::TypeName::String => ValType::Str,
-                    parser::TypeName::Named(_) | parser::TypeName::Array(_) => {
-                        return Err("structs and arrays are not supported in IR yet".to_string());
-                    }
-                });
+                pts.push(self.resolve_type(ty)?);
             }
             self.func_param_types.insert(f.name.clone(), pts);
         }
         self.func_ret.insert("say".to_string(), ValType::Void);
-        self.func_param_types
-            .insert("say".to_string(), vec![ValType::Str]); // placeholder; say accepts any
+        self.func_ret.insert("len".to_string(), ValType::Int);
+        self.func_ret.insert("push".to_string(), ValType::Void);
 
         let mut functions = Vec::new();
         for f in &program.functions {
@@ -185,7 +315,9 @@ impl Lowerer {
             functions.push(func);
         }
         Ok(Program {
+            source_file: self.source_file,
             string_table: self.string_table,
+            structs: self.structs,
             functions,
         })
     }
@@ -193,28 +325,24 @@ impl Lowerer {
     fn lower_function(&mut self, f: &AstFunction) -> Result<FunctionInstr, String> {
         self.scopes.clear();
         self.scopes.push(HashMap::new());
+        self.scope_heap_slots.clear();
+        self.scope_heap_slots.push(Vec::new());
         self.known_strings.clear();
         self.types.clear();
         self.instrs.clear();
+        self.lines.clear();
+        self.cur_line = f.name_span.line.max(1);
         self.next_slot = 0;
         self.local_types.clear();
 
         let mut params = Vec::new();
         let mut param_types = Vec::new();
         for (name, ty, _sp) in &f.params {
-            let vt = match ty {
-                parser::TypeName::Int => ValType::Int,
-                parser::TypeName::Float => ValType::Float,
-                parser::TypeName::Bool => ValType::Bool,
-                parser::TypeName::String => ValType::Str,
-                parser::TypeName::Named(_) | parser::TypeName::Array(_) => {
-                    return Err("structs and arrays are not supported in IR yet".to_string());
-                }
-            };
-            let slot = self.fresh_slot(vt);
-            self.declare_name(name.clone(), slot);
+            let vt = self.resolve_type(ty)?;
+            let is_heap = vt.is_heap();
+            let slot = self.fresh_slot(vt.clone());
+            self.declare_name(name.clone(), slot, is_heap);
             self.known_strings.insert(name.clone(), None);
-            self.types.insert(name.clone(), vt);
             params.push(slot);
             param_types.push(vt);
         }
@@ -223,16 +351,15 @@ impl Lowerer {
         for s in &f.body {
             self.lower_stmt(s)?;
         }
-        self.pop_scope();
-
-        let ret = self.func_ret.get(&f.name).copied().unwrap_or(ValType::Void);
+        let ret = self.func_ret.get(&f.name).cloned().unwrap_or(ValType::Void);
         let ends_with_return = matches!(
             self.instrs.last(),
             Some(Instr::Return) | Some(Instr::ReturnVoid)
         );
         if !ends_with_return {
+            self.pop_scope_and_release();
             if ret != ValType::Void {
-                match ret {
+                match &ret {
                     ValType::Int => self.emit(Instr::PushInt(0)),
                     ValType::Float => self.emit(Instr::PushFloat(0.0)),
                     ValType::Bool => self.emit(Instr::PushBool(false)),
@@ -240,12 +367,20 @@ impl Lowerer {
                         let idx = self.intern("");
                         self.emit(Instr::PushStr(idx));
                     }
+                    ValType::Struct(id) => {
+                        self.emit(Instr::PushInt(0));
+                        let _ = id;
+                    }
+                    ValType::Array(_) => self.emit(Instr::PushInt(0)),
                     ValType::Void => {}
                 }
                 self.emit(Instr::Return);
             } else {
                 self.emit(Instr::ReturnVoid);
             }
+        } else {
+            self.scopes.pop();
+            self.scope_heap_slots.pop();
         }
 
         Ok(FunctionInstr {
@@ -254,44 +389,78 @@ impl Lowerer {
             param_types,
             ret,
             instrs: self.instrs.clone(),
+            lines: self.lines.clone(),
             nlocals: self.next_slot,
             local_types: self.local_types.clone(),
         })
     }
 
     fn lower_stmt(&mut self, s: &Stmt) -> Result<(), String> {
+        let prev_line = self.cur_line;
+        if s.span.line > 0 {
+            self.cur_line = s.span.line;
+        }
+        let res = self.lower_stmt_inner(s);
+        self.cur_line = prev_line;
+        res
+    }
+
+    fn lower_stmt_inner(&mut self, s: &Stmt) -> Result<(), String> {
         match &s.kind {
-            StmtKind::Let { name, expr, .. } | StmtKind::VarDecl { name, expr, .. } => {
-                let (known, ty) = self.lower_expr(expr)?;
-                let slot = if let Some(existing) = self.lookup_name(name) {
-                    existing
-                } else {
-                    let vt = ty.unwrap_or(ValType::Int);
-                    let slot = self.fresh_slot(vt);
-                    self.declare_name(name.clone(), slot);
-                    slot
+            StmtKind::Let { name, ty, expr } | StmtKind::VarDecl { name, ty, expr } => {
+                let expected = match ty.as_ref() {
+                    Some(tn) => Some(self.resolve_type(tn)?),
+                    None => None,
                 };
+                let (known, inferred_ty) = self.lower_expr_expect(expr, expected.as_ref())?;
+                let vt = expected.or(inferred_ty).unwrap_or(ValType::Int);
+                let is_heap = vt.is_heap();
+                let slot = self.fresh_slot(vt);
+                self.declare_name(name.clone(), slot, is_heap);
                 self.emit(Instr::SetVar(slot));
                 self.known_strings.insert(name.clone(), known);
-                if let Some(t) = ty {
-                    self.types.insert(name.clone(), t);
-                }
                 Ok(())
             }
             StmtKind::Assign { name, expr } => {
-                let (known, ty) = self.lower_expr(expr)?;
                 let slot = self
                     .lookup_name(name)
                     .ok_or_else(|| format!("internal error: unknown variable '{}'", name))?;
+                let expected = self.types.get(&slot).cloned();
+                let (known, _ty) = self.lower_expr_expect(expr, expected.as_ref())?;
                 self.emit(Instr::SetVar(slot));
                 self.known_strings.insert(name.clone(), known);
-                if let Some(t) = ty {
-                    self.types.insert(name.clone(), t);
-                }
                 Ok(())
             }
+            StmtKind::AssignPath { target, expr } => match &target.kind {
+                ExprKind::Field { object, name } => {
+                    let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
+                    let Some(ValType::Struct(struct_id)) = obj_ty else {
+                        return Err("internal error: field write on non-struct".to_string());
+                    };
+                    let (offset, field_ty) = self.lookup_field(struct_id, name)?;
+                    self.lower_expr_expect(expr, Some(&field_ty))?;
+                    self.emit(Instr::SetField {
+                        offset,
+                        is_heap: field_ty.is_heap(),
+                    });
+                    Ok(())
+                }
+                ExprKind::Index { object, index } => {
+                    let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
+                    let Some(ValType::Array(elem_ty)) = obj_ty else {
+                        return Err("internal error: index write on non-array".to_string());
+                    };
+                    self.lower_expr_expect(index, None)?;
+                    self.lower_expr_expect(expr, Some(&elem_ty))?;
+                    self.emit(Instr::SetIndex {
+                        elem_is_heap: elem_ty.is_heap(),
+                    });
+                    Ok(())
+                }
+                _ => Err("internal error: invalid AssignPath target".to_string()),
+            },
             StmtKind::ExprStmt { expr } => {
-                let (_known, ty) = self.lower_expr(expr)?;
+                let (_known, ty) = self.lower_expr_expect(expr, None)?;
                 // Pop only if expression produced a value (void calls produce nothing).
                 if ty != Some(ValType::Void) {
                     self.emit(Instr::Pop);
@@ -303,14 +472,14 @@ impl Lowerer {
                 then,
                 else_branch,
             } => {
-                self.lower_expr(cond)?;
+                self.lower_expr_expect(cond, None)?;
                 let jump_to_else = self.current();
                 self.emit(Instr::JumpIfFalse(usize::MAX));
                 self.push_scope();
                 for st in then {
                     self.lower_stmt(st)?;
                 }
-                self.pop_scope();
+                self.pop_scope_and_release();
                 if let Some(else_stmts) = else_branch {
                     let jump_to_end = self.current();
                     self.emit(Instr::Jump(usize::MAX));
@@ -320,7 +489,7 @@ impl Lowerer {
                     for st in else_stmts {
                         self.lower_stmt(st)?;
                     }
-                    self.pop_scope();
+                    self.pop_scope_and_release();
                     let end = self.current();
                     self.patch(jump_to_end, end);
                 } else {
@@ -332,26 +501,81 @@ impl Lowerer {
             }
             StmtKind::While { cond, body } => {
                 let start = self.current();
-                self.lower_expr(cond)?;
+                self.lower_expr_expect(cond, None)?;
                 let jump_out = self.current();
                 self.emit(Instr::JumpIfFalse(usize::MAX));
                 self.push_scope();
                 for st in body {
                     self.lower_stmt(st)?;
                 }
-                self.pop_scope();
+                self.pop_scope_and_release();
                 self.emit(Instr::Jump(start));
                 let end = self.current();
                 self.patch(jump_out, end);
                 self.invalidate_known();
                 Ok(())
             }
-            StmtKind::AssignPath { .. } | StmtKind::ForIn { .. } => {
-                Err("structs and arrays are not supported in IR yet".to_string())
+            StmtKind::ForIn {
+                var_name,
+                iterable,
+                body,
+                ..
+            } => {
+                // Evaluate iterable once and snapshot both handle and initial length.
+                let (_k, iter_ty) = self.lower_expr_expect(iterable, None)?;
+                let Some(ValType::Array(elem_ty)) = iter_ty else {
+                    return Err("internal error: for-in iterable must be an array".to_string());
+                };
+                let arr_slot = self.fresh_slot(ValType::Array(elem_ty.clone()));
+                self.emit(Instr::SetVar(arr_slot));
+
+                let len_slot = self.fresh_slot(ValType::Int);
+                self.emit(Instr::GetVar(arr_slot));
+                self.emit(Instr::ArrayLen);
+                self.emit(Instr::SetVar(len_slot));
+
+                let idx_slot = self.fresh_slot(ValType::Int);
+                self.emit(Instr::PushInt(0));
+                self.emit(Instr::SetVar(idx_slot));
+
+                let start = self.current();
+                self.emit(Instr::GetVar(idx_slot));
+                self.emit(Instr::GetVar(len_slot));
+                self.emit(Instr::BinOp(BinOp::Lt));
+                let jump_out = self.current();
+                self.emit(Instr::JumpIfFalse(usize::MAX));
+
+                self.push_scope();
+                let elem_is_heap = elem_ty.is_heap();
+                let x_slot = self.fresh_slot((*elem_ty).clone());
+                self.declare_name(var_name.clone(), x_slot, elem_is_heap);
+                self.emit(Instr::GetVar(arr_slot));
+                self.emit(Instr::GetVar(idx_slot));
+                self.emit(Instr::GetIndex { elem_is_heap });
+                self.emit(Instr::SetVar(x_slot));
+                self.known_strings.insert(var_name.clone(), None);
+
+                for st in body {
+                    self.lower_stmt(st)?;
+                }
+                self.pop_scope_and_release();
+
+                self.emit(Instr::GetVar(idx_slot));
+                self.emit(Instr::PushInt(1));
+                self.emit(Instr::BinOp(BinOp::Add));
+                self.emit(Instr::SetVar(idx_slot));
+                self.emit(Instr::Jump(start));
+
+                let end = self.current();
+                self.patch(jump_out, end);
+                self.emit(Instr::ReleaseVar(arr_slot));
+                self.invalidate_known();
+                Ok(())
             }
             StmtKind::Return { expr } => {
                 if let Some(e) = expr {
-                    self.lower_expr(e)?;
+                    self.lower_expr_expect(e, None)?;
+                    // Codegen releases all heap locals before returning the owned value.
                     self.emit(Instr::Return);
                 } else {
                     self.emit(Instr::ReturnVoid);
@@ -361,9 +585,45 @@ impl Lowerer {
         }
     }
 
+    fn lookup_field(&self, struct_id: usize, name: &str) -> Result<(usize, ValType), String> {
+        let layout = self
+            .structs
+            .get(struct_id)
+            .ok_or_else(|| format!("internal error: bad struct id {}", struct_id))?;
+        let offset = layout
+            .field_names
+            .iter()
+            .position(|f| f == name)
+            .ok_or_else(|| {
+                format!(
+                    "internal error: struct '{}' has no field '{}'",
+                    layout.name, name
+                )
+            })?;
+        Ok((offset, layout.field_types[offset].clone()))
+    }
+
     /// Lower an expression, leaving its value on the stack.
     /// Returns (known_string_index, value_type).
-    fn lower_expr(&mut self, e: &Expr) -> Result<(Option<usize>, Option<ValType>), String> {
+    fn lower_expr_expect(
+        &mut self,
+        e: &Expr,
+        expected: Option<&ValType>,
+    ) -> Result<(Option<usize>, Option<ValType>), String> {
+        let prev_line = self.cur_line;
+        if e.span.line > 0 {
+            self.cur_line = e.span.line;
+        }
+        let res = self.lower_expr_inner(e, expected);
+        self.cur_line = prev_line;
+        res
+    }
+
+    fn lower_expr_inner(
+        &mut self,
+        e: &Expr,
+        expected: Option<&ValType>,
+    ) -> Result<(Option<usize>, Option<ValType>), String> {
         match &e.kind {
             ExprKind::Int(v) => {
                 self.emit(Instr::PushInt(*v));
@@ -388,11 +648,83 @@ impl Lowerer {
                     .ok_or_else(|| format!("internal error: unknown variable '{}'", name))?;
                 self.emit(Instr::GetVar(slot));
                 let known = self.known_strings.get(name).cloned().flatten();
-                let ty = self.types.get(name).copied();
+                let ty = self.types.get(&slot).cloned();
                 Ok((known, ty))
             }
+            ExprKind::StructLit { name, fields } => {
+                let &struct_id = self
+                    .struct_ids
+                    .get(name)
+                    .ok_or_else(|| format!("internal error: unknown struct '{}'", name))?;
+                let layout = self.structs[struct_id].clone();
+                // Push field values in declaration order.
+                for (i, fname) in layout.field_names.iter().enumerate() {
+                    let Some((_, fexpr, _)) = fields.iter().find(|(n, _, _)| n == fname) else {
+                        return Err(format!(
+                            "internal error: missing field '{}' in struct '{}'",
+                            fname, name
+                        ));
+                    };
+                    self.lower_expr_expect(fexpr, Some(&layout.field_types[i]))?;
+                }
+                self.emit(Instr::NewStruct {
+                    struct_id,
+                    nfields: layout.field_names.len(),
+                });
+                Ok((None, Some(ValType::Struct(struct_id))))
+            }
+            ExprKind::ArrayLit { elements } => {
+                let expected_elem = match expected {
+                    Some(ValType::Array(inner)) => Some(inner.as_ref().clone()),
+                    _ => None,
+                };
+                if elements.is_empty() {
+                    let elem_ty = expected_elem.unwrap_or(ValType::Int);
+                    self.emit(Instr::NewArray {
+                        len: 0,
+                        elem_kind: elem_ty.val_kind(),
+                    });
+                    return Ok((None, Some(ValType::Array(Box::new(elem_ty)))));
+                }
+                let mut elem_ty = expected_elem;
+                for elem in elements {
+                    let (_k, t) = self.lower_expr_expect(elem, elem_ty.as_ref())?;
+                    if elem_ty.is_none() {
+                        elem_ty = t;
+                    }
+                }
+                let final_elem_ty = elem_ty.unwrap_or(ValType::Int);
+                self.emit(Instr::NewArray {
+                    len: elements.len(),
+                    elem_kind: final_elem_ty.val_kind(),
+                });
+                Ok((None, Some(ValType::Array(Box::new(final_elem_ty)))))
+            }
+            ExprKind::Field { object, name } => {
+                let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
+                let Some(ValType::Struct(struct_id)) = obj_ty else {
+                    return Err("internal error: field read on non-struct".to_string());
+                };
+                let (offset, field_ty) = self.lookup_field(struct_id, name)?;
+                self.emit(Instr::GetField {
+                    offset,
+                    is_heap: field_ty.is_heap(),
+                });
+                Ok((None, Some(field_ty)))
+            }
+            ExprKind::Index { object, index } => {
+                let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
+                let Some(ValType::Array(elem_ty)) = obj_ty else {
+                    return Err("internal error: index read on non-array".to_string());
+                };
+                self.lower_expr_expect(index, None)?;
+                self.emit(Instr::GetIndex {
+                    elem_is_heap: elem_ty.is_heap(),
+                });
+                Ok((None, Some(*elem_ty)))
+            }
             ExprKind::Unary { op, operand } => {
-                let (_k, ty) = self.lower_expr(operand)?;
+                let (_k, ty) = self.lower_expr_expect(operand, None)?;
                 match op {
                     UnaryOp::Neg => self.emit(Instr::Neg),
                     UnaryOp::Not => self.emit(Instr::Not),
@@ -412,16 +744,14 @@ impl Lowerer {
                     }
                 }
 
-                let (_lk, lty) = self.lower_expr(lhs)?;
-                let (rk, _rty) = self.lower_expr(rhs)?;
+                let (_lk, lty) = self.lower_expr_expect(lhs, None)?;
+                let (_rk, _rty) = self.lower_expr_expect(rhs, None)?;
 
                 let is_string = lty == Some(ValType::Str)
                     || self.is_string_expr(lhs)
                     || self.is_string_expr(rhs);
                 if *op == BinOp::Add && is_string {
                     self.emit(Instr::Concat);
-                    // result is a string, but not a known constant (unless folded above)
-                    let _ = rk;
                     return Ok((None, Some(ValType::Str)));
                 }
 
@@ -434,25 +764,36 @@ impl Lowerer {
                 };
                 Ok((None, out_ty))
             }
-            ExprKind::StructLit { .. }
-            | ExprKind::ArrayLit { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::Index { .. } => {
-                Err("structs and arrays are not supported in IR yet".to_string())
-            }
             ExprKind::Call { callee, args } => {
                 let name = match &callee.kind {
                     ExprKind::Var(n) => n.clone(),
                     _ => return Err("internal error: non-name call".to_string()),
                 };
-                for a in args {
-                    self.lower_expr(a)?;
+                if name == "len" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], None)?;
+                    self.emit(Instr::ArrayLen);
+                    return Ok((None, Some(ValType::Int)));
+                }
+                if name == "push" && args.len() == 2 {
+                    let (_k, arr_ty) = self.lower_expr_expect(&args[0], None)?;
+                    let elem_ty = match arr_ty {
+                        Some(ValType::Array(inner)) => Some(*inner),
+                        _ => None,
+                    };
+                    self.lower_expr_expect(&args[1], elem_ty.as_ref())?;
+                    self.emit(Instr::ArrayPush);
+                    return Ok((None, Some(ValType::Void)));
+                }
+                let param_tys = self.func_param_types.get(&name).cloned();
+                for (i, a) in args.iter().enumerate() {
+                    let expected_arg = param_tys.as_ref().and_then(|pts| pts.get(i));
+                    self.lower_expr_expect(a, expected_arg)?;
                 }
                 self.emit(Instr::Call {
                     func: name.clone(),
                     nargs: args.len(),
                 });
-                let ret = self.func_ret.get(&name).copied().unwrap_or(ValType::Void);
+                let ret = self.func_ret.get(&name).cloned().unwrap_or(ValType::Void);
                 Ok((None, Some(ret)))
             }
         }
@@ -494,6 +835,10 @@ impl Lowerer {
 }
 
 pub fn lower(program: &AstProgram) -> Result<Program, String> {
-    let lowerer = Lowerer::new();
+    lower_with_file(program, "<input>")
+}
+
+pub fn lower_with_file(program: &AstProgram, source_file: &str) -> Result<Program, String> {
+    let lowerer = Lowerer::new(source_file);
     lowerer.lower_program(program)
 }

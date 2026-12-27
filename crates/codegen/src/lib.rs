@@ -38,12 +38,12 @@ enum Ty {
     Void,
 }
 
-fn map_ty(t: ValType) -> Ty {
+fn map_ty(t: &ValType) -> Ty {
     match t {
         ValType::Int => Ty::Int,
         ValType::Float => Ty::Float,
         ValType::Bool => Ty::Bool,
-        ValType::Str => Ty::Str,
+        ValType::Str | ValType::Struct(_) | ValType::Array(_) => Ty::Str,
         ValType::Void => Ty::Void,
     }
 }
@@ -98,8 +98,8 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
     for f in &program.functions {
         let mut sig = module.make_signature();
         sig.call_conv = CallConv::WindowsFastcall;
-        let params: Vec<Ty> = f.param_types.iter().copied().map(map_ty).collect();
-        let ret = map_ty(f.ret);
+        let params: Vec<Ty> = f.param_types.iter().map(map_ty).collect();
+        let ret = map_ty(&f.ret);
         for p in &params {
             sig.params.push(AbiParam::new(cl_ty(*p)));
         }
@@ -276,7 +276,7 @@ fn define_function(
     let mut vars: Vec<Variable> = Vec::new();
     let mut local_tys: Vec<Ty> = Vec::new();
     for i in 0..f.nlocals {
-        let ty = f.local_types.get(i).copied().map(map_ty).unwrap_or(Ty::Int);
+        let ty = f.local_types.get(i).map(map_ty).unwrap_or(Ty::Int);
         local_tys.push(ty);
         vars.push(builder.declare_var(cl_ty(ty)));
     }
@@ -509,6 +509,25 @@ fn define_function(
                 }
                 builder.ins().return_(&[]);
                 terminated = true;
+            }
+            Instr::ReleaseVar(slot) => {
+                let val = builder.use_var(vars[*slot]);
+                let callee = module.declare_func_in_func(rt.str_release, builder.func);
+                builder.ins().call(callee, &[val]);
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.def_var(vars[*slot], zero);
+            }
+            Instr::NewStruct { .. }
+            | Instr::GetField { .. }
+            | Instr::SetField { .. }
+            | Instr::NewArray { .. }
+            | Instr::GetIndex { .. }
+            | Instr::SetIndex { .. }
+            | Instr::ArrayLen
+            | Instr::ArrayPush => {
+                return Err(
+                    "struct/array instructions are not implemented in codegen yet".to_string(),
+                );
             }
         }
         i += 1;

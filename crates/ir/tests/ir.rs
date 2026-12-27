@@ -43,3 +43,135 @@ fn concat_folded_when_both_known() {
     // no Concat instruction needed
     assert!(!main.instrs.iter().any(|i| matches!(i, Instr::Concat)));
 }
+
+#[test]
+fn m2_lowers_structs_field_read_write_and_source_lines() {
+    let src = r#"struct Point {
+    x: int,
+    y: int,
+}
+
+fun main() {
+    let p = Point { y: 2, x: 1 }
+    p.x = 10
+    say(p.x)
+}
+"#;
+    let tokens = lexer::lex(src).expect("lex");
+    let ast = parser::parse(&tokens).expect("parse");
+    let p = ir::lower_with_file(&ast, "point.ks").expect("lower");
+    assert_eq!(p.source_file, "point.ks");
+    assert_eq!(p.structs.len(), 1);
+    assert_eq!(p.structs[0].name, "Point");
+    assert_eq!(p.structs[0].field_names, vec!["x", "y"]);
+
+    let main = p.functions.iter().find(|f| f.name == "main").unwrap();
+    assert_eq!(main.instrs.len(), main.lines.len());
+    // Field initializers are reordered to declaration order: x=1, then y=2.
+    let pos_new = main
+        .instrs
+        .iter()
+        .position(|i| {
+            matches!(
+                i,
+                Instr::NewStruct {
+                    struct_id: 0,
+                    nfields: 2
+                }
+            )
+        })
+        .expect("NewStruct");
+    assert_eq!(main.instrs[pos_new - 2], Instr::PushInt(1));
+    assert_eq!(main.instrs[pos_new - 1], Instr::PushInt(2));
+    assert_eq!(main.lines[pos_new], 7);
+
+    assert!(main.instrs.iter().any(|i| matches!(
+        i,
+        Instr::SetField {
+            offset: 0,
+            is_heap: false
+        }
+    )));
+    assert!(main.instrs.iter().any(|i| matches!(
+        i,
+        Instr::GetField {
+            offset: 0,
+            is_heap: false
+        }
+    )));
+    assert!(main
+        .instrs
+        .iter()
+        .any(|i| matches!(i, Instr::ReleaseVar(_))));
+}
+
+#[test]
+fn m2_lowers_arrays_len_push_and_for_in_snapshot() {
+    let src = r#"fun main() {
+    let xs = [1, 2, 3]
+    let empty: [string] = []
+    xs[0] = len(xs)
+    push(xs, 4)
+    for v in xs {
+        say(v)
+    }
+}
+"#;
+    let p = lower_src(src);
+    let main = p.functions.iter().find(|f| f.name == "main").unwrap();
+    assert_eq!(main.instrs.len(), main.lines.len());
+    assert!(main.instrs.iter().any(|i| matches!(
+        i,
+        Instr::NewArray {
+            len: 3,
+            elem_kind: ir::ValKind::Int
+        }
+    )));
+    assert!(main.instrs.iter().any(|i| matches!(
+        i,
+        Instr::NewArray {
+            len: 0,
+            elem_kind: ir::ValKind::Heap
+        }
+    )));
+    assert!(main.instrs.iter().any(|i| matches!(
+        i,
+        Instr::SetIndex {
+            elem_is_heap: false
+        }
+    )));
+    assert!(main.instrs.iter().any(|i| matches!(i, Instr::ArrayPush)));
+    // len(xs) + 1 snapshot inside for-in
+    let len_count = main
+        .instrs
+        .iter()
+        .filter(|i| matches!(i, Instr::ArrayLen))
+        .count();
+    assert_eq!(len_count, 2);
+}
+
+#[test]
+fn m2_releases_heap_vars_on_block_exit() {
+    let src = r#"fun main() {
+    if (true) {
+        let a = [1, 2]
+        say(len(a))
+    }
+    let b = "hi"
+    say(b)
+}
+"#;
+    let p = lower_src(src);
+    let main = p.functions.iter().find(|f| f.name == "main").unwrap();
+    // Inside if-block, `a` is released before leaving the block.
+    let release_count = main
+        .instrs
+        .iter()
+        .filter(|i| matches!(i, Instr::ReleaseVar(_)))
+        .count();
+    assert!(
+        release_count >= 2,
+        "expected at least 2 ReleaseVar, got {}",
+        release_count
+    );
+}
