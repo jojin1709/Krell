@@ -361,3 +361,94 @@ fun main() {
     )
     .is_ok());
 }
+
+#[test]
+fn m3_error_handling_rules() {
+    // Valid: fail/try/or/catch and main -> !
+    assert!(check_src(
+        r#"
+fun divide(a: int, b: int) -> int ! {
+    if (b == 0) { fail "div zero" }
+    return a / b
+}
+fun ratio(a: int, b: int) -> int ! {
+    let q = try divide(a, b)
+    return q * 2
+}
+fun check_ok(ok: bool) -> ! {
+    if (!ok) { fail "bad" }
+}
+fun main() -> ! {
+    let x = divide(10, 2) or 0
+    let y = divide(10, 0) catch err {
+        say(err)
+        return
+    }
+    try check_ok(true)
+    say(x + y)
+}
+"#
+    )
+    .is_ok());
+
+    // Ignoring a fallible result is a compile error
+    let e_ign = check_src("fun f() -> int ! { return 1 }\nfun main() {\n    f()\n}").unwrap_err();
+    assert!(
+        e_ign.message.contains("unhandled"),
+        "got: {}",
+        e_ign.message
+    );
+
+    let e_void_ign = check_src("fun f() -> ! { }\nfun main() {\n    f()\n}").unwrap_err();
+    assert!(
+        e_void_ign.message.contains("unhandled"),
+        "got: {}",
+        e_void_ign.message
+    );
+
+    // Using T ! directly in say() or binding without handling
+    let e_say =
+        check_src("fun f() -> int ! { return 1 }\nfun main() {\n    say(f())\n}").unwrap_err();
+    assert!(
+        e_say.message.contains("unhandled"),
+        "got: {}",
+        e_say.message
+    );
+
+    let e_bind =
+        check_src("fun f() -> int ! { return 1 }\nfun main() {\n    let x = f()\n}").unwrap_err();
+    assert!(
+        e_bind.message.contains("unhandled"),
+        "got: {}",
+        e_bind.message
+    );
+
+    // fail / try outside fallible function
+    let e_fail = check_src("fun main() {\n    fail \"nope\"\n}").unwrap_err();
+    assert!(e_fail.message.contains("fail"), "got: {}", e_fail.message);
+
+    let e_try = check_src("fun f() -> int ! { return 1 }\nfun main() {\n    let x = try f()\n}")
+        .unwrap_err();
+    assert!(e_try.message.contains("try"), "got: {}", e_try.message);
+
+    // Non-string fail
+    let e_fstr = check_src("fun main() -> ! {\n    fail 123\n}").unwrap_err();
+    assert!(e_fstr.message.contains("string"), "got: {}", e_fstr.message);
+
+    // Mismatched `or` fallback
+    let e_or =
+        check_src("fun f() -> int ! { return 1 }\nfun main() {\n    let x = f() or \"no\"\n}")
+            .unwrap_err();
+    assert!(e_or.message.contains("fallback"), "got: {}", e_or.message);
+
+    // `catch` block that falls through
+    let e_catch = check_src(
+        "fun f() -> int ! { return 1 }\nfun main() {\n    let x = f() catch err { say(err) }\n}",
+    )
+    .unwrap_err();
+    assert!(
+        e_catch.message.contains("must exit"),
+        "got: {}",
+        e_catch.message
+    );
+}

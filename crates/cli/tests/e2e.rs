@@ -529,3 +529,110 @@ fun main() {
     assert_eq!(code, 0, "stderr: {err}");
     assert_eq!(out.replace("\r\n", "\n"), "two\n5\n2\n3\n");
 }
+
+#[test]
+fn e2e_m3_errors_or_short_circuit_try_catch_and_leaks() {
+    let src = r#"
+fun divide(a: int, b: int) -> int ! {
+    if (b == 0) {
+        fail "cannot divide by zero"
+    }
+    return a / b
+}
+
+fun side_effect() -> int {
+    say("FALLBACK RAN")
+    return 99
+}
+
+fun load_name(ok: bool) -> string ! {
+    let tmp = ["a", "b"]
+    if (!ok) {
+        fail "load failed"
+    }
+    return tmp[0] + tmp[1]
+}
+
+fun chain_fail(ok: bool) -> string ! {
+    let held = ["keep", "me"]
+    let name = try load_name(ok)
+    return name + "!"
+}
+
+fun must_be_positive(n: int) -> ! {
+    if (n <= 0) {
+        fail "must be positive"
+    }
+}
+
+fun main() {
+    // `or` MUST NOT run fallback on success
+    let a = divide(10, 2) or side_effect()
+    say(a)
+
+    // `or` runs fallback on error
+    let b = divide(10, 0) or 42
+    say(b)
+
+    // `try` propagation + heap values released on both ok and err paths
+    let s1 = chain_fail(true) or "fallback1"
+    say(s1)
+    let s2 = chain_fail(false) or "fallback2"
+    say(s2)
+
+    // `catch` receives error string and exits cleanly
+    let msg = load_name(false) catch err {
+        say("caught: " + err)
+        return
+    }
+    say(msg)
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "5\n42\nab!\nfallback2\ncaught: load failed\n"
+    );
+
+    // Void-or-error `-> !` handled with catch
+    let void_src = r#"
+fun check_pos(n: int) -> ! {
+    if (n <= 0) {
+        fail "negative"
+    }
+}
+fun main() {
+    check_pos(5) catch err {
+        say(err)
+        return
+    }
+    say("ok")
+    check_pos(0) catch err {
+        say("err: " + err)
+        return
+    }
+    say("unreachable")
+}
+"#;
+    let (out, err, code, _) = run_ks(void_src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "ok\nerr: negative\n");
+}
+
+#[test]
+fn e2e_m3_main_fallible_exits_1_with_message() {
+    let src = r#"
+fun boom() -> int ! {
+    let held = ["x", "y"]
+    fail "something broke"
+}
+fun main() -> ! {
+    let v = try boom()
+    say(v)
+}
+"#;
+    let (_out, err, code, _) = run_ks(src);
+    assert_eq!(code, 1, "expected exit 1, stderr: {err}");
+    assert!(err.contains("something broke"), "stderr: {err}");
+}

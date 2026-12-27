@@ -71,6 +71,22 @@ pub enum Instr {
         func: String,
         nargs: usize,
     },
+    /// Call a fallible function, passing a hidden pointer to `err_slot` as the last arg.
+    CallFallible {
+        func: String,
+        nargs: usize,
+        err_slot: usize,
+    },
+    /// Pop error string handle, release all heap locals, store into caller's `err_out`, return dummy.
+    Fail,
+    /// Push bool: `local[err_slot] != 0`.
+    IsErr(usize),
+    /// Push error string handle from `local[err_slot]` and zero the slot (transfers ownership).
+    TakeErr(usize),
+    /// Release error string handle in `local[err_slot]` and zero the slot.
+    DropErr(usize),
+    /// Take `local[err_slot]`, release all heap locals, store into caller's `err_out`, return dummy.
+    PropagateErr(usize),
     Jump(usize),
     JumpIfFalse(usize),
     SetVar(usize),
@@ -125,6 +141,7 @@ pub struct FunctionInstr {
     pub params: Vec<usize>,
     pub param_types: Vec<ValType>,
     pub ret: ValType,
+    pub is_fallible: bool,
     pub instrs: Vec<Instr>,
     /// 1-based source line corresponding to each instruction in `instrs`.
     pub lines: Vec<usize>,
@@ -160,6 +177,7 @@ struct Lowerer {
     known_strings: HashMap<usize, Option<usize>>,
     types: HashMap<usize, ValType>,
     func_ret: HashMap<String, ValType>,
+    func_fallible: HashMap<String, bool>,
     func_param_types: HashMap<String, Vec<ValType>>,
     cur_ret: Option<ValType>,
     next_slot: usize,
@@ -183,6 +201,7 @@ impl Lowerer {
             known_strings: HashMap::new(),
             types: HashMap::new(),
             func_ret: HashMap::new(),
+            func_fallible: HashMap::new(),
             func_param_types: HashMap::new(),
             cur_ret: None,
             next_slot: 0,
@@ -323,6 +342,7 @@ impl Lowerer {
                 None => ValType::Void,
             };
             self.func_ret.insert(f.name.clone(), ret);
+            self.func_fallible.insert(f.name.clone(), f.is_fallible);
             let mut pts = Vec::new();
             for (_, ty, _) in &f.params {
                 pts.push(self.resolve_type(ty)?);
@@ -418,6 +438,7 @@ impl Lowerer {
             params,
             param_types,
             ret,
+            is_fallible: f.is_fallible,
             instrs: self.instrs.clone(),
             lines: self.lines.clone(),
             nlocals: self.next_slot,
@@ -658,6 +679,11 @@ impl Lowerer {
                 }
                 Ok(())
             }
+            StmtKind::Fail { expr } => {
+                self.lower_expr_expect(expr, None)?;
+                self.emit(Instr::Fail);
+                Ok(())
+            }
             StmtKind::Return { expr } => {
                 if let Some(e) = expr {
                     let expected = self.cur_ret.clone();
@@ -876,6 +902,20 @@ impl Lowerer {
                     let expected_arg = param_tys.as_ref().and_then(|pts| pts.get(i));
                     self.lower_expr_expect(a, expected_arg)?;
                 }
+                let is_fall = self.func_fallible.get(&name).copied().unwrap_or(false);
+                if is_fall {
+                    let err_slot = self.fresh_slot(ValType::Int);
+                    self.emit(Instr::CallFallible {
+                        func: name.clone(),
+                        nargs: args.len(),
+                        err_slot,
+                    });
+                    // Caller must immediately unwrap via Try/Or/Catch.
+                    return Err(format!(
+                        "internal error: bare fallible call '{}' without try/or/catch",
+                        name
+                    ));
+                }
                 self.emit(Instr::Call {
                     func: name.clone(),
                     nargs: args.len(),
@@ -883,7 +923,119 @@ impl Lowerer {
                 let ret = self.func_ret.get(&name).cloned().unwrap_or(ValType::Void);
                 Ok((None, Some(ret)))
             }
+            ExprKind::Try { expr } => {
+                let (err_slot, ret_ty) = self.lower_fallible_call(expr)?;
+                let is_void = ret_ty == ValType::Void;
+                let val_slot = if !is_void {
+                    let vs = self.fresh_slot(ret_ty.clone());
+                    self.emit(Instr::SetVar(vs));
+                    Some(vs)
+                } else {
+                    None
+                };
+                self.emit(Instr::IsErr(err_slot));
+                let ok_jmp = self.current();
+                self.emit(Instr::JumpIfFalse(usize::MAX));
+                if let Some(vs) = val_slot {
+                    if ret_ty.is_heap() {
+                        self.emit(Instr::ReleaseVar(vs));
+                    }
+                }
+                self.emit(Instr::PropagateErr(err_slot));
+                let ok_label = self.current();
+                self.patch(ok_jmp, ok_label);
+                if let Some(vs) = val_slot {
+                    self.emit(Instr::GetVar(vs));
+                    if ret_ty.is_heap() {
+                        self.emit(Instr::ReleaseVar(vs));
+                    }
+                }
+                Ok((None, Some(ret_ty)))
+            }
+            ExprKind::Or { expr, fallback } => {
+                let (err_slot, ret_ty) = self.lower_fallible_call(expr)?;
+                let val_slot = self.fresh_slot(ret_ty.clone());
+                self.emit(Instr::SetVar(val_slot));
+                self.emit(Instr::IsErr(err_slot));
+                let ok_jmp = self.current();
+                self.emit(Instr::JumpIfFalse(usize::MAX));
+                self.emit(Instr::DropErr(err_slot));
+                self.lower_expr_expect(fallback, Some(&ret_ty))?;
+                self.emit(Instr::SetVar(val_slot));
+                let end_label = self.current();
+                self.patch(ok_jmp, end_label);
+                self.emit(Instr::GetVar(val_slot));
+                if ret_ty.is_heap() {
+                    self.emit(Instr::ReleaseVar(val_slot));
+                }
+                Ok((None, Some(ret_ty)))
+            }
+            ExprKind::Catch {
+                expr,
+                err_name,
+                body,
+                ..
+            } => {
+                let (err_slot, ret_ty) = self.lower_fallible_call(expr)?;
+                let is_void = ret_ty == ValType::Void;
+                let val_slot = if !is_void {
+                    let vs = self.fresh_slot(ret_ty.clone());
+                    self.emit(Instr::SetVar(vs));
+                    Some(vs)
+                } else {
+                    None
+                };
+                self.emit(Instr::IsErr(err_slot));
+                let ok_jmp = self.current();
+                self.emit(Instr::JumpIfFalse(usize::MAX));
+                if let Some(vs) = val_slot {
+                    if ret_ty.is_heap() {
+                        self.emit(Instr::ReleaseVar(vs));
+                    }
+                }
+                self.push_scope();
+                let err_var_slot = self.fresh_slot(ValType::Str);
+                self.declare_name(err_name.clone(), err_var_slot, true);
+                self.emit(Instr::TakeErr(err_slot));
+                self.emit(Instr::SetVar(err_var_slot));
+                self.known_strings.insert(err_var_slot, None);
+                for st in body {
+                    self.lower_stmt(st)?;
+                }
+                self.pop_scope_and_release();
+                let ok_label = self.current();
+                self.patch(ok_jmp, ok_label);
+                if let Some(vs) = val_slot {
+                    self.emit(Instr::GetVar(vs));
+                    if ret_ty.is_heap() {
+                        self.emit(Instr::ReleaseVar(vs));
+                    }
+                }
+                Ok((None, Some(ret_ty)))
+            }
         }
+    }
+
+    fn lower_fallible_call(&mut self, expr: &Expr) -> Result<(usize, ValType), String> {
+        let ExprKind::Call { callee, args } = &expr.kind else {
+            return Err("internal error: expected fallible function call".to_string());
+        };
+        let ExprKind::Var(name) = &callee.kind else {
+            return Err("internal error: non-name call".to_string());
+        };
+        let param_tys = self.func_param_types.get(name).cloned();
+        for (i, a) in args.iter().enumerate() {
+            let expected_arg = param_tys.as_ref().and_then(|pts| pts.get(i));
+            self.lower_expr_expect(a, expected_arg)?;
+        }
+        let err_slot = self.fresh_slot(ValType::Int);
+        self.emit(Instr::CallFallible {
+            func: name.clone(),
+            nargs: args.len(),
+            err_slot,
+        });
+        let ret = self.func_ret.get(name).cloned().unwrap_or(ValType::Void);
+        Ok((err_slot, ret))
     }
 
     fn expr_known_string(&self, e: &Expr) -> Option<String> {

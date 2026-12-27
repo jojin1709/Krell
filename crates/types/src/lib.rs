@@ -26,6 +26,7 @@ pub enum Type {
     String,
     Struct(String),
     Array(Box<Type>),
+    Fallible(Box<Type>),
     None,
 }
 
@@ -38,6 +39,13 @@ impl Type {
             Type::String => "string".to_string(),
             Type::Struct(name) => name.clone(),
             Type::Array(inner) => format!("[{}]", inner.display_name()),
+            Type::Fallible(inner) => {
+                if **inner == Type::None {
+                    "!".to_string()
+                } else {
+                    format!("{} !", inner.display_name())
+                }
+            }
             Type::None => "no value".to_string(),
         }
     }
@@ -68,6 +76,7 @@ struct Binding {
 struct FnCtx {
     declared: Option<Type>,
     inferred: Option<Type>,
+    is_fallible: bool,
 }
 
 struct StructInfo {
@@ -82,6 +91,8 @@ struct Checker {
     struct_defs: Vec<StructDef>,
     structs: HashMap<String, StructInfo>,
     loop_depth: usize,
+    cur_fn_fallible: bool,
+    cur_fn_declared: Option<Type>,
 }
 
 impl Checker {
@@ -93,6 +104,8 @@ impl Checker {
             struct_defs: program.structs.clone(),
             structs: HashMap::new(),
             loop_depth: 0,
+            cur_fn_fallible: false,
+            cur_fn_declared: None,
         }
     }
 
@@ -261,12 +274,32 @@ impl Checker {
     fn block_always_returns(stmts: &[Stmt]) -> bool {
         for s in stmts {
             match &s.kind {
-                StmtKind::Return { .. } => return true,
+                StmtKind::Return { .. } | StmtKind::Fail { .. } => return true,
                 StmtKind::If {
                     then,
                     else_branch: Some(else_stmts),
                     ..
                 } if Self::block_always_returns(then) && Self::block_always_returns(else_stmts) => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn block_always_exits(stmts: &[Stmt]) -> bool {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Return { .. }
+                | StmtKind::Fail { .. }
+                | StmtKind::Break
+                | StmtKind::Continue => return true,
+                StmtKind::If {
+                    then,
+                    else_branch: Some(else_stmts),
+                    ..
+                } if Self::block_always_exits(then) && Self::block_always_exits(else_stmts) => {
                     return true;
                 }
                 _ => {}
@@ -303,7 +336,10 @@ impl Checker {
         let mut ctx = FnCtx {
             declared: declared.clone(),
             inferred: None,
+            is_fallible: f.is_fallible,
         };
+        self.cur_fn_fallible = f.is_fallible;
+        self.cur_fn_declared = declared.clone();
         self.check_block(&f.body, &mut ctx)?;
         if let Some(ret_ty) = declared {
             if ret_ty != Type::None && !Self::block_always_returns(&f.body) {
@@ -344,6 +380,13 @@ impl Checker {
             None => None,
         };
         let t = self.check_expr_expect(expr, expected.as_ref())?;
+        if matches!(t, Type::Fallible(_)) {
+            return Err(diag(
+                expr.span,
+                format!("unhandled fallible value of type {}", t.display_name()),
+                "Handle the error with `try`, `or <fallback>`, or `catch err { ... }`.",
+            ));
+        }
         if t == Type::None {
             return Err(diag(
                 expr.span,
@@ -436,7 +479,17 @@ impl Checker {
                 Ok(None)
             }
             StmtKind::ExprStmt { expr } => {
-                self.check_expr(expr)?;
+                let t = self.check_expr(expr)?;
+                if matches!(t, Type::Fallible(_)) {
+                    return Err(diag(
+                        expr.span,
+                        format!(
+                            "unhandled error from expression of type {}",
+                            t.display_name()
+                        ),
+                        "Handle the error with `try`, `or <fallback>`, or `catch err { ... }`.",
+                    ));
+                }
                 Ok(None)
             }
             StmtKind::If {
@@ -539,6 +592,27 @@ impl Checker {
                         s.span,
                         "cannot use 'continue' outside of a loop",
                         "Use 'continue' only inside a `while` or `for-in` loop.",
+                    ));
+                }
+                Ok(None)
+            }
+            StmtKind::Fail { expr } => {
+                if !ctx.is_fallible {
+                    return Err(diag(
+                        s.span,
+                        "cannot use 'fail' inside a non-fallible function",
+                        "Mark this function's return type with `!` (for example `-> int !` or `-> !`).",
+                    ));
+                }
+                let et = self.check_expr(expr)?;
+                if et != Type::String {
+                    return Err(diag(
+                        expr.span,
+                        format!(
+                            "'fail' expects a string message, found {}",
+                            et.display_name()
+                        ),
+                        "Pass a string describing the error, like `fail \"something went wrong\"`.",
                     ));
                 }
                 Ok(None)
@@ -920,6 +994,16 @@ impl Checker {
                             "Pass a value like an int, string, struct, or array.",
                         ));
                     }
+                    if matches!(at, Type::Fallible(_)) {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "cannot pass unhandled fallible value ({}) to 'say'",
+                                at.display_name()
+                            ),
+                            "Unwrap the value first with `try`, `or`, or `catch`.",
+                        ));
+                    }
                     return Ok(Type::None);
                 }
                 if name == "len" {
@@ -1009,10 +1093,116 @@ impl Checker {
                         ));
                     }
                 }
-                match f.ret.as_ref() {
-                    Some(t) => self.resolve_type(t, f.name_span),
-                    None => Ok(Type::None),
+                let base = match f.ret.as_ref() {
+                    Some(t) => self.resolve_type(t, f.name_span)?,
+                    None => Type::None,
+                };
+                if f.is_fallible {
+                    Ok(Type::Fallible(Box::new(base)))
+                } else {
+                    Ok(base)
                 }
+            }
+            ExprKind::Try { expr } => {
+                // Note: check_stmt tracks ctx.is_fallible? We'll verify via self.cur_fn_fallible!
+                let inner = self.check_expr(expr)?;
+                let Type::Fallible(ok_ty) = inner else {
+                    return Err(diag(
+                        e.span,
+                        format!(
+                            "'try' expects a fallible value, found {}",
+                            inner.display_name()
+                        ),
+                        "Use `try` only on calls to functions whose return type ends with `!`.",
+                    ));
+                };
+                if !self.cur_fn_fallible {
+                    return Err(diag(
+                        e.span,
+                        "cannot use 'try' inside a non-fallible function",
+                        "Mark this function's return type with `!`, or handle the error with `or` / `catch`.",
+                    ));
+                }
+                Ok(*ok_ty)
+            }
+            ExprKind::Or { expr, fallback } => {
+                let inner = self.check_expr(expr)?;
+                let Type::Fallible(ok_ty) = inner else {
+                    return Err(diag(
+                        e.span,
+                        format!(
+                            "'or' expects a fallible value, found {}",
+                            inner.display_name()
+                        ),
+                        "Use `or` only on calls to functions returning `T !`.",
+                    ));
+                };
+                if *ok_ty == Type::None {
+                    return Err(diag(
+                        e.span,
+                        "cannot use 'or' with a void-or-error call ('!')",
+                        "Handle it with `try` or `catch err { ... }` instead.",
+                    ));
+                }
+                let fb_ty = self.check_expr_expect(fallback, Some(&ok_ty))?;
+                if fb_ty != *ok_ty {
+                    return Err(diag(
+                        fallback.span,
+                        format!(
+                            "'or' fallback has type {}, expected {}",
+                            fb_ty.display_name(),
+                            ok_ty.display_name()
+                        ),
+                        "Make the fallback value match the success type of the call.",
+                    ));
+                }
+                Ok(*ok_ty)
+            }
+            ExprKind::Catch {
+                expr,
+                err_name,
+                body,
+                ..
+            } => {
+                let inner = self.check_expr(expr)?;
+                let Type::Fallible(ok_ty) = inner else {
+                    return Err(diag(
+                        e.span,
+                        format!(
+                            "'catch' expects a fallible value, found {}",
+                            inner.display_name()
+                        ),
+                        "Use `catch` only on calls to functions returning `T !` or `!`.",
+                    ));
+                };
+                self.push_scope();
+                self.declare(
+                    err_name.clone(),
+                    Binding {
+                        ty: Type::String,
+                        mutable: false,
+                    },
+                );
+                let mut catch_ctx = FnCtx {
+                    declared: self.cur_fn_declared.clone(),
+                    inferred: None,
+                    is_fallible: self.cur_fn_fallible,
+                };
+                for st in body {
+                    if let Err(err) = self.check_stmt(st, &mut catch_ctx) {
+                        self.pop_scope();
+                        return Err(err);
+                    }
+                }
+                self.pop_scope();
+                if !Self::block_always_exits(body) {
+                    return Err(diag(
+                        e.span,
+                        "'catch' block must exit with return, fail, break, or continue",
+                        "End the `catch` block with `return`, `fail`, `break`, or `continue`, or use `or <fallback>` for a default value.",
+                    ));
+                }
+                Ok(*ok_ty)
             }
         }
     }

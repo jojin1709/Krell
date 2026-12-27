@@ -670,6 +670,17 @@ pub unsafe extern "C" fn kestrel_rt_array_set(
 
 // ---------- Runtime errors (friendly message, exit code 1, no crash) ----------
 
+/// Print a runtime error string handle to stderr and exit with code 1.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_panic_error(err_handle: i64) -> ! {
+    with_store(|s| {
+        let msg = s.get_str_ref(err_handle).unwrap_or("unknown error");
+        eprintln!("error: {}", msg);
+    });
+    kestrel_rt_release(err_handle);
+    std::process::exit(1);
+}
+
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]

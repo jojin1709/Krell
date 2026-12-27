@@ -10,7 +10,7 @@ use lexer::TokenKind;
 
 /// Maximum nesting depth for blocks, types, and expressions to prevent
 /// stack overflows on pathological input.
-const MAX_DEPTH: usize = 128;
+const MAX_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
@@ -89,6 +89,19 @@ pub enum ExprKind {
         callee: Box<Expr>,
         args: Vec<Expr>,
     },
+    Try {
+        expr: Box<Expr>,
+    },
+    Or {
+        expr: Box<Expr>,
+        fallback: Box<Expr>,
+    },
+    Catch {
+        expr: Box<Expr>,
+        err_name: String,
+        err_span: Span,
+        body: Vec<Stmt>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +172,9 @@ pub enum StmtKind {
     Return {
         expr: Option<Box<Expr>>,
     },
+    Fail {
+        expr: Box<Expr>,
+    },
     Break,
     Continue,
 }
@@ -169,6 +185,7 @@ pub struct Function {
     pub name_span: Span,
     pub params: Vec<(String, TypeName, Span)>,
     pub ret: Option<TypeName>,
+    pub is_fallible: bool,
     pub body: Vec<Stmt>,
 }
 
@@ -204,6 +221,10 @@ fn kind_name(kind: &TokenKind) -> &'static str {
         TokenKind::KwReturn => "keyword 'return'",
         TokenKind::KwBreak => "keyword 'break'",
         TokenKind::KwContinue => "keyword 'continue'",
+        TokenKind::KwFail => "keyword 'fail'",
+        TokenKind::KwTry => "keyword 'try'",
+        TokenKind::KwCatch => "keyword 'catch'",
+        TokenKind::KwOr => "keyword 'or'",
         TokenKind::TypeInt => "type 'int'",
         TokenKind::TypeFloat => "type 'float'",
         TokenKind::TypeBool => "type 'bool'",
@@ -442,8 +463,14 @@ impl<'a> Parser<'a> {
         }
         self.expect(&TokenKind::RParen)?;
         let mut ret = None;
+        let mut is_fallible = false;
         if self.eat(&TokenKind::Arrow) {
-            ret = Some(self.expect_type()?);
+            if self.eat(&TokenKind::Not) {
+                is_fallible = true;
+            } else {
+                ret = Some(self.expect_type()?);
+                is_fallible = self.eat(&TokenKind::Not);
+            }
         }
         let body = self.parse_block()?;
         Ok(Function {
@@ -451,6 +478,7 @@ impl<'a> Parser<'a> {
             name_span,
             params,
             ret,
+            is_fallible,
             body,
         })
     }
@@ -553,6 +581,13 @@ impl<'a> Parser<'a> {
                 span: sp,
             });
         }
+        if self.eat(&TokenKind::KwFail) {
+            let expr = Box::new(self.parse_expr()?);
+            return Ok(Stmt {
+                kind: StmtKind::Fail { expr },
+                span: sp,
+            });
+        }
         if self.eat(&TokenKind::KwReturn) {
             let expr = if self.starts_expression() {
                 Some(Box::new(self.parse_expr()?))
@@ -609,6 +644,7 @@ impl<'a> Parser<'a> {
                     | TokenKind::False
                     | TokenKind::Minus
                     | TokenKind::Not
+                    | TokenKind::KwTry
                     | TokenKind::LParen
                     | TokenKind::LBracket
             )
@@ -618,7 +654,7 @@ impl<'a> Parser<'a> {
     fn parse_expr(&mut self) -> Result<Expr, Diagnostic> {
         let prev = self.allow_struct_lit;
         self.allow_struct_lit = true;
-        let res = self.with_depth(|p| p.parse_binary(1));
+        let res = self.with_depth(|p| p.parse_error_handle());
         self.allow_struct_lit = prev;
         res
     }
@@ -626,9 +662,38 @@ impl<'a> Parser<'a> {
     fn parse_expr_no_struct(&mut self) -> Result<Expr, Diagnostic> {
         let prev = self.allow_struct_lit;
         self.allow_struct_lit = false;
-        let res = self.with_depth(|p| p.parse_binary(1));
+        let res = self.with_depth(|p| p.parse_error_handle());
         self.allow_struct_lit = prev;
         res
+    }
+
+    fn parse_error_handle(&mut self) -> Result<Expr, Diagnostic> {
+        let lhs = self.parse_binary(1)?;
+        if self.eat(&TokenKind::KwOr) {
+            let sp = self.peek_span();
+            let fallback = Box::new(self.with_depth(|p| p.parse_error_handle())?);
+            return Ok(Expr {
+                span: sp,
+                kind: ExprKind::Or {
+                    expr: Box::new(lhs),
+                    fallback,
+                },
+            });
+        }
+        if self.eat(&TokenKind::KwCatch) {
+            let (err_name, err_span) = self.expect_ident()?;
+            let body = self.parse_block()?;
+            return Ok(Expr {
+                span: err_span,
+                kind: ExprKind::Catch {
+                    expr: Box::new(lhs),
+                    err_name,
+                    err_span,
+                    body,
+                },
+            });
+        }
+        Ok(lhs)
     }
 
     fn parse_binary(&mut self, min_prec: u8) -> Result<Expr, Diagnostic> {
@@ -678,6 +743,15 @@ impl<'a> Parser<'a> {
                         op: UnaryOp::Neg,
                         operand,
                     },
+                })
+            }
+            Some(t) if t.kind == TokenKind::KwTry => {
+                let sp = Span::new(t.line, t.col);
+                self.advance();
+                let operand = Box::new(self.with_depth(|p| p.parse_unary())?);
+                Ok(Expr {
+                    span: sp,
+                    kind: ExprKind::Try { expr: operand },
                 })
             }
             Some(t) if t.kind == TokenKind::Not => {

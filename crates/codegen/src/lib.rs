@@ -13,7 +13,7 @@
 
 use cranelift_codegen::ir::{
     condcodes::{FloatCC, IntCC},
-    types, AbiParam, InstBuilder, MachMemFlags, UserFuncName,
+    types, AbiParam, InstBuilder, MachMemFlags, StackSlotData, StackSlotKind, UserFuncName,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
@@ -44,6 +44,7 @@ struct RtFuncs {
     array_set: FuncId,
     panic_div_zero: FuncId,
     panic_overflow: FuncId,
+    panic_error: FuncId,
     say_int: FuncId,
     say_float: FuncId,
     say_bool: FuncId,
@@ -194,8 +195,9 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
     }
 
     // Declare all Kestrel functions.
+    let ptr_type = module.target_config().pointer_type();
     let mut func_ids: HashMap<String, FuncId> = HashMap::new();
-    let mut func_sigs: HashMap<String, (Vec<Ty>, Ty)> = HashMap::new();
+    let mut func_sigs: HashMap<String, (Vec<Ty>, Ty, bool)> = HashMap::new();
     for f in &program.functions {
         let mut sig = module.make_signature();
         sig.call_conv = CallConv::WindowsFastcall;
@@ -204,6 +206,9 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
         for p in &params {
             sig.params.push(AbiParam::new(cl_ty(*p)));
         }
+        if f.is_fallible {
+            sig.params.push(AbiParam::new(ptr_type));
+        }
         if ret != Ty::Void {
             sig.returns.push(AbiParam::new(cl_ty(ret)));
         }
@@ -211,7 +216,7 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
             .declare_function(&f.name, Linkage::Local, &sig)
             .map_err(|e| format!("declare function '{}': {e}", f.name))?;
         func_ids.insert(f.name.clone(), id);
-        func_sigs.insert(f.name.clone(), (params, ret));
+        func_sigs.insert(f.name.clone(), (params, ret, f.is_fallible));
     }
 
     let mut entry_sig = module.make_signature();
@@ -224,7 +229,7 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
         let fid = *func_ids
             .get(&f.name)
             .ok_or_else(|| format!("missing func id for {}", f.name))?;
-        let (params, ret) = func_sigs
+        let (params, ret, _is_fallible) = func_sigs
             .get(&f.name)
             .cloned()
             .ok_or_else(|| format!("missing signature for {}", f.name))?;
@@ -344,6 +349,7 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
             &[ptr, i64t, i64t],
             None,
         )?,
+        panic_error: mk(module, "kestrel_rt_panic_error", &[i64t], None)?,
         say_int: mk(module, "kestrel_rt_say_int", &[i64t], None)?,
         say_float: mk(module, "kestrel_rt_say_float", &[types::F64], None)?,
         say_bool: mk(module, "kestrel_rt_say_bool", &[i64t], None)?,
@@ -357,7 +363,7 @@ fn define_entry(
     rt: &RtFuncs,
     struct_meta_data: &[StructMetaData],
     func_ids: &HashMap<String, FuncId>,
-    func_sigs: &HashMap<String, (Vec<Ty>, Ty)>,
+    func_sigs: &HashMap<String, (Vec<Ty>, Ty, bool)>,
     entry_id: FuncId,
     frontend_config: cranelift_codegen::isa::TargetFrontendConfig,
 ) -> Result<(), String> {
@@ -396,14 +402,51 @@ fn define_entry(
 
     if let Some(&main_id) = func_ids.get("main") {
         let callee = module.declare_func_in_func(main_id, builder.func);
-        let inst = builder.ins().call(callee, &[]);
-        if let Some((_, ret)) = func_sigs.get("main") {
-            if *ret != Ty::Void {
-                let res = builder.inst_results(inst).to_vec();
-                if ret.is_heap() {
-                    if let Some(&val) = res.first() {
-                        let rel = module.declare_func_in_func(rt.release, builder.func);
-                        builder.ins().call(rel, &[val]);
+        let main_sig = func_sigs.get("main").cloned();
+        let main_fallible = main_sig.as_ref().is_some_and(|(_, _, f)| *f);
+        if main_fallible {
+            let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                8,
+                3,
+            ));
+            let zero = builder.ins().iconst(types::I64, 0);
+            builder.ins().stack_store(ptr_type, zero, ss, 0);
+            let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+            let inst = builder.ins().call(callee, &[err_ptr]);
+            if let Some((_, ret, _)) = main_sig {
+                if ret != Ty::Void {
+                    let res = builder.inst_results(inst).to_vec();
+                    if ret.is_heap() {
+                        if let Some(&val) = res.first() {
+                            let rel = module.declare_func_in_func(rt.release, builder.func);
+                            builder.ins().call(rel, &[val]);
+                        }
+                    }
+                }
+            }
+            let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+            let is_err = builder.ins().icmp(IntCC::NotEqual, err_val, zero);
+            let err_blk = builder.create_block();
+            let ok_blk = builder.create_block();
+            builder.ins().brif(is_err, err_blk, &[], ok_blk, &[]);
+            builder.switch_to_block(err_blk);
+            let panic_fn = module.declare_func_in_func(rt.panic_error, builder.func);
+            builder.ins().call(panic_fn, &[err_val]);
+            builder
+                .ins()
+                .trap(cranelift_codegen::ir::TrapCode::unwrap_user(1));
+            builder.switch_to_block(ok_blk);
+        } else {
+            let inst = builder.ins().call(callee, &[]);
+            if let Some((_, ret, _)) = main_sig {
+                if ret != Ty::Void {
+                    let res = builder.inst_results(inst).to_vec();
+                    if ret.is_heap() {
+                        if let Some(&val) = res.first() {
+                            let rel = module.declare_func_in_func(rt.release, builder.func);
+                            builder.ins().call(rel, &[val]);
+                        }
                     }
                 }
             }
@@ -477,7 +520,7 @@ fn define_function(
     module: &mut ObjectModule,
     rt: &RtFuncs,
     func_ids: &HashMap<String, FuncId>,
-    func_sigs: &HashMap<String, (Vec<Ty>, Ty)>,
+    func_sigs: &HashMap<String, (Vec<Ty>, Ty, bool)>,
     string_data_ids: &[DataId],
     string_lens: &[i64],
     src_file_id: DataId,
@@ -492,6 +535,12 @@ fn define_function(
     ctx.func.signature.call_conv = CallConv::WindowsFastcall;
     for p in params {
         ctx.func.signature.params.push(AbiParam::new(cl_ty(*p)));
+    }
+    if f.is_fallible {
+        ctx.func
+            .signature
+            .params
+            .push(AbiParam::new(module.target_config().pointer_type()));
     }
     if ret != Ty::Void {
         ctx.func.signature.returns.push(AbiParam::new(cl_ty(ret)));
@@ -555,6 +604,11 @@ fn define_function(
         let val = builder.block_params(entry)[i];
         builder.def_var(vars[slot], val);
     }
+    let err_out_param = if f.is_fallible {
+        Some(builder.block_params(entry)[f.params.len()])
+    } else {
+        None
+    };
 
     let mut stack: Vec<cranelift_codegen::ir::Value> = Vec::new();
     let mut tstack: Vec<Ty> = Vec::new();
@@ -756,7 +810,7 @@ fn define_function(
                         args.iter().map(|(v, _)| *v).collect();
                     let inst = builder.ins().call(callee_ref, &arg_vals);
                     let sig = func_sigs.get(func).cloned();
-                    let rty = sig.map(|(_, r)| r).unwrap_or(Ty::Void);
+                    let rty = sig.map(|(_, r, _)| r).unwrap_or(Ty::Void);
                     if rty != Ty::Void {
                         stack.push(builder.inst_results(inst)[0]);
                         tstack.push(rty);
@@ -764,6 +818,114 @@ fn define_function(
                 } else {
                     return Err(format!("unknown function in codegen: {func}"));
                 }
+            }
+            Instr::CallFallible {
+                func,
+                nargs,
+                err_slot,
+            } => {
+                let mut args: Vec<(cranelift_codegen::ir::Value, Ty)> = Vec::new();
+                for _ in 0..*nargs {
+                    args.push(pop_typed(&mut stack, &mut tstack, &mut builder));
+                }
+                args.reverse();
+                let Some(&callee_id) = func_ids.get(func) else {
+                    return Err(format!("unknown function in codegen: {func}"));
+                };
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let callee_ref = module.declare_func_in_func(callee_id, builder.func);
+                let mut arg_vals: Vec<cranelift_codegen::ir::Value> =
+                    args.iter().map(|(v, _)| *v).collect();
+                arg_vals.push(err_ptr);
+                let inst = builder.ins().call(callee_ref, &arg_vals);
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                let sig = func_sigs.get(func).cloned();
+                let rty = sig.map(|(_, r, _)| r).unwrap_or(Ty::Void);
+                if rty != Ty::Void {
+                    stack.push(builder.inst_results(inst)[0]);
+                    tstack.push(rty);
+                }
+            }
+            Instr::Fail => {
+                let (err_handle, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                for (slot, ty) in local_tys.iter().enumerate().take(f.nlocals) {
+                    if ty.is_heap() {
+                        let val = builder.use_var(vars[slot]);
+                        let callee = module.declare_func_in_func(rt.release, builder.func);
+                        builder.ins().call(callee, &[val]);
+                    }
+                }
+                if let Some(err_out) = err_out_param {
+                    builder
+                        .ins()
+                        .store(MachMemFlags::new(), err_handle, err_out, 0);
+                }
+                if ret == Ty::Void {
+                    builder.ins().return_(&[]);
+                } else {
+                    let dummy = match ret {
+                        Ty::Float => builder.ins().f64const(0.0),
+                        _ => builder.ins().iconst(types::I64, 0),
+                    };
+                    builder.ins().return_(&[dummy]);
+                }
+                terminated = true;
+            }
+            Instr::IsErr(err_slot) => {
+                let v = builder.use_var(vars[*err_slot]);
+                let zero = builder.ins().iconst(types::I64, 0);
+                let is_err = builder.ins().icmp(IntCC::NotEqual, v, zero);
+                stack.push(b2i(&mut builder, is_err));
+                tstack.push(Ty::Bool);
+            }
+            Instr::TakeErr(err_slot) => {
+                let v = builder.use_var(vars[*err_slot]);
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.def_var(vars[*err_slot], zero);
+                stack.push(v);
+                tstack.push(Ty::Str);
+            }
+            Instr::DropErr(err_slot) => {
+                let v = builder.use_var(vars[*err_slot]);
+                let rel = module.declare_func_in_func(rt.release, builder.func);
+                builder.ins().call(rel, &[v]);
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.def_var(vars[*err_slot], zero);
+            }
+            Instr::PropagateErr(err_slot) => {
+                let err_handle = builder.use_var(vars[*err_slot]);
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.def_var(vars[*err_slot], zero);
+                for (slot, ty) in local_tys.iter().enumerate().take(f.nlocals) {
+                    if ty.is_heap() {
+                        let val = builder.use_var(vars[slot]);
+                        let callee = module.declare_func_in_func(rt.release, builder.func);
+                        builder.ins().call(callee, &[val]);
+                    }
+                }
+                if let Some(err_out) = err_out_param {
+                    builder
+                        .ins()
+                        .store(MachMemFlags::new(), err_handle, err_out, 0);
+                }
+                if ret == Ty::Void {
+                    builder.ins().return_(&[]);
+                } else {
+                    let dummy = match ret {
+                        Ty::Float => builder.ins().f64const(0.0),
+                        _ => builder.ins().iconst(types::I64, 0),
+                    };
+                    builder.ins().return_(&[dummy]);
+                }
+                terminated = true;
             }
             Instr::Jump(target) => {
                 let dest = *blocks
@@ -1183,6 +1345,7 @@ mod tests {
                 params: vec![],
                 param_types: vec![],
                 ret: ValType::Void,
+                is_fallible: false,
                 instrs,
                 lines,
                 nlocals: 2,
@@ -1214,6 +1377,7 @@ mod tests {
                 params: vec![],
                 param_types: vec![],
                 ret: ValType::Void,
+                is_fallible: false,
                 instrs,
                 lines: vec![1; 5],
                 nlocals: 0,
