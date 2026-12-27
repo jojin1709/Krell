@@ -1119,3 +1119,108 @@ fn emit_say(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ir::{FunctionInstr, StructLayout};
+
+    #[test]
+    fn codegen_verifies_structs_arrays_float_div_and_release() {
+        let structs = vec![StructLayout {
+            name: "Item".to_string(),
+            field_names: vec!["id".to_string(), "weight".to_string(), "name".to_string()],
+            field_types: vec![ValType::Int, ValType::Float, ValType::Str],
+        }];
+        let instrs = vec![
+            // Build Item { id: 1, weight: 2.5, name: "box" }
+            Instr::PushInt(1),
+            Instr::PushFloat(2.5),
+            Instr::PushStr(0),
+            Instr::NewStruct {
+                struct_id: 0,
+                nfields: 3,
+            },
+            Instr::SetVar(0),
+            // Read float field and divide by 2.0 (checked fdiv)
+            Instr::GetVar(0),
+            Instr::GetField {
+                offset: 1,
+                kind: ValKind::Float,
+            },
+            Instr::PushFloat(2.0),
+            Instr::BinOp(BinOp::Div),
+            Instr::Pop,
+            // Build [Item], push, len, get, release
+            Instr::NewArray {
+                len: 0,
+                elem_kind: ValKind::Heap,
+            },
+            Instr::SetVar(1),
+            Instr::GetVar(1),
+            Instr::GetVar(0),
+            Instr::ArrayPush,
+            Instr::GetVar(1),
+            Instr::ArrayLen,
+            Instr::Pop,
+            Instr::GetVar(1),
+            Instr::PushInt(0),
+            Instr::GetIndex {
+                elem_kind: ValKind::Heap,
+            },
+            Instr::Pop,
+            Instr::ReleaseVar(1),
+            Instr::ReleaseVar(0),
+            Instr::ReturnVoid,
+        ];
+        let lines = vec![1; instrs.len()];
+        let prog = Program {
+            source_file: "verify.ks".to_string(),
+            string_table: vec!["box".to_string()],
+            structs,
+            functions: vec![FunctionInstr {
+                name: "main".to_string(),
+                params: vec![],
+                param_types: vec![],
+                ret: ValType::Void,
+                instrs,
+                lines,
+                nlocals: 2,
+                local_types: vec![
+                    ValType::Struct(0),
+                    ValType::Array(Box::new(ValType::Struct(0))),
+                ],
+            }],
+        };
+        let bytes = generate(&prog).expect("codegen should verify and emit object");
+        assert!(bytes.len() > 256, "expected non-trivial object file");
+    }
+
+    #[test]
+    fn codegen_rejects_float_remainder() {
+        let instrs = vec![
+            Instr::PushFloat(5.5),
+            Instr::PushFloat(2.0),
+            Instr::BinOp(BinOp::Rem),
+            Instr::Pop,
+            Instr::ReturnVoid,
+        ];
+        let prog = Program {
+            source_file: "rem.ks".to_string(),
+            string_table: vec![],
+            structs: vec![],
+            functions: vec![FunctionInstr {
+                name: "main".to_string(),
+                params: vec![],
+                param_types: vec![],
+                ret: ValType::Void,
+                instrs,
+                lines: vec![1; 5],
+                nlocals: 0,
+                local_types: vec![],
+            }],
+        };
+        let err = generate(&prog).expect_err("float % must be rejected");
+        assert!(err.contains('%'), "unexpected err: {err}");
+    }
+}
