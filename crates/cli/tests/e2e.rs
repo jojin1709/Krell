@@ -1809,3 +1809,34 @@ fun main() -> ! {{
     assert_eq!(code, 0, "stderr: {err}");
     assert_eq!(out.replace("\r\n", "\n"), "denied-net\nhello-http\nping\n");
 }
+
+#[test]
+fn e2e_m8_kestrel_fmt_and_check() {
+    let file = std::env::temp_dir().join(format!("kestrel_fmt_{}.ks", std::process::id()));
+    fs::write(&file, "fun main() {\nlet x = 1\nsay(x)\n}\n").unwrap();
+
+    // --check fails on unformatted file.
+    let c1 = Command::new(kestrel_bin())
+        .args(["fmt", "--check", file.to_str().unwrap()])
+        .output()
+        .expect("run fmt --check");
+    assert_eq!(c1.status.code(), Some(1));
+
+    // fmt rewrites in place.
+    let f = Command::new(kestrel_bin())
+        .args(["fmt", file.to_str().unwrap()])
+        .output()
+        .expect("run fmt");
+    assert_eq!(f.status.code(), Some(0));
+    let got = fs::read_to_string(&file).unwrap();
+    assert_eq!(got, "fun main() {\n    let x = 1\n    say(x)\n}\n");
+
+    // --check now passes.
+    let c2 = Command::new(kestrel_bin())
+        .args(["fmt", "--check", file.to_str().unwrap()])
+        .output()
+        .expect("run fmt --check 2");
+    assert_eq!(c2.status.code(), Some(0));
+
+    let _ = fs::remove_file(&file);
+}

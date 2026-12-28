@@ -5,6 +5,7 @@ use std::process::{Command, ExitCode};
 
 use clap::{Parser, Subcommand};
 
+mod fmt;
 mod modules;
 
 #[derive(Parser)]
@@ -43,6 +44,14 @@ enum Commands {
         /// Path to a .ks source file
         file: String,
     },
+    /// Format a Kestrel source file in place (or verify formatting with --check).
+    Fmt {
+        /// Path to a .ks source file
+        file: String,
+        /// Exit with code 1 if the file is not already formatted
+        #[arg(long)]
+        check: bool,
+    },
     /// Print the Kestrel version.
     Version,
 }
@@ -56,6 +65,7 @@ fn main() -> ExitCode {
             cmd_build(&file, output.as_deref()).map(|_| ()).into_exit()
         }
         Commands::Run { file } => cmd_run(&file),
+        Commands::Fmt { file, check } => cmd_fmt(&file, check),
         Commands::Version => {
             println!("kestrel {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -558,6 +568,41 @@ fn cmd_build(path: &str, output: Option<&str>) -> Result<PathBuf, String> {
         println!("Copied kestrel_runtime.dll to {}", dll.display());
     }
     Ok(exe)
+}
+
+fn cmd_fmt(path: &str, check: bool) -> ExitCode {
+    let source = match read_source(path) {
+        Ok(s) => s,
+        Err(d) => {
+            emit_pretty(&d, None);
+            return ExitCode::from(1);
+        }
+    };
+    let formatted = fmt::format_source(&source);
+    let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
+    if check {
+        if normalized == formatted {
+            println!("{path} is already nicely formatted!");
+            ExitCode::SUCCESS
+        } else {
+            eprintln!("{path} needs formatting. Run `kestrel fmt {path}` to fix it.");
+            ExitCode::from(1)
+        }
+    } else if normalized == formatted {
+        println!("{path} is already nicely formatted!");
+        ExitCode::SUCCESS
+    } else {
+        match fs::write(path, formatted) {
+            Ok(()) => {
+                println!("Formatted {path} — squeaky clean!");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("Could not write {path}: {e}");
+                ExitCode::from(1)
+            }
+        }
+    }
 }
 
 fn cmd_run(path: &str) -> ExitCode {
