@@ -31,6 +31,7 @@
   <a href="examples/arrays.ks">Arrays</a> ·
   <a href="examples/maps.ks">Maps</a> ·
   <a href="examples/modules/main.ks">Modules</a> ·
+  <a href="examples/todo/main.ks">Todo App</a> ·
   <a href="https://github.com/jojin1709/kestrel/issues">Issues</a>
 </p>
 
@@ -149,6 +150,7 @@ cargo run -p cli -- run examples/structs.ks
 cargo run -p cli -- run examples/arrays.ks
 cargo run -p cli -- run examples/maps.ks
 cargo run -p cli -- run examples/modules/main.ks
+cargo run -p cli -- run examples/todo/main.ks
 ```
 
 ### CLI Commands

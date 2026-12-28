@@ -790,3 +790,87 @@ fn e2e_m3_modules_diamond_missing_and_circular() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn e2e_bug_trailing_catch_and_if_return_jump_target() {
+    let src = r#"
+fun may_fail(flag: bool) -> ! {
+    if flag {
+        fail "boom"
+    }
+}
+
+fun call_catch_last(flag: bool) {
+    let msg = "local" + "!"
+    may_fail(flag) catch err {
+        say(err + " " + msg)
+        return
+    }
+}
+
+fun call_if_last(flag: bool) {
+    let msg = "ok" + "!"
+    if flag {
+        say(msg)
+        return
+    }
+}
+
+fun main() {
+    call_catch_last(true)
+    call_catch_last(false)
+    call_if_last(true)
+    call_if_last(false)
+    say("done")
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "boom local!\nok!\ndone\n");
+}
+
+#[test]
+fn e2e_examples_todo_multifile() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let todo_main = root.join("examples/todo/main.ks");
+    let out = Command::new(kestrel_bin())
+        .env("KESTREL_CHECK_LEAKS", "1")
+        .args(["run", todo_main.to_str().unwrap()])
+        .output()
+        .expect("run todo example");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        stdout,
+        "\
+Caught add error: task title cannot be empty
+Caught add error: priority must be between 1 and 3
+Completed task id:
+1
+Caught complete error: key not found
+Next urgent: Benchmark maps
+Board:
+  [done] Fix parser edge case
+  [low] Clean up examples
+  [urgent] Benchmark maps
+Pending:
+2
+Lookup id3: Clean up examples
+Lookup id2: <missing>
+1
+1
+2
+0
+3
+1
+Last id:
+4
+"
+    );
+}

@@ -446,10 +446,16 @@ impl Lowerer {
             self.lower_stmt(s)?;
         }
         let ret = self.func_ret.get(&f.name).cloned().unwrap_or(ValType::Void);
-        let ends_with_return = matches!(
-            self.instrs.last(),
-            Some(Instr::Return) | Some(Instr::ReturnVoid)
-        );
+        let end_idx = self.instrs.len();
+        let has_jump_to_end = self.instrs.iter().any(|ins| match ins {
+            Instr::Jump(t) | Instr::JumpIfFalse(t) => *t == end_idx,
+            _ => false,
+        });
+        let ends_with_return = !has_jump_to_end
+            && matches!(
+                self.instrs.last(),
+                Some(Instr::Return) | Some(Instr::ReturnVoid)
+            );
         if !ends_with_return {
             self.pop_scope_and_release();
             if ret != ValType::Void {
