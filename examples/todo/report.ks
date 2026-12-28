@@ -7,13 +7,11 @@ fun print_board(b: models.Board) {
         let label = models.status_label(task)
         say("  " + label + " " + task.title)
     }
-    say("Pending:")
-    say(store.count_pending(b))
+    say("Pending: " + str(store.count_pending(b)))
 }
 
 fun lookup_title(b: models.Board, id: int) -> string {
-    let task = find_title_or_fail(b, id) or "<missing>"
-    return task
+    return find_title_or_fail(b, id) or "<missing>"
 }
 
 fun find_title_or_fail(b: models.Board, id: int) -> string ! {

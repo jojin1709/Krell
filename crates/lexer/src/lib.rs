@@ -69,6 +69,10 @@ enum RawToken {
     LtEq,
     #[token(">=")]
     GtEq,
+    #[token("&&")]
+    AndAnd,
+    #[token("||")]
+    OrOr,
 
     #[token("+")]
     Plus,
@@ -185,6 +189,8 @@ pub enum TokenKind {
     LtEq,
     Gt,
     GtEq,
+    AndAnd,
+    OrOr,
     Not,
     LParen,
     RParen,
@@ -255,6 +261,8 @@ fn to_kind(raw: RawToken) -> TokenKind {
         RawToken::NotEq => TokenKind::NotEq,
         RawToken::LtEq => TokenKind::LtEq,
         RawToken::GtEq => TokenKind::GtEq,
+        RawToken::AndAnd => TokenKind::AndAnd,
+        RawToken::OrOr => TokenKind::OrOr,
         RawToken::Plus => TokenKind::Plus,
         RawToken::Minus => TokenKind::Minus,
         RawToken::Star => TokenKind::Star,
@@ -442,6 +450,22 @@ mod tests {
         let tokens = lex("// line comment\n/* block\n comment */ let x = 1").unwrap();
         assert_eq!(tokens[0].kind, TokenKind::KwLet);
         assert_eq!(tokens[1].kind, TokenKind::Ident("x".to_string()));
+    }
+
+    #[test]
+    fn lexes_logical_and_or() {
+        assert_eq!(
+            kinds("a && b || !c"),
+            vec![
+                TokenKind::Ident("a".to_string()),
+                TokenKind::AndAnd,
+                TokenKind::Ident("b".to_string()),
+                TokenKind::OrOr,
+                TokenKind::Not,
+                TokenKind::Ident("c".to_string()),
+                TokenKind::Eof,
+            ]
+        );
     }
 
     #[test]

@@ -1143,6 +1143,21 @@ impl Checker {
                         }
                         Ok(Type::Bool)
                     }
+                    BinOp::And | BinOp::Or => {
+                        if lt == Type::Bool && rt == Type::Bool {
+                            Ok(Type::Bool)
+                        } else {
+                            Err(diag(
+                                e.span,
+                                format!(
+                                    "logical operator requires two bools, found {} and {}",
+                                    lt.display_name(),
+                                    rt.display_name()
+                                ),
+                                "Use bool expressions on both sides of `&&` and `||`.",
+                            ))
+                        }
+                    }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         if (lt == Type::Int && rt == Type::Int)
                             || (lt == Type::Float && rt == Type::Float)
@@ -1302,6 +1317,77 @@ impl Checker {
                         ));
                     };
                     return Ok(Type::Array(kty));
+                }
+                if name == "str" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'str' expects 1 argument, found {}", args.len()),
+                            "Call it like `str(value)`.",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if matches!(ty, Type::Int | Type::Float | Type::Bool) {
+                        return Ok(Type::String);
+                    }
+                    return Err(diag(
+                        args[0].span,
+                        format!(
+                            "'str' expects an int, float, or bool, found {}",
+                            ty.display_name()
+                        ),
+                        "Pass an int, float, or bool to `str(...)`.",
+                    ));
+                }
+                if name == "pop" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'pop' expects 1 argument, found {}", args.len()),
+                            "Call it like `pop(items)`.",
+                        ));
+                    }
+                    let arr_ty = self.check_expr(&args[0])?;
+                    let Type::Array(elem_ty) = arr_ty else {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'pop' expects an array, found {}", arr_ty.display_name()),
+                            "Pass an array value to `pop(...)`.",
+                        ));
+                    };
+                    return Ok(*elem_ty);
+                }
+                if name == "remove_at" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'remove_at' expects 2 arguments, found {}", args.len()),
+                            "Call it like `remove_at(items, index)`.",
+                        ));
+                    }
+                    let arr_ty = self.check_expr(&args[0])?;
+                    let Type::Array(elem_ty) = arr_ty else {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "first argument to 'remove_at' must be an array, found {}",
+                                arr_ty.display_name()
+                            ),
+                            "Call it like `remove_at(items, index)`.",
+                        ));
+                    };
+                    let idx_ty = self.check_expr(&args[1])?;
+                    if idx_ty != Type::Int {
+                        return Err(diag(
+                            args[1].span,
+                            format!(
+                                "second argument to 'remove_at' must be int, found {}",
+                                idx_ty.display_name()
+                            ),
+                            "Pass an integer index to `remove_at(items, index)`.",
+                        ));
+                    }
+                    return Ok(*elem_ty);
                 }
                 if name == "push" {
                     if args.len() != 2 {
@@ -1474,7 +1560,7 @@ impl Checker {
                     }
                 }
                 self.pop_scope();
-                if !Self::block_always_exits(body) {
+                if *ok_ty != Type::None && !Self::block_always_exits(body) {
                     return Err(diag(
                         e.span,
                         "'catch' block must exit with return, fail, break, or continue",

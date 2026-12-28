@@ -309,3 +309,31 @@ fn m2_deep_nesting_returns_error_not_crash() {
     let d3 = parse_err(&deep_arrays);
     assert!(d3.message.contains("too deep"), "got: {}", d3.message);
 }
+
+#[test]
+fn hundred_else_if_branches_parse_cleanly() {
+    let mut src = String::from("fun main() {\n    let x = 50\n    if x == 0 { say(0) }");
+    for i in 1..=100 {
+        src.push_str(&format!(" else if x == {i} {{ say({i}) }}"));
+    }
+    src.push_str(" else { say(-1) }\n}\n");
+    let prog = parse_src(&src);
+    assert_eq!(prog.functions.len(), 1);
+}
+
+#[test]
+fn parses_logical_and_or_precedence() {
+    let prog = parse_src("fun main() { let r = a == 1 || b == 2 && c < 3 }");
+    let stmt = &prog.functions[0].body[0];
+    let StmtKind::Let { expr, .. } = &stmt.kind else {
+        panic!("expected let");
+    };
+    let ExprKind::Binary { op, rhs, .. } = &expr.kind else {
+        panic!("expected binary");
+    };
+    assert_eq!(*op, BinOp::Or);
+    let ExprKind::Binary { op: rhs_op, .. } = &rhs.kind else {
+        panic!("expected rhs binary");
+    };
+    assert_eq!(*rhs_op, BinOp::And);
+}

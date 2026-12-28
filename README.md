@@ -41,11 +41,11 @@
 
 ## Why Kestrel
 
-- **Clean, Readable Syntax** — Small keyword surface, type inference for `let`/`var`, no semicolons, `struct`, `map`, `import`, `for-in`, `if`/`else if`/`else`, `while`, `break`, and `continue`.
-- **Explicit Error Handling (No Hidden Exceptions)** — Fallible functions (`-> T !` / `-> !`) use a hidden `err_out` pointer with **zero heap allocation on the success path**. Callers must handle errors with `try`, short-circuiting `or`, or `catch err { ... }`. `main() -> !` prints the error and exits `1`.
+- **Clean, Readable Syntax** — Small keyword surface, type inference for `let`/`var`, no semicolons, `struct`, `map`, `import`, `for-in`, `if`/`else if`/`else`, `while`, `break`, `continue`, short-circuiting `&&`/`||`, and `str()`.
+- **Explicit Error Handling (No Hidden Exceptions)** — Fallible functions (`-> T !` / `-> !`) use a hidden `err_out` pointer with **zero heap allocation on the success path**. Callers handle errors with `try`, short-circuiting `or`, or `catch err { ... }` (void `-> !` calls may fall through after `catch`). `main() -> !` prints the error and exits `1`.
 - **Native Speed via Cranelift** — Compiles straight to native `x86_64` COFF object code and links a standalone `.exe` — no interpreter or VM overhead.
 - **No Garbage Collector** — `int`, `float`, and `bool` are native Cranelift values (`i64`/`f64`/`i64`). Heap values (`string`, `struct`, `[T]`, `map[K, V]`) live in a single `thread_local!` reference-counted slab `Store` with **iterative** release (safe at 100,000+ depth).
-- **Safe Runtime Errors** — Array out-of-bounds, integer/float divide by zero, integer modulo by zero, and `i64::MIN / -1` print a friendly message with file and line and exit with code `1` — never a crash.
+- **Safe Runtime Errors** — Array out-of-bounds, `pop()` on empty array, `remove_at()` out-of-bounds, integer/float divide by zero, integer modulo by zero, and `i64::MIN / -1` print a friendly message with file and line and exit with code `1` — never a crash.
 - **Compiler Never Panics** — Compile errors report file, line, column, caret, plain-English explanation, and a suggested fix. Supports `NO_COLOR` and `--json` for tooling.
 - **Simple, Modular Workspace** — Seven focused Rust crates (`lexer` → `parser` → `types` → `ir` → `codegen` → `runtime` → `cli`).
 
@@ -159,7 +159,7 @@ cargo run -p cli -- run examples/todo/main.ks
 | --- | --- |
 | `kestrel new <name>` | Create a new project folder with a starter `hello.ks` file. |
 | `kestrel check [--json] <file>` | Lex, parse, load imports, and type-check a file without emitting an executable. |
-| `kestrel build <file>` | Compile to native object code and link `<name>.exe` with the runtime. |
+| `kestrel build [-o <path>] <file>` | Compile to native object code and link `<name>.exe` (or `<path>`) with the runtime. |
 | `kestrel run <file>` | Build and execute the resulting native executable (`KESTREL_CHECK_LEAKS=1` checks zero live heap objects; `KESTREL_REPORT_PEAK_MEM=1` prints peak working set MB). |
 
 ---

@@ -34,6 +34,9 @@ enum Commands {
     Build {
         /// Path to a .ks source file
         file: String,
+        /// Optional output executable path
+        #[arg(short = 'o', long = "output")]
+        output: Option<String>,
     },
     /// Compile and run a Kestrel source file.
     Run {
@@ -47,7 +50,9 @@ fn main() -> ExitCode {
     match cli.command {
         Commands::New { name } => cmd_new(&name),
         Commands::Check { file, json } => cmd_check(&file, json),
-        Commands::Build { file } => cmd_build(&file).map(|_| ()).into_exit(),
+        Commands::Build { file, output } => {
+            cmd_build(&file, output.as_deref()).map(|_| ()).into_exit()
+        }
         Commands::Run { file } => cmd_run(&file),
     }
 }
@@ -435,7 +440,7 @@ fn main() {
     Ok(())
 }
 
-fn build_exe(path: &str, source: &str) -> Result<PathBuf, Diag> {
+fn build_exe(path: &str, source: &str, output: Option<&Path>) -> Result<PathBuf, Diag> {
     let obj_bytes = compile_to_object(path, source)?;
 
     let src_path = PathBuf::from(path);
@@ -444,8 +449,18 @@ fn build_exe(path: &str, source: &str) -> Result<PathBuf, Diag> {
         .and_then(|s| s.to_str())
         .unwrap_or("program");
     let out_dir = src_path.parent().unwrap_or_else(|| Path::new("."));
-    let obj_path = out_dir.join(format!("{}.obj", stem));
-    let exe_path = out_dir.join(format!("{}.exe", stem));
+    let exe_path = match output {
+        Some(p) => {
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            p.to_path_buf()
+        }
+        None => out_dir.join(format!("{}.exe", stem)),
+    };
+    let obj_path = exe_path.with_extension("obj");
 
     fs::write(&obj_path, &obj_bytes).map_err(|e| Diag {
         file: path.to_string(),
@@ -469,12 +484,12 @@ fn build_exe(path: &str, source: &str) -> Result<PathBuf, Diag> {
     Ok(exe_path)
 }
 
-fn cmd_build(path: &str) -> Result<PathBuf, String> {
+fn cmd_build(path: &str, output: Option<&str>) -> Result<PathBuf, String> {
     let source = read_source(path).map_err(|d| {
         emit_pretty(&d, None);
         "build failed".to_string()
     })?;
-    let exe = build_exe(path, &source).map_err(|d| {
+    let exe = build_exe(path, &source, output.map(Path::new)).map_err(|d| {
         emit_pretty(&d, Some(&source));
         "build failed".to_string()
     })?;
@@ -490,7 +505,7 @@ fn cmd_run(path: &str) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let exe = match build_exe(path, &source) {
+    let exe = match build_exe(path, &source, None) {
         Ok(p) => p,
         Err(d) => {
             emit_pretty(&d, Some(&source));

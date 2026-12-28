@@ -56,9 +56,10 @@ enum HeapObj {
     Map {
         key_kind: ValKind,
         val_kind: ValKind,
-        /// Preserves insertion order.
-        entries: Vec<(i64, i64)>,
+        /// Preserves insertion order; `None` marks a removed tombstone slot.
+        entries: Vec<Option<(i64, i64)>>,
         index: HashMap<MapKey, usize>,
+        live: usize,
     },
 }
 
@@ -189,7 +190,7 @@ impl Store {
                             entries,
                             ..
                         } => {
-                            for (k, v) in entries {
+                            for (k, v) in entries.into_iter().flatten() {
                                 if key_kind == ValKind::Heap && k > 0 {
                                     stack.push(k);
                                 }
@@ -356,17 +357,21 @@ impl Store {
                             key_kind,
                             val_kind,
                             entries,
+                            live,
                             ..
                         } => {
-                            if entries.is_empty() {
+                            if *live == 0 {
                                 out.push_str("{}");
                                 continue;
                             }
                             active.insert(id);
                             stack.push(Frame::Exit(id));
                             stack.push(Frame::Text("}".to_string()));
-                            for i in (0..entries.len()).rev() {
-                                let (raw_k, raw_v) = entries[i];
+                            let mut emitted = 0usize;
+                            for slot in entries.iter().rev() {
+                                let Some((raw_k, raw_v)) = *slot else {
+                                    continue;
+                                };
                                 match val_kind {
                                     ValKind::Heap => stack.push(Frame::Enter {
                                         id: raw_v,
@@ -403,7 +408,8 @@ impl Store {
                                         stack.push(Frame::Text("<float>".to_string()))
                                     }
                                 }
-                                if i > 0 {
+                                emitted += 1;
+                                if emitted < *live {
                                     stack.push(Frame::Text(", ".to_string()));
                                 }
                             }
@@ -441,15 +447,24 @@ impl Store {
         let mut to_release_val = 0i64;
         let mut to_release_key = 0i64;
         if let Some(entry) = self.get_mut(h) {
-            if let HeapObj::Map { entries, index, .. } = &mut entry.obj {
+            if let HeapObj::Map {
+                entries,
+                index,
+                live,
+                ..
+            } = &mut entry.obj
+            {
                 if let Some(&pos) = index.get(&mk) {
-                    to_release_val = entries[pos].1;
-                    entries[pos].1 = val;
+                    if let Some(pair) = entries[pos].as_mut() {
+                        to_release_val = pair.1;
+                        pair.1 = val;
+                    }
                     to_release_key = key;
                 } else {
                     let pos = entries.len();
-                    entries.push((key, val));
+                    entries.push(Some((key, val)));
                     index.insert(mk, pos);
+                    *live += 1;
                 }
             }
         }
@@ -727,6 +742,68 @@ pub extern "C" fn kestrel_rt_array_len(h: i64) -> i64 {
     })
 }
 
+/// Remove and return the last element of an array. Prints a friendly error and exits 1 if empty.
+///
+/// # Safety
+/// `file_ptr` must point to `file_len` valid bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_array_pop(
+    h: i64,
+    file_ptr: i64,
+    file_len: i64,
+    line: i64,
+) -> i64 {
+    let result = with_store(|s| {
+        let popped = match s.get_mut(h).map(|e| &mut e.obj) {
+            Some(HeapObj::Array { items, .. }) => items.pop(),
+            _ => None,
+        };
+        s.release(h);
+        popped
+    });
+    match result {
+        Some(v) => v,
+        None => {
+            let file = unsafe { read_utf8(file_ptr, file_len) };
+            eprintln!("runtime error at {file}:{line}: cannot pop() from an empty array");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Bounds-checked removal at `idx`. Prints a friendly error and exits 1 if out of bounds.
+///
+/// # Safety
+/// `file_ptr` must point to `file_len` valid bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_array_remove_at(
+    h: i64,
+    idx: i64,
+    file_ptr: i64,
+    file_len: i64,
+    line: i64,
+) -> i64 {
+    let result = with_store(|s| {
+        let res = match s.get_mut(h).map(|e| &mut e.obj) {
+            Some(HeapObj::Array { items, .. }) => {
+                let len = items.len() as i64;
+                if idx < 0 || idx >= len {
+                    Err(len)
+                } else {
+                    Ok(items.remove(idx as usize))
+                }
+            }
+            _ => Err(0),
+        };
+        s.release(h);
+        res
+    });
+    match result {
+        Ok(v) => v,
+        Err(len) => unsafe { kestrel_rt_panic_oob(file_ptr, file_len, line, idx, len) },
+    }
+}
+
 /// Bounds-checked array read. Retains element if `elem_is_heap != 0`, releases `h`.
 ///
 /// # Safety
@@ -817,6 +894,7 @@ pub extern "C" fn kestrel_rt_map_new(key_kind: i64, val_kind: i64) -> i64 {
             val_kind: vk,
             entries: Vec::new(),
             index: HashMap::new(),
+            live: 0,
         })
     })
 }
@@ -880,7 +958,7 @@ pub unsafe extern "C" fn kestrel_rt_map_get(
         let found = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Map { entries, index, .. }) => index
                 .get(&mk)
-                .and_then(|&pos| entries.get(pos).map(|e| e.1)),
+                .and_then(|&pos| entries.get(pos).and_then(|slot| slot.map(|e| e.1))),
             _ => None,
         };
         if key_is_heap != 0 {
@@ -958,21 +1036,58 @@ pub extern "C" fn kestrel_rt_map_remove(
             }
         };
         let mk = s.make_map_key(key_kind, key);
-        let removed = match s.get_mut(h).map(|e| &mut e.obj) {
-            Some(HeapObj::Map { entries, index, .. }) => {
-                if let Some(pos) = index.remove(&mk) {
-                    let (old_k, old_v) = entries.remove(pos);
-                    for idx in index.values_mut() {
-                        if *idx > pos {
-                            *idx -= 1;
+        let removed = {
+            let mut need_compact = false;
+            let rem = match s.get_mut(h).map(|e| &mut e.obj) {
+                Some(HeapObj::Map {
+                    entries,
+                    index,
+                    live,
+                    ..
+                }) => {
+                    if let Some(pos) = index.remove(&mk) {
+                        let taken = entries[pos].take();
+                        if taken.is_some() {
+                            *live -= 1;
+                            if entries.len() > 64 && *live * 2 < entries.len() {
+                                need_compact = true;
+                            }
                         }
+                        taken
+                    } else {
+                        None
                     }
-                    Some((old_k, old_v))
-                } else {
-                    None
+                }
+                _ => None,
+            };
+            if need_compact {
+                let raw_pairs: Vec<(i64, i64)> = match s.get(h).map(|e| &e.obj) {
+                    Some(HeapObj::Map { entries, .. }) => {
+                        entries.iter().flatten().copied().collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let new_keys: Vec<(MapKey, usize)> = raw_pairs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(k, _))| (s.make_map_key(key_kind, k), i))
+                    .collect();
+                if let Some(HeapObj::Map {
+                    entries,
+                    index,
+                    live,
+                    ..
+                }) = s.get_mut(h).map(|e| &mut e.obj)
+                {
+                    *entries = raw_pairs.into_iter().map(Some).collect();
+                    index.clear();
+                    for (k, i) in new_keys {
+                        index.insert(k, i);
+                    }
+                    *live = entries.len();
                 }
             }
-            _ => None,
+            rem
         };
         if key_is_heap != 0 {
             s.release(key);
@@ -996,7 +1111,7 @@ pub extern "C" fn kestrel_rt_map_remove(
 pub extern "C" fn kestrel_rt_map_len(h: i64) -> i64 {
     with_store(|s| {
         let len = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Map { entries, .. }) => entries.len() as i64,
+            Some(HeapObj::Map { live, .. }) => *live as i64,
             _ => 0,
         };
         s.release(h);
@@ -1013,7 +1128,11 @@ pub extern "C" fn kestrel_rt_map_keys(h: i64) -> i64 {
                 key_kind, entries, ..
             }) => (
                 *key_kind,
-                entries.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+                entries
+                    .iter()
+                    .flatten()
+                    .map(|(k, _)| *k)
+                    .collect::<Vec<_>>(),
             ),
             _ => (ValKind::Int, Vec::new()),
         };
@@ -1082,6 +1201,25 @@ pub unsafe extern "C" fn kestrel_rt_panic_oob(
 #[no_mangle]
 pub extern "C" fn kestrel_rt_say_int(v: i64) {
     println!("{}", v);
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_int_to_str(v: i64) -> i64 {
+    with_store(|s| s.insert(HeapObj::Str(v.to_string())))
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_float_to_str(v: f64) -> i64 {
+    with_store(|s| s.insert(HeapObj::Str(format_float(v))))
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_bool_to_str(v: i64) -> i64 {
+    with_store(|s| {
+        s.insert(HeapObj::Str(
+            if v != 0 { "true" } else { "false" }.to_string(),
+        ))
+    })
 }
 
 #[no_mangle]

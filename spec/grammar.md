@@ -571,7 +571,8 @@ fun main() {
 - Using `m[k]` directly where `V` is expected (without `or`, `catch`, or `try`).
 
 #### Runtime behaviour & memory ownership
-- Stored in the unified `thread_local! RefCell<Store>` slab as `HeapObj::Map { key_kind, val_kind, entries: Vec<(i64, i64)>, index: HashMap<MapKey, usize> }`.
+- Stored in the unified `thread_local! RefCell<Store>` slab as `HeapObj::Map { key_kind, val_kind, entries: Vec<Option<(i64, i64)>>, index: HashMap<MapKey, usize>, live: usize }`.
+- Removals write a `None` tombstone in $O(1)$ and compact only when `entries.len() > 64 && live * 2 < entries.len()`, keeping insertion order with amortized $O(1)$ `remove()`.
 - Shared reference semantics (assigning `let b = a` shares the same map).
 - Overwriting `m[k] = v` consumes `v` and releases the old value if `val_kind == ValKind::Heap`.
 - `remove(m, k)` releases both the removed key (if heap) and value (if heap).
@@ -585,3 +586,15 @@ fun main() {
 - Mutating map during `for-in` (snapshot prevents UAF / infinite loop).
 - Compile errors: invalid key types, empty `{}` without type, unhandled `m[k]`, type mismatches.
 - E2E with `KESTREL_CHECK_LEAKS=1` (zero live heap objects at exit).
+
+---
+
+## 8. Pre-Milestone 4 Usability Additions
+
+- **Parser depth & stack**: `MAX_DEPTH = 128`, executed on an 8 MB stack thread. `else if` chains are parsed iteratively so 100+ branches do not consume recursion depth.
+- **Logical operators**: `&&` (precedence 2) and `||` (precedence 1) require `bool` operands, return `bool`, and short-circuit (the right-hand side is not evaluated when the left-hand side determines the result).
+- **`str(x)` builtin**: converts `int`, `float`, or `bool` to `string`.
+- **`pop(xs)` and `remove_at(xs, i)` builtins**: remove and return an element from `[T]`. `pop()` on an empty array and `remove_at()` out of bounds print a friendly runtime error with file and line and exit `1`.
+- **Void `catch` fallthrough**: for a void fallible call (`-> !`), the `catch err { ... }` block may fall through without `return`/`fail`/`break`/`continue`. Value-returning `catch` blocks (`-> T !`) must still diverge.
+- **CLI**: `kestrel build [-o <path>] <file>` writes the compiled executable to `<path>`.
+

@@ -4,9 +4,7 @@ fun add_task(b: models.Board, title: string, priority: int) -> int ! {
     if title == "" {
         fail "task title cannot be empty"
     }
-    if priority < 1 {
-        fail "priority must be between 1 and 3"
-    } else if priority > 3 {
+    if priority < 1 || priority > 3 {
         fail "priority must be between 1 and 3"
     }
 
@@ -35,22 +33,18 @@ fun complete_task(b: models.Board, id: int) -> ! {
     task.done = true
 }
 
-fun remove_task(b: models.Board, id: int) -> ! {
-    if !has(b.by_id, id) {
-        fail "task not found"
-    }
+fun remove_task(b: models.Board, id: int) -> models.Task ! {
+    let idx = try b.by_id[id]
+    let removed = remove_at(b.tasks, idx)
+    let _ok = remove(b.by_id, id)
 
-    let kept: [models.Task] = []
-    let new_map: map[int, int] = {}
-    for task in b.tasks {
-        if task.id == id {
-            continue
-        }
-        new_map[task.id] = len(kept)
-        push(kept, task)
+    var i = idx
+    while i < len(b.tasks) {
+        let t = b.tasks[i]
+        b.by_id[t.id] = i
+        i = i + 1
     }
-    b.tasks = kept
-    b.by_id = new_map
+    return removed
 }
 
 fun first_urgent(b: models.Board) -> models.Task ! {
@@ -60,10 +54,7 @@ fun first_urgent(b: models.Board) -> models.Task ! {
     while i < len(b.tasks) {
         let task = b.tasks[i]
         i = i + 1
-        if task.done {
-            continue
-        }
-        if task.priority == 3 {
+        if !task.done && task.priority == 3 {
             found = true
             picked_idx = i - 1
             break

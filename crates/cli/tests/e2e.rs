@@ -851,26 +851,137 @@ fn e2e_examples_todo_multifile() {
         "\
 Caught add error: task title cannot be empty
 Caught add error: priority must be between 1 and 3
-Completed task id:
-1
+Completed task id: 1
 Caught complete error: key not found
 Next urgent: Benchmark maps
+Removed: Write docs
 Board:
   [done] Fix parser edge case
   [low] Clean up examples
   [urgent] Benchmark maps
-Pending:
-2
+Pending: 2
 Lookup id3: Clean up examples
 Lookup id2: <missing>
-1
-1
-2
-0
-3
-1
-Last id:
-4
+p1: 1
+p2: 0
+p3: 1
+Last id: 4
 "
     );
+}
+
+#[test]
+fn e2e_usability_and_or_str_pop_remove_at_and_void_catch() {
+    let src = r#"
+fun boom() -> bool {
+    say("SHOULD NOT RUN")
+    return true
+}
+
+fun may_fail_void(flag: bool) -> ! {
+    if flag {
+        fail "oops"
+    }
+}
+
+fun main() {
+    // Short-circuit && and ||
+    if false && boom() {
+        say("bad1")
+    }
+    if true || boom() {
+        say("short-ok")
+    }
+
+    // str() for int, float, bool
+    say("i=" + str(42) + " f=" + str(3.5) + " b=" + str(true) + "/" + str(false))
+
+    // pop() and remove_at()
+    let xs = ["a", "b", "c", "d"]
+    let last = pop(xs)
+    let mid = remove_at(xs, 1)
+    say(last + "," + mid + ",len=" + str(len(xs)))
+    say(xs)
+
+    // Non-diverging catch on void fallible call
+    may_fail_void(true) catch err {
+        say("caught: " + err)
+    }
+    say("continued")
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "\
+short-ok
+i=42 f=3.5 b=true/false
+d,b,len=2
+[\"a\", \"c\"]
+caught: oops
+continued
+"
+    );
+
+    // pop() on empty array gives friendly error with file:line and exit 1
+    let (_, err, code, _) = run_ks("fun main() {\n    let xs: [int] = []\n    say(pop(xs))\n}\n");
+    assert_eq!(code, 1);
+    assert!(err.contains("empty array"), "stderr: {err}");
+    assert!(err.contains(":3"), "stderr: {err}");
+
+    // remove_at() out of bounds gives friendly error with file:line and exit 1
+    let (_, err, code, _) =
+        run_ks("fun main() {\n    let xs = [1]\n    say(remove_at(xs, 5))\n}\n");
+    assert_eq!(code, 1);
+    assert!(err.contains("out of bounds"), "stderr: {err}");
+    assert!(err.contains(":3"), "stderr: {err}");
+
+    // Void catch binding caret points at call expression (not `err`)
+    let tmp = std::env::temp_dir().join(format!("kestrel_caret_{}.ks", std::process::id()));
+    fs::write(
+        &tmp,
+        "fun v() -> ! { fail \"x\" }\nfun main() {\n    let a = v() catch err {\n        return\n    }\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(kestrel_bin())
+        .args(["check", "--json", tmp.to_str().unwrap()])
+        .output()
+        .expect("check caret");
+    assert_eq!(out.status.code(), Some(1));
+    let json = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        json.contains("\"col\":14"),
+        "expected caret near `v()` (col 14, not `err` at col 23), got: {json}"
+    );
+
+    // build -o <path>
+    let custom_exe = std::env::temp_dir()
+        .join(format!("kestrel_custom_out_{}", std::process::id()))
+        .join("my_app.exe");
+    fs::write(&tmp, "fun main() { say(\"built-custom\") }\n").unwrap();
+    let out = Command::new(kestrel_bin())
+        .args([
+            "build",
+            tmp.to_str().unwrap(),
+            "-o",
+            custom_exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build -o");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(custom_exe.exists(), "custom exe missing: {:?}", custom_exe);
+    let run_out = Command::new(&custom_exe).output().expect("run custom exe");
+    assert_eq!(run_out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "built-custom"
+    );
+    let _ = fs::remove_file(&tmp);
+    let _ = fs::remove_dir_all(custom_exe.parent().unwrap());
 }

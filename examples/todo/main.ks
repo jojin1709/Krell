@@ -7,17 +7,7 @@ fun try_add_and_log(b: models.Board, title: string, priority: int) {
         say("Caught add error: " + err)
         return
     }
-    say("Added task id:")
-    say(id)
-}
-
-fun try_complete_and_log(b: models.Board, id: int) {
-    store.complete_task(b, id) catch err {
-        say("Caught complete error: " + err)
-        return
-    }
-    say("Completed task id:")
-    say(id)
+    say("Added task id: " + str(id))
 }
 
 fun main() -> ! {
@@ -31,13 +21,20 @@ fun main() -> ! {
     try_add_and_log(board, "", 2)
     try_add_and_log(board, "Bad priority", 9)
 
-    try_complete_and_log(board, id1)
-    try_complete_and_log(board, 999)
+    store.complete_task(board, id1) catch err {
+        say("Caught complete error: " + err)
+    }
+    say("Completed task id: " + str(id1))
+
+    store.complete_task(board, 999) catch err {
+        say("Caught complete error: " + err)
+    }
 
     let urgent = try store.first_urgent(board)
     say("Next urgent: " + urgent.title)
 
-    try store.remove_task(board, id2)
+    let dropped = try store.remove_task(board, id2)
+    say("Removed: " + dropped.title)
 
     report.print_board(board)
 
@@ -46,10 +43,8 @@ fun main() -> ! {
 
     let counts = report.priority_counts(board)
     for p in counts {
-        say(p)
-        say(counts[p] or 0)
+        say("p" + str(p) + ": " + str(counts[p] or 0))
     }
 
-    say("Last id:")
-    say(id4)
+    say("Last id: " + str(id4))
 }

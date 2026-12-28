@@ -40,8 +40,13 @@ struct RtFuncs {
     array_push_init: FuncId,
     array_push: FuncId,
     array_len: FuncId,
+    array_pop: FuncId,
+    array_remove_at: FuncId,
     array_get: FuncId,
     array_set: FuncId,
+    int_to_str: FuncId,
+    float_to_str: FuncId,
+    bool_to_str: FuncId,
     map_new: FuncId,
     map_set_init: FuncId,
     map_set: FuncId,
@@ -333,6 +338,21 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         array_push_init: mk(module, "kestrel_rt_array_push_init", &[i64t, i64t], None)?,
         array_push: mk(module, "kestrel_rt_array_push", &[i64t, i64t], None)?,
         array_len: mk(module, "kestrel_rt_array_len", &[i64t], Some(i64t))?,
+        array_pop: mk(
+            module,
+            "kestrel_rt_array_pop",
+            &[i64t, ptr, i64t, i64t],
+            Some(i64t),
+        )?,
+        array_remove_at: mk(
+            module,
+            "kestrel_rt_array_remove_at",
+            &[i64t, i64t, ptr, i64t, i64t],
+            Some(i64t),
+        )?,
+        int_to_str: mk(module, "kestrel_rt_int_to_str", &[i64t], Some(i64t))?,
+        float_to_str: mk(module, "kestrel_rt_float_to_str", &[types::F64], Some(i64t))?,
+        bool_to_str: mk(module, "kestrel_rt_bool_to_str", &[i64t], Some(i64t))?,
         array_get: mk(
             module,
             "kestrel_rt_array_get",
@@ -1130,6 +1150,54 @@ fn define_function(
                 stack.push(builder.inst_results(call)[0]);
                 tstack.push(Ty::Int);
             }
+            Instr::ArrayPop { elem_kind } => {
+                let (arr, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let local = module.declare_data_in_func(src_file_id, builder.func);
+                let fptr = builder.ins().symbol_value(ptr_type, local);
+                let flen = builder.ins().iconst(types::I64, src_file_len);
+                let lval = builder.ins().iconst(types::I64, line);
+                let pop_fn = module.declare_func_in_func(rt.array_pop, builder.func);
+                let call = builder.ins().call(pop_fn, &[arr, fptr, flen, lval]);
+                let raw = builder.inst_results(call)[0];
+                let (val, ty) = from_raw_i64(&mut builder, raw, *elem_kind);
+                stack.push(val);
+                tstack.push(ty);
+            }
+            Instr::ArrayRemoveAt { elem_kind } => {
+                let (idx, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (arr, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let local = module.declare_data_in_func(src_file_id, builder.func);
+                let fptr = builder.ins().symbol_value(ptr_type, local);
+                let flen = builder.ins().iconst(types::I64, src_file_len);
+                let lval = builder.ins().iconst(types::I64, line);
+                let rem_fn = module.declare_func_in_func(rt.array_remove_at, builder.func);
+                let call = builder.ins().call(rem_fn, &[arr, idx, fptr, flen, lval]);
+                let raw = builder.inst_results(call)[0];
+                let (val, ty) = from_raw_i64(&mut builder, raw, *elem_kind);
+                stack.push(val);
+                tstack.push(ty);
+            }
+            Instr::IntToStr => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.int_to_str, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Str);
+            }
+            Instr::FloatToStr => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.float_to_str, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Str);
+            }
+            Instr::BoolToStr => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.bool_to_str, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Str);
+            }
             Instr::ArrayPush => {
                 let (val, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);
                 let (arr, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
@@ -1370,6 +1438,7 @@ fn emit_int_binop(
                 .icmp(IntCC::SignedGreaterThanOrEqual, lhs, rhs);
             (b2i(builder, v), Ty::Bool)
         }
+        BinOp::And | BinOp::Or => unreachable!("logical operators are lowered with branches"),
     }
 }
 
@@ -1409,6 +1478,7 @@ fn emit_float_binop(
             let v = builder.ins().fcmp(FloatCC::GreaterThanOrEqual, lhs, rhs);
             (b2i(builder, v), Ty::Bool)
         }
+        BinOp::And | BinOp::Or => unreachable!("logical operators are lowered with branches"),
     }
 }
 

@@ -10,7 +10,7 @@ use lexer::TokenKind;
 
 /// Maximum nesting depth for blocks, types, and expressions to prevent
 /// stack overflows on pathological input.
-const MAX_DEPTH: usize = 64;
+const MAX_DEPTH: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
@@ -122,6 +122,8 @@ pub enum BinOp {
     Le,
     Gt,
     Ge,
+    And,
+    Or,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +262,8 @@ fn kind_name(kind: &TokenKind) -> &'static str {
         TokenKind::LtEq => "'<='",
         TokenKind::Gt => "'>'",
         TokenKind::GtEq => "'>='",
+        TokenKind::AndAnd => "'&&'",
+        TokenKind::OrOr => "'||'",
         TokenKind::Not => "'!'",
         TokenKind::LParen => "'('",
         TokenKind::RParen => "')'",
@@ -603,25 +607,38 @@ impl<'a> Parser<'a> {
             });
         }
         if self.eat(&TokenKind::KwIf) {
+            let mut branches = Vec::new();
             let cond = Box::new(self.parse_expr_no_struct()?);
             let then = self.parse_block()?;
-            let else_branch = if self.eat(&TokenKind::KwElse) {
-                if self.at(&TokenKind::KwIf) {
-                    Some(vec![self.parse_stmt()?])
+            branches.push((sp, cond, then));
+            let mut final_else: Option<Vec<Stmt>> = None;
+            while self.eat(&TokenKind::KwElse) {
+                if self.eat(&TokenKind::KwIf) {
+                    let elif_sp = self.peek_span();
+                    let elif_cond = Box::new(self.parse_expr_no_struct()?);
+                    let elif_then = self.parse_block()?;
+                    branches.push((elif_sp, elif_cond, elif_then));
                 } else {
-                    Some(self.parse_block()?)
+                    final_else = Some(self.parse_block()?);
+                    break;
                 }
-            } else {
-                None
-            };
-            return Ok(Stmt {
-                kind: StmtKind::If {
-                    cond,
-                    then,
-                    else_branch,
-                },
-                span: sp,
-            });
+            }
+            let mut acc = final_else;
+            while let Some((b_sp, b_cond, b_then)) = branches.pop() {
+                let node = Stmt {
+                    kind: StmtKind::If {
+                        cond: b_cond,
+                        then: b_then,
+                        else_branch: acc,
+                    },
+                    span: b_sp,
+                };
+                if branches.is_empty() {
+                    return Ok(node);
+                }
+                acc = Some(vec![node]);
+            }
+            unreachable!("branches is non-empty");
         }
         if self.eat(&TokenKind::KwWhile) {
             let cond = Box::new(self.parse_expr_no_struct()?);
@@ -761,8 +778,9 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::KwCatch) {
             let (err_name, err_span) = self.expect_ident()?;
             let body = self.parse_block()?;
+            let lhs_span = lhs.span;
             return Ok(Expr {
-                span: err_span,
+                span: lhs_span,
                 kind: ExprKind::Catch {
                     expr: Box::new(lhs),
                     err_name,
@@ -778,17 +796,19 @@ impl<'a> Parser<'a> {
         let mut lhs = self.parse_unary()?;
         while let Some(t) = self.peek() {
             let (op, prec) = match &t.kind {
-                TokenKind::Plus => (BinOp::Add, 2u8),
-                TokenKind::Minus => (BinOp::Sub, 2),
-                TokenKind::Star => (BinOp::Mul, 3),
-                TokenKind::Slash => (BinOp::Div, 3),
-                TokenKind::Percent => (BinOp::Rem, 3),
-                TokenKind::EqEq => (BinOp::Eq, 1),
-                TokenKind::NotEq => (BinOp::Ne, 1),
-                TokenKind::Lt => (BinOp::Lt, 1),
-                TokenKind::LtEq => (BinOp::Le, 1),
-                TokenKind::Gt => (BinOp::Gt, 1),
-                TokenKind::GtEq => (BinOp::Ge, 1),
+                TokenKind::OrOr => (BinOp::Or, 1u8),
+                TokenKind::AndAnd => (BinOp::And, 2),
+                TokenKind::EqEq => (BinOp::Eq, 3),
+                TokenKind::NotEq => (BinOp::Ne, 3),
+                TokenKind::Lt => (BinOp::Lt, 3),
+                TokenKind::LtEq => (BinOp::Le, 3),
+                TokenKind::Gt => (BinOp::Gt, 3),
+                TokenKind::GtEq => (BinOp::Ge, 3),
+                TokenKind::Plus => (BinOp::Add, 4),
+                TokenKind::Minus => (BinOp::Sub, 4),
+                TokenKind::Star => (BinOp::Mul, 5),
+                TokenKind::Slash => (BinOp::Div, 5),
+                TokenKind::Percent => (BinOp::Rem, 5),
                 _ => break,
             };
             if prec < min_prec {
@@ -1053,12 +1073,35 @@ impl<'a> Parser<'a> {
     }
 }
 
+const PARSER_STACK_SIZE: usize = 8 * 1024 * 1024;
+
 pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
-    let mut p = Parser {
-        tokens,
-        pos: 0,
-        depth: 0,
-        allow_struct_lit: true,
-    };
-    p.parse_program()
+    std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("kestrel-parser".to_string())
+            .stack_size(PARSER_STACK_SIZE)
+            .spawn_scoped(scope, || {
+                let mut p = Parser {
+                    tokens,
+                    pos: 0,
+                    depth: 0,
+                    allow_struct_lit: true,
+                };
+                p.parse_program()
+            })
+            .map_err(|e| Diagnostic {
+                message: format!("failed to spawn parser thread: {e}"),
+                line: 1,
+                col: 1,
+                help: "Retry compiling this file.".to_string(),
+            })?;
+        handle.join().unwrap_or_else(|_| {
+            Err(Diagnostic {
+                message: "parser encountered an unexpected internal error".to_string(),
+                line: 1,
+                col: 1,
+                help: "Please report this bug with the input file.".to_string(),
+            })
+        })
+    })
 }

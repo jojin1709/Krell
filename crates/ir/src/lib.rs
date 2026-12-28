@@ -133,6 +133,20 @@ pub enum Instr {
     ArrayLen,
     /// Pop value and array handle, append value (consuming it), release array handle.
     ArrayPush,
+    /// Pop array handle, remove and push last element (panics on empty), release array handle.
+    ArrayPop {
+        elem_kind: ValKind,
+    },
+    /// Pop index and array handle, bounds-check, remove and push element, release array handle.
+    ArrayRemoveAt {
+        elem_kind: ValKind,
+    },
+    /// Pop int value and push newly allocated string representation.
+    IntToStr,
+    /// Pop float value and push newly allocated string representation.
+    FloatToStr,
+    /// Pop bool value and push newly allocated string representation.
+    BoolToStr,
     /// Pop `len` (key, val) pairs and push a new map handle.
     NewMap {
         len: usize,
@@ -969,8 +983,68 @@ impl Lowerer {
                     }
                 }
 
+                if *op == BinOp::And {
+                    let res_slot = self.fresh_slot(ValType::Bool);
+                    self.lower_expr_expect(lhs, Some(&ValType::Bool))?;
+                    let jump_false = self.current();
+                    self.emit(Instr::JumpIfFalse(usize::MAX));
+                    self.lower_expr_expect(rhs, Some(&ValType::Bool))?;
+                    self.emit(Instr::SetVar(res_slot));
+                    let jump_end = self.current();
+                    self.emit(Instr::Jump(usize::MAX));
+                    let false_label = self.current();
+                    self.patch(jump_false, false_label);
+                    self.emit(Instr::PushBool(false));
+                    self.emit(Instr::SetVar(res_slot));
+                    let end_label = self.current();
+                    self.patch(jump_end, end_label);
+                    self.emit(Instr::GetVar(res_slot));
+                    return Ok((None, Some(ValType::Bool)));
+                }
+                if *op == BinOp::Or {
+                    let res_slot = self.fresh_slot(ValType::Bool);
+                    self.lower_expr_expect(lhs, Some(&ValType::Bool))?;
+                    let jump_rhs = self.current();
+                    self.emit(Instr::JumpIfFalse(usize::MAX));
+                    self.emit(Instr::PushBool(true));
+                    self.emit(Instr::SetVar(res_slot));
+                    let jump_end = self.current();
+                    self.emit(Instr::Jump(usize::MAX));
+                    let rhs_label = self.current();
+                    self.patch(jump_rhs, rhs_label);
+                    self.lower_expr_expect(rhs, Some(&ValType::Bool))?;
+                    self.emit(Instr::SetVar(res_slot));
+                    let end_label = self.current();
+                    self.patch(jump_end, end_label);
+                    self.emit(Instr::GetVar(res_slot));
+                    return Ok((None, Some(ValType::Bool)));
+                }
+
                 let (_lk, lty) = self.lower_expr_expect(lhs, None)?;
-                let (_rk, _rty) = self.lower_expr_expect(rhs, None)?;
+                let rhs_branches = Self::expr_has_branches(rhs);
+                let lhs_slot = if rhs_branches {
+                    let ty = lty.clone().unwrap_or(ValType::Int);
+                    let s = self.fresh_slot(ty);
+                    self.emit(Instr::SetVar(s));
+                    Some(s)
+                } else {
+                    None
+                };
+                let (_rk, rty) = self.lower_expr_expect(rhs, None)?;
+                if let Some(ls) = lhs_slot {
+                    let rt = rty.clone().unwrap_or(ValType::Int);
+                    let rs = self.fresh_slot(rt.clone());
+                    let lt = lty.clone().unwrap_or(ValType::Int);
+                    self.emit(Instr::SetVar(rs));
+                    self.emit(Instr::GetVar(ls));
+                    if lt.is_heap() {
+                        self.emit(Instr::ReleaseVar(ls));
+                    }
+                    self.emit(Instr::GetVar(rs));
+                    if rt.is_heap() {
+                        self.emit(Instr::ReleaseVar(rs));
+                    }
+                }
 
                 let is_string = lty == Some(ValType::Str)
                     || self.is_string_expr(lhs)
@@ -983,9 +1057,14 @@ impl Lowerer {
                 self.emit(Instr::BinOp(*op));
                 let out_ty = match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => lty,
-                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        Some(ValType::Bool)
-                    }
+                    BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or => Some(ValType::Bool),
                 };
                 Ok((None, out_ty))
             }
@@ -1036,6 +1115,43 @@ impl Lowerer {
                     };
                     self.emit(Instr::MapKeys);
                     return Ok((None, Some(ValType::Array(Box::new(key_ty)))));
+                }
+                if name == "str" && args.len() == 1 {
+                    let (_k, arg_ty) = self.lower_expr_expect(&args[0], None)?;
+                    match arg_ty {
+                        Some(ValType::Int) => self.emit(Instr::IntToStr),
+                        Some(ValType::Float) => self.emit(Instr::FloatToStr),
+                        Some(ValType::Bool) => self.emit(Instr::BoolToStr),
+                        _ => {
+                            return Err(
+                                "internal error: str() expects int, float, or bool".to_string()
+                            );
+                        }
+                    }
+                    return Ok((None, Some(ValType::Str)));
+                }
+                if name == "pop" && args.len() == 1 {
+                    let (_k, arr_ty) = self.lower_expr_expect(&args[0], None)?;
+                    let elem_ty = match arr_ty {
+                        Some(ValType::Array(inner)) => *inner,
+                        _ => ValType::Int,
+                    };
+                    self.emit(Instr::ArrayPop {
+                        elem_kind: elem_ty.val_kind(),
+                    });
+                    return Ok((None, Some(elem_ty)));
+                }
+                if name == "remove_at" && args.len() == 2 {
+                    let (_k, arr_ty) = self.lower_expr_expect(&args[0], None)?;
+                    let elem_ty = match arr_ty {
+                        Some(ValType::Array(inner)) => *inner,
+                        _ => ValType::Int,
+                    };
+                    self.lower_expr_expect(&args[1], Some(&ValType::Int))?;
+                    self.emit(Instr::ArrayRemoveAt {
+                        elem_kind: elem_ty.val_kind(),
+                    });
+                    return Ok((None, Some(elem_ty)));
                 }
                 if name == "push" && args.len() == 2 {
                     let (_k, arr_ty) = self.lower_expr_expect(&args[0], None)?;
@@ -1216,6 +1332,33 @@ impl Lowerer {
                 Some(format!("{}{}", l, r))
             }
             _ => None,
+        }
+    }
+
+    fn expr_has_branches(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Try { .. } | ExprKind::Or { .. } | ExprKind::Catch { .. } => true,
+            ExprKind::Binary { op, lhs, rhs } => {
+                matches!(op, BinOp::And | BinOp::Or)
+                    || Self::expr_has_branches(lhs)
+                    || Self::expr_has_branches(rhs)
+            }
+            ExprKind::Unary { operand, .. } => Self::expr_has_branches(operand),
+            ExprKind::Call { callee, args } => {
+                Self::expr_has_branches(callee) || args.iter().any(Self::expr_has_branches)
+            }
+            ExprKind::Field { object, .. } => Self::expr_has_branches(object),
+            ExprKind::Index { object, index } => {
+                Self::expr_has_branches(object) || Self::expr_has_branches(index)
+            }
+            ExprKind::ArrayLit { elements } => elements.iter().any(Self::expr_has_branches),
+            ExprKind::StructLit { fields, .. } => {
+                fields.iter().any(|(_, fe, _)| Self::expr_has_branches(fe))
+            }
+            ExprKind::MapLit { entries } => entries
+                .iter()
+                .any(|(k, v)| Self::expr_has_branches(k) || Self::expr_has_branches(v)),
+            _ => false,
         }
     }
 
