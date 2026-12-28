@@ -11,7 +11,7 @@
   <meta property="og:title" content="Kestrel — Native speed, calm syntax." />
   <meta
     property="og:description"
-    content="Compiles straight to native Windows x86_64 executables via Cranelift. Explicit refcounting, zero-allocation error handling, structs, arrays, maps, and modules."
+    content="Compiles .ks source files straight to native Windows x86_64 executables via Cranelift. Explicit refcounting, zero-allocation error handling, Resource Contracts (@limit, @allow), structs, arrays, maps, and modules."
   />
   <meta property="og:type" content="website" />
   <meta property="og:image" content="https://jojin1709.github.io/kestrel/assets/hero-landscape.jpg" />
@@ -145,6 +145,7 @@
               <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-maps" id="tab-maps" data-tab="maps">maps.ks</button>
               <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-modules" id="tab-modules" data-tab="modules">modules.ks</button>
               <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-json" id="tab-json" data-tab="json">json.ks</button>
+              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-contracts" id="tab-contracts" data-tab="contracts">contracts.ks</button>
             </div>
             <button class="copy-btn" type="button" id="code-copy-btn" aria-label="Copy current code example">
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
@@ -327,6 +328,24 @@
                 <code>localhost:8080</code>
               </div>
             </div>
+
+            <!-- contracts.ks -->
+            <div class="code-panel" role="tabpanel" id="panel-contracts" aria-labelledby="tab-contracts" hidden>
+              <pre><code><span class="tok-kw">@limit</span>(memory: <span class="tok-num">16MB</span>, steps: <span class="tok-num">100_000</span>)
+<span class="tok-kw">@allow</span>(fs.read: <span class="tok-str">"data/"</span>, fs.write: <span class="tok-kw">false</span>, net: <span class="tok-kw">false</span>)
+<span class="tok-kw">fun</span> <span class="tok-fn">load_report</span>(name: <span class="tok-ty">string</span>) -&gt; <span class="tok-ty">string</span> ! {
+    <span class="tok-kw">return</span> <span class="tok-kw">try</span> <span class="tok-fn">read_file</span>(<span class="tok-str">"data/"</span> + name)
+}
+
+<span class="tok-kw">fun</span> <span class="tok-fn">main</span>() {
+    <span class="tok-kw">let</span> text = <span class="tok-fn">load_report</span>(<span class="tok-str">"summary.txt"</span>) <span class="tok-kw">or</span> <span class="tok-str">"blocked or missing"</span>
+    <span class="tok-fn">say</span>(text)
+}</code></pre>
+              <div class="code-output">
+                <span class="output-label">Behavior</span>
+                <code>Tighten-only nested limits · blocks ../ traversal · zero loop cost when unused</code>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -439,6 +458,14 @@
               <code>json_parse</code> <code>json_stringify</code> <code>json_object</code>
               <code>json_array</code> <code>json_get</code> <code>json_at</code>
               <code>json_set</code> <code>json_push</code> <code>json_as_*</code>
+            </p>
+          </div>
+          <div class="stdlib-card reveal">
+            <h3>Resource Contracts &amp; Permissions (M5)</h3>
+            <p>Tighten-only runtime budgets and file capabilities on <code>.ks</code> functions. Programs without <code>@limit</code> pay zero loop overhead.</p>
+            <p>
+              <code>@limit(memory: 64MB, steps: 1_000_000)</code>
+              <code>@allow(fs.read: "data/", fs.write: false, net: false)</code>
             </p>
           </div>
         </div>
