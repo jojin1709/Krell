@@ -99,6 +99,8 @@ struct RtFuncs {
     limit_push: FuncId,
     limit_pop: FuncId,
     step_check: FuncId,
+    perm_push: FuncId,
+    perm_pop: FuncId,
     map_new: FuncId,
     map_set_init: FuncId,
     map_set: FuncId,
@@ -565,6 +567,13 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         )?,
         limit_pop: mk(module, "kestrel_rt_limit_pop", &[], None)?,
         step_check: mk(module, "kestrel_rt_step_check", &[ptr, i64t, i64t], None)?,
+        perm_push: mk(
+            module,
+            "kestrel_rt_perm_push",
+            &[ptr, i64t, i64t, ptr, i64t, i64t, ptr, i64t, i64t],
+            None,
+        )?,
+        perm_pop: mk(module, "kestrel_rt_perm_pop", &[], None)?,
         array_get: mk(
             module,
             "kestrel_rt_array_get",
@@ -959,6 +968,71 @@ fn define_function(
             &[nptr, nlen, has_mem, max_mem, has_steps, max_steps],
         );
     }
+    if let Some(allow) = &f.allow {
+        let mut mk_str = |sym: &str,
+                          text: &str,
+                          b: &mut FunctionBuilder|
+         -> Result<
+            (cranelift_codegen::ir::Value, cranelift_codegen::ir::Value),
+            String,
+        > {
+            let mut dd = DataDescription::new();
+            dd.define(text.as_bytes().to_vec().into_boxed_slice());
+            let did = module
+                .declare_data(sym, Linkage::Local, false, false)
+                .map_err(|e| format!("declare perm data {sym}: {e}"))?;
+            module
+                .define_data(did, &dd)
+                .map_err(|e| format!("define perm data {sym}: {e}"))?;
+            let local = module.declare_data_in_func(did, b.func);
+            let p = b.ins().symbol_value(ptr_type, local);
+            let l = b.ins().iconst(types::I64, text.len() as i64);
+            Ok((p, l))
+        };
+        let (nptr, nlen) = mk_str(
+            &format!("__kestrel_perm_fn_{}", f.name),
+            &f.name,
+            &mut builder,
+        )?;
+        let (rmode, rptr, rlen) = match &allow.fs_read {
+            ir::FsPerm::Deny => (
+                builder.ins().iconst(types::I64, 0),
+                builder.ins().iconst(ptr_type, 0),
+                builder.ins().iconst(types::I64, 0),
+            ),
+            ir::FsPerm::AllowAll => (
+                builder.ins().iconst(types::I64, 1),
+                builder.ins().iconst(ptr_type, 0),
+                builder.ins().iconst(types::I64, 0),
+            ),
+            ir::FsPerm::Prefix(pre) => {
+                let (p, l) = mk_str(&format!("__kestrel_perm_r_{}", f.name), pre, &mut builder)?;
+                (builder.ins().iconst(types::I64, 2), p, l)
+            }
+        };
+        let (wmode, wptr, wlen) = match &allow.fs_write {
+            ir::FsPerm::Deny => (
+                builder.ins().iconst(types::I64, 0),
+                builder.ins().iconst(ptr_type, 0),
+                builder.ins().iconst(types::I64, 0),
+            ),
+            ir::FsPerm::AllowAll => (
+                builder.ins().iconst(types::I64, 1),
+                builder.ins().iconst(ptr_type, 0),
+                builder.ins().iconst(types::I64, 0),
+            ),
+            ir::FsPerm::Prefix(pre) => {
+                let (p, l) = mk_str(&format!("__kestrel_perm_w_{}", f.name), pre, &mut builder)?;
+                (builder.ins().iconst(types::I64, 2), p, l)
+            }
+        };
+        let net_v = builder.ins().iconst(types::I64, i64::from(allow.net));
+        let push_fn = module.declare_func_in_func(rt.perm_push, builder.func);
+        builder.ins().call(
+            push_fn,
+            &[nptr, nlen, rmode, rptr, rlen, wmode, wptr, wlen, net_v],
+        );
+    }
 
     let mut stack: Vec<cranelift_codegen::ir::Value> = Vec::new();
     let mut tstack: Vec<Ty> = Vec::new();
@@ -1253,6 +1327,10 @@ fn define_function(
                         .ins()
                         .store(MachMemFlags::new(), err_handle, err_out, 0);
                 }
+                if f.allow.is_some() {
+                    let pop_fn = module.declare_func_in_func(rt.perm_pop, builder.func);
+                    builder.ins().call(pop_fn, &[]);
+                }
                 if f.limit.is_some() {
                     let pop_fn = module.declare_func_in_func(rt.limit_pop, builder.func);
                     builder.ins().call(pop_fn, &[]);
@@ -1306,6 +1384,10 @@ fn define_function(
                     builder
                         .ins()
                         .store(MachMemFlags::new(), err_handle, err_out, 0);
+                }
+                if f.allow.is_some() {
+                    let pop_fn = module.declare_func_in_func(rt.perm_pop, builder.func);
+                    builder.ins().call(pop_fn, &[]);
                 }
                 if f.limit.is_some() {
                     let pop_fn = module.declare_func_in_func(rt.limit_pop, builder.func);
@@ -2237,6 +2319,10 @@ fn define_function(
                         builder.ins().call(callee, &[val]);
                     }
                 }
+                if f.allow.is_some() {
+                    let pop_fn = module.declare_func_in_func(rt.perm_pop, builder.func);
+                    builder.ins().call(pop_fn, &[]);
+                }
                 if f.limit.is_some() {
                     let pop_fn = module.declare_func_in_func(rt.limit_pop, builder.func);
                     builder.ins().call(pop_fn, &[]);
@@ -2254,6 +2340,10 @@ fn define_function(
                         builder.ins().call(callee, &[val]);
                     }
                 }
+                if f.allow.is_some() {
+                    let pop_fn = module.declare_func_in_func(rt.perm_pop, builder.func);
+                    builder.ins().call(pop_fn, &[]);
+                }
                 if f.limit.is_some() {
                     let pop_fn = module.declare_func_in_func(rt.limit_pop, builder.func);
                     builder.ins().call(pop_fn, &[]);
@@ -2268,6 +2358,10 @@ fn define_function(
     }
 
     if !terminated {
+        if f.allow.is_some() {
+            let pop_fn = module.declare_func_in_func(rt.perm_pop, builder.func);
+            builder.ins().call(pop_fn, &[]);
+        }
         if f.limit.is_some() {
             let pop_fn = module.declare_func_in_func(rt.limit_pop, builder.func);
             builder.ins().call(pop_fn, &[]);
@@ -2499,6 +2593,7 @@ mod tests {
                 ret: ValType::Void,
                 is_fallible: false,
                 limit: None,
+                allow: None,
                 instrs,
                 lines,
                 nlocals: 2,
@@ -2533,6 +2628,7 @@ mod tests {
                 ret: ValType::Void,
                 is_fallible: false,
                 limit: None,
+                allow: None,
                 instrs,
                 lines: vec![1; 5],
                 nlocals: 0,

@@ -293,6 +293,20 @@ pub struct LimitContract {
     pub max_steps: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FsPerm {
+    Deny,
+    AllowAll,
+    Prefix(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowContract {
+    pub fs_read: FsPerm,
+    pub fs_write: FsPerm,
+    pub net: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct FunctionInstr {
     pub name: String,
@@ -301,6 +315,7 @@ pub struct FunctionInstr {
     pub ret: ValType,
     pub is_fallible: bool,
     pub limit: Option<LimitContract>,
+    pub allow: Option<AllowContract>,
     pub instrs: Vec<Instr>,
     /// 1-based source line corresponding to each instruction in `instrs`.
     pub lines: Vec<usize>,
@@ -632,6 +647,29 @@ impl Lowerer {
             }
         });
 
+        let allow = f.annotations.iter().find(|a| a.name == "allow").map(|ann| {
+            let mut fs_read = FsPerm::Deny;
+            let mut fs_write = FsPerm::Deny;
+            let mut net = false;
+            for (k, _, v, _) in &ann.args {
+                match (k.as_str(), v) {
+                    ("fs.read", AnnValue::Bool(true)) => fs_read = FsPerm::AllowAll,
+                    ("fs.read", AnnValue::Bool(false)) => fs_read = FsPerm::Deny,
+                    ("fs.read", AnnValue::Str(s)) => fs_read = FsPerm::Prefix(s.clone()),
+                    ("fs.write", AnnValue::Bool(true)) => fs_write = FsPerm::AllowAll,
+                    ("fs.write", AnnValue::Bool(false)) => fs_write = FsPerm::Deny,
+                    ("fs.write", AnnValue::Str(s)) => fs_write = FsPerm::Prefix(s.clone()),
+                    ("net", AnnValue::Bool(b)) => net = *b,
+                    _ => {}
+                }
+            }
+            AllowContract {
+                fs_read,
+                fs_write,
+                net,
+            }
+        });
+
         Ok(FunctionInstr {
             name: f.name.clone(),
             params,
@@ -639,6 +677,7 @@ impl Lowerer {
             ret,
             is_fallible: f.is_fallible,
             limit,
+            allow,
             instrs: self.instrs.clone(),
             lines: self.lines.clone(),
             nlocals: self.next_slot,

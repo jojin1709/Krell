@@ -113,6 +113,58 @@ fn estimate_obj_bytes(obj: &HeapObj) -> u64 {
     }
 }
 
+enum FsPermRule {
+    Deny,
+    AllowAll,
+    Prefix(String),
+}
+
+struct PermFrame {
+    func_name: String,
+    fs_read: FsPermRule,
+    fs_write: FsPermRule,
+    _net: bool,
+}
+
+fn normalize_path_str(p: &str) -> Vec<String> {
+    let unified = p.replace('\\', "/");
+    let mut parts: Vec<String> = Vec::new();
+    for seg in unified.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if let Some(last) = parts.last() {
+                if last != ".." {
+                    parts.pop();
+                    continue;
+                }
+            }
+            parts.push("..".to_string());
+        } else {
+            parts.push(if cfg!(windows) {
+                seg.to_ascii_lowercase()
+            } else {
+                seg.to_string()
+            });
+        }
+    }
+    parts
+}
+
+fn path_allowed_by_prefix(path: &str, prefix: &str) -> bool {
+    let p_parts = normalize_path_str(path);
+    let pre_parts = normalize_path_str(prefix);
+    if pre_parts.is_empty() {
+        return false;
+    }
+    // Reject escaping above the working directory via leading `..` unless prefix itself starts with it.
+    if p_parts.len() < pre_parts.len() {
+        return false;
+    }
+    p_parts.iter().zip(pre_parts.iter()).all(|(a, b)| a == b)
+}
+
 struct Store {
     /// 1-indexed slab: slot `0` is permanently `None` (reserved as null/empty handle).
     objects: Vec<Option<Entry>>,
@@ -121,6 +173,7 @@ struct Store {
     live: i64,
     contracts: Vec<ContractFrame>,
     next_contract_id: u64,
+    perms: Vec<PermFrame>,
 }
 
 impl Store {
@@ -132,7 +185,34 @@ impl Store {
             live: 0,
             contracts: Vec::new(),
             next_contract_id: 1,
+            perms: Vec::new(),
         }
+    }
+
+    fn check_fs_perm(&self, path: &str, write: bool) -> Result<(), String> {
+        if self.perms.is_empty() {
+            return Ok(());
+        }
+        let kind = if write { "fs.write" } else { "fs.read" };
+        for frame in &self.perms {
+            let rule = if write {
+                &frame.fs_write
+            } else {
+                &frame.fs_read
+            };
+            let ok = match rule {
+                FsPermRule::Deny => false,
+                FsPermRule::AllowAll => true,
+                FsPermRule::Prefix(pre) => path_allowed_by_prefix(path, pre),
+            };
+            if !ok {
+                return Err(format!(
+                    "permission denied: {kind} on '{path}' is not allowed in '{}'",
+                    frame.func_name
+                ));
+            }
+        }
+        Ok(())
     }
 
     #[inline]
@@ -789,6 +869,53 @@ pub unsafe extern "C" fn kestrel_rt_limit_push(
 #[no_mangle]
 pub extern "C" fn kestrel_rt_limit_pop() {
     with_store(|s| s.pop_limit());
+}
+
+fn decode_fs_perm(mode: i64, ptr: i64, len: i64) -> FsPermRule {
+    match mode {
+        1 => FsPermRule::AllowAll,
+        2 => FsPermRule::Prefix(unsafe { read_utf8(ptr, len) }),
+        _ => FsPermRule::Deny,
+    }
+}
+
+/// Push an `@allow(...)` permission frame for the current function.
+/// `read_mode` / `write_mode`: `0` = deny, `1` = allow all, `2` = prefix string.
+///
+/// # Safety
+/// String pointer/length pairs must be valid UTF-8 when non-null.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn kestrel_rt_perm_push(
+    func_ptr: i64,
+    func_len: i64,
+    read_mode: i64,
+    read_ptr: i64,
+    read_len: i64,
+    write_mode: i64,
+    write_ptr: i64,
+    write_len: i64,
+    net_allow: i64,
+) {
+    let func_name = unsafe { read_utf8(func_ptr, func_len) };
+    let fs_read = decode_fs_perm(read_mode, read_ptr, read_len);
+    let fs_write = decode_fs_perm(write_mode, write_ptr, write_len);
+    with_store(|s| {
+        s.perms.push(PermFrame {
+            func_name,
+            fs_read,
+            fs_write,
+            _net: net_allow != 0,
+        });
+    });
+}
+
+/// Pop the top `@allow(...)` permission frame.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_perm_pop() {
+    with_store(|s| {
+        s.perms.pop();
+    });
 }
 
 /// Decrement active `@limit(steps: ...)` counters on a loop back-edge.
@@ -1992,15 +2119,17 @@ pub unsafe extern "C" fn kestrel_rt_float_to_int(v: f64, err_out: *mut i64) -> i
 
 #[no_mangle]
 pub extern "C" fn kestrel_rt_file_exists(path_h: i64) -> i64 {
-    let exists = with_store(|s| {
-        let ex = s
-            .get_str_ref(path_h)
-            .map(|p| std::path::Path::new(p).exists())
-            .unwrap_or(false);
+    let (path, denied) = with_store(|s| {
+        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let d = s.check_fs_perm(&p, false).err();
         s.release(path_h);
-        ex
+        (p, d)
     });
-    if exists {
+    if let Some(msg) = denied {
+        eprintln!("runtime error: {msg}");
+        std::process::exit(1);
+    }
+    if std::path::Path::new(&path).exists() {
         1
     } else {
         0
@@ -2011,11 +2140,19 @@ pub extern "C" fn kestrel_rt_file_exists(path_h: i64) -> i64 {
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
 pub unsafe extern "C" fn kestrel_rt_read_file(path_h: i64, err_out: *mut i64) -> i64 {
-    let path = with_store(|s| {
+    let (path, denied) = with_store(|s| {
         let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let d = s.check_fs_perm(&p, false).err();
         s.release(path_h);
-        p
+        (p, d)
     });
+    if let Some(msg) = denied {
+        if !err_out.is_null() {
+            let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+            unsafe { *err_out = eh };
+        }
+        return 0;
+    }
     match std::fs::read_to_string(&path) {
         Ok(content) => {
             if !err_out.is_null() {
@@ -2039,13 +2176,21 @@ pub unsafe extern "C" fn kestrel_rt_read_file(path_h: i64, err_out: *mut i64) ->
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
 pub unsafe extern "C" fn kestrel_rt_write_file(path_h: i64, content_h: i64, err_out: *mut i64) {
-    let (path, content) = with_store(|s| {
+    let (path, content, denied) = with_store(|s| {
         let p = s.get_str_ref(path_h).unwrap_or("").to_string();
         let c = s.get_str_ref(content_h).unwrap_or("").to_string();
+        let d = s.check_fs_perm(&p, true).err();
         s.release(path_h);
         s.release(content_h);
-        (p, c)
+        (p, c, d)
     });
+    if let Some(msg) = denied {
+        if !err_out.is_null() {
+            let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+            unsafe { *err_out = eh };
+        }
+        return;
+    }
     match std::fs::write(&path, content.as_bytes()) {
         Ok(()) => {
             if !err_out.is_null() {
@@ -2068,13 +2213,21 @@ pub unsafe extern "C" fn kestrel_rt_write_file(path_h: i64, content_h: i64, err_
 #[no_mangle]
 pub unsafe extern "C" fn kestrel_rt_append_file(path_h: i64, content_h: i64, err_out: *mut i64) {
     use std::io::Write;
-    let (path, content) = with_store(|s| {
+    let (path, content, denied) = with_store(|s| {
         let p = s.get_str_ref(path_h).unwrap_or("").to_string();
         let c = s.get_str_ref(content_h).unwrap_or("").to_string();
+        let d = s.check_fs_perm(&p, true).err();
         s.release(path_h);
         s.release(content_h);
-        (p, c)
+        (p, c, d)
     });
+    if let Some(msg) = denied {
+        if !err_out.is_null() {
+            let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+            unsafe { *err_out = eh };
+        }
+        return;
+    }
     let res = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -2793,5 +2946,37 @@ mod tests {
         assert_eq!(st.contracts[0].mem_used, 0);
         st.pop_limit();
         assert_eq!(st.live_count(), 0);
+    }
+
+    #[test]
+    fn m5_perm_prefix_traversal_and_tighten_only_nesting() {
+        assert!(path_allowed_by_prefix("data/report.txt", "data/"));
+        assert!(path_allowed_by_prefix("data/sub/a.json", "data/"));
+        assert!(!path_allowed_by_prefix("data/../secret.txt", "data/"));
+        assert!(!path_allowed_by_prefix("other/file.txt", "data/"));
+
+        let mut st = Store::new();
+        st.perms.push(PermFrame {
+            func_name: "outer".to_string(),
+            fs_read: FsPermRule::Prefix("data/".to_string()),
+            fs_write: FsPermRule::Deny,
+            _net: false,
+        });
+        assert!(st.check_fs_perm("data/ok.txt", false).is_ok());
+        assert!(st.check_fs_perm("data/../secret.txt", false).is_err());
+        assert!(st.check_fs_perm("data/ok.txt", true).is_err());
+
+        // Inner tries to widen write access -> outer still denies!
+        st.perms.push(PermFrame {
+            func_name: "inner".to_string(),
+            fs_read: FsPermRule::AllowAll,
+            fs_write: FsPermRule::AllowAll,
+            _net: true,
+        });
+        assert!(st.check_fs_perm("data/ok.txt", true).is_err());
+        assert!(st.check_fs_perm("other/secret.txt", false).is_err());
+        assert!(st.check_fs_perm("data/ok.txt", false).is_ok());
+        st.perms.pop();
+        st.perms.pop();
     }
 }

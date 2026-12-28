@@ -1529,3 +1529,86 @@ fn e2e_m5_resource_contract_compile_errors() {
         );
     }
 }
+
+#[test]
+fn e2e_m5_permissions_allow_prefix_traversal_and_nesting() {
+    let dir = std::env::temp_dir().join(format!("kestrel_perm_{}", std::process::id()));
+    let data_dir = dir.join("data");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&data_dir).unwrap();
+    let ok_file = data_dir.join("hello.txt");
+    let secret_file = dir.join("secret.txt");
+    fs::write(&ok_file, "safe").unwrap();
+    fs::write(&secret_file, "nope").unwrap();
+
+    let data_prefix = data_dir.to_string_lossy().replace('\\', "/") + "/";
+    let ok_path = ok_file.to_string_lossy().replace('\\', "/");
+    let trav_path = format!("{data_prefix}../secret.txt");
+    let write_path = format!("{data_prefix}out.txt");
+
+    let src = format!(
+        r#"
+@allow(fs.read: true, fs.write: true)
+fun inner_try_write(p: string) -> ! {{
+    try write_file(p, "blocked")
+}}
+
+@allow(fs.read: "{data_prefix}", net: false)
+fun sandboxed() -> ! {{
+    let content = try read_file("{ok_path}")
+    say(content)
+
+    let trav = read_file("{trav_path}") or "denied-traversal"
+    say(trav)
+
+    write_file("{write_path}", "no") catch err {{
+        say("denied-write")
+    }}
+
+    inner_try_write("{write_path}") catch err {{
+        say("denied-nested-write")
+    }}
+}}
+
+fun main() -> ! {{
+    try sandboxed()
+}}
+"#
+    );
+
+    let (out, err, code, _) = run_ks(&src);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "safe\ndenied-traversal\ndenied-write\ndenied-nested-write\n"
+    );
+}
+
+#[test]
+fn e2e_m5_permission_compile_errors() {
+    let cases = [
+        ("@allow()\nfun main() {}\n", "at least one permission"),
+        ("@allow(fs.read: \"\")\nfun main() {}\n", "cannot be empty"),
+        (
+            "@allow(net: \"yes\")\nfun main() {}\n",
+            "must be 'true' or 'false'",
+        ),
+        (
+            "@allow(foo: true)\nfun main() {}\n",
+            "unknown '@allow' argument",
+        ),
+        (
+            "@allow(net: false)\n@allow(fs.read: true)\nfun main() {}\n",
+            "duplicate '@allow'",
+        ),
+    ];
+    for (src, expected) in cases {
+        let (_, err, code, _) = run_ks(src);
+        assert_eq!(code, 1, "expected compile error for:\n{src}\nstderr: {err}");
+        assert!(
+            err.contains(expected),
+            "expected '{expected}' in stderr for:\n{src}\ngot:\n{err}"
+        );
+    }
+}

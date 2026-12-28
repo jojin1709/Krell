@@ -342,88 +342,197 @@ impl Checker {
         func_name: &str,
     ) -> Result<(), Diagnostic> {
         let mut seen_limit = false;
+        let mut seen_allow = false;
         for ann in annotations {
-            if ann.name != "limit" {
-                return Err(diag(
-                    ann.span,
-                    format!("unknown annotation '@{}'", ann.name),
-                    "Only `@limit(memory: ..., steps: ...)` is supported right now.",
-                ));
-            }
-            if seen_limit {
-                return Err(diag(
-                    ann.span,
-                    format!("duplicate '@limit' annotation on function '{}'", func_name),
-                    "Combine `memory` and `steps` into a single `@limit(...)` annotation.",
-                ));
-            }
-            seen_limit = true;
-            if ann.args.is_empty() {
-                return Err(diag(
-                    ann.span,
-                    "'@limit()' must specify at least one of 'memory' or 'steps'",
-                    "Example: `@limit(memory: 64MB, steps: 1_000_000)`.",
-                ));
-            }
-            let mut seen_mem = false;
-            let mut seen_steps = false;
-            for (kname, kspan, val, vspan) in &ann.args {
-                match kname.as_str() {
-                    "memory" => {
-                        if seen_mem {
-                            return Err(diag(
-                                *kspan,
-                                "duplicate 'memory' argument in '@limit'",
-                                "Specify `memory` only once.",
-                            ));
-                        }
-                        seen_mem = true;
-                        match val {
-                            AnnValue::Size(n) if *n > 0 => {}
-                            AnnValue::Int(n) if *n > 0 => {}
-                            _ => {
-                                return Err(diag(
-                                    *vspan,
-                                    "'memory' limit must be a positive size or integer constant",
-                                    "Use a positive value like `64MB`, `512KB`, or `4096B`.",
-                                ));
-                            }
-                        }
-                    }
-                    "steps" => {
-                        if seen_steps {
-                            return Err(diag(
-                                *kspan,
-                                "duplicate 'steps' argument in '@limit'",
-                                "Specify `steps` only once.",
-                            ));
-                        }
-                        seen_steps = true;
-                        match val {
-                            AnnValue::Int(n) if *n > 0 => {}
-                            AnnValue::Size(_) => {
-                                return Err(diag(
-                                    *vspan,
-                                    "'steps' limit must be a plain positive integer, not a byte size",
-                                    "Remove the unit suffix, e.g. `steps: 1_000_000`.",
-                                ));
-                            }
-                            _ => {
-                                return Err(diag(
-                                    *vspan,
-                                    "'steps' limit must be a positive integer constant",
-                                    "Use a positive value like `steps: 100_000`.",
-                                ));
-                            }
-                        }
-                    }
-                    other => {
+            match ann.name.as_str() {
+                "limit" => {
+                    if seen_limit {
                         return Err(diag(
-                            *kspan,
-                            format!("unknown '@limit' argument '{}'", other),
-                            "Only `memory` and `steps` are allowed inside `@limit(...)`.",
+                            ann.span,
+                            format!("duplicate '@limit' annotation on function '{}'", func_name),
+                            "Combine `memory` and `steps` into a single `@limit(...)` annotation.",
                         ));
                     }
+                    seen_limit = true;
+                    if ann.args.is_empty() {
+                        return Err(diag(
+                            ann.span,
+                            "'@limit()' must specify at least one of 'memory' or 'steps'",
+                            "Example: `@limit(memory: 64MB, steps: 1_000_000)`.",
+                        ));
+                    }
+                    let mut seen_mem = false;
+                    let mut seen_steps = false;
+                    for (kname, kspan, val, vspan) in &ann.args {
+                        match kname.as_str() {
+                            "memory" => {
+                                if seen_mem {
+                                    return Err(diag(
+                                        *kspan,
+                                        "duplicate 'memory' argument in '@limit'",
+                                        "Specify `memory` only once.",
+                                    ));
+                                }
+                                seen_mem = true;
+                                match val {
+                                    AnnValue::Size(n) if *n > 0 => {}
+                                    AnnValue::Int(n) if *n > 0 => {}
+                                    _ => {
+                                        return Err(diag(
+                                            *vspan,
+                                            "'memory' limit must be a positive size or integer constant",
+                                            "Use a positive value like `64MB`, `512KB`, or `4096B`.",
+                                        ));
+                                    }
+                                }
+                            }
+                            "steps" => {
+                                if seen_steps {
+                                    return Err(diag(
+                                        *kspan,
+                                        "duplicate 'steps' argument in '@limit'",
+                                        "Specify `steps` only once.",
+                                    ));
+                                }
+                                seen_steps = true;
+                                match val {
+                                    AnnValue::Int(n) if *n > 0 => {}
+                                    AnnValue::Size(_) => {
+                                        return Err(diag(
+                                            *vspan,
+                                            "'steps' limit must be a plain positive integer, not a byte size",
+                                            "Remove the unit suffix, e.g. `steps: 1_000_000`.",
+                                        ));
+                                    }
+                                    _ => {
+                                        return Err(diag(
+                                            *vspan,
+                                            "'steps' limit must be a positive integer constant",
+                                            "Use a positive value like `steps: 100_000`.",
+                                        ));
+                                    }
+                                }
+                            }
+                            other => {
+                                return Err(diag(
+                                    *kspan,
+                                    format!("unknown '@limit' argument '{}'", other),
+                                    "Only `memory` and `steps` are allowed inside `@limit(...)`.",
+                                ));
+                            }
+                        }
+                    }
+                }
+                "allow" => {
+                    if seen_allow {
+                        return Err(diag(
+                            ann.span,
+                            format!("duplicate '@allow' annotation on function '{}'", func_name),
+                            "Combine permissions into a single `@allow(...)` annotation.",
+                        ));
+                    }
+                    seen_allow = true;
+                    if ann.args.is_empty() {
+                        return Err(diag(
+                            ann.span,
+                            "'@allow()' must specify at least one permission",
+                            "Example: `@allow(fs.read: \"data/\", net: false)`.",
+                        ));
+                    }
+                    let mut seen_read = false;
+                    let mut seen_write = false;
+                    let mut seen_net = false;
+                    for (kname, kspan, val, vspan) in &ann.args {
+                        match kname.as_str() {
+                            "fs.read" => {
+                                if seen_read {
+                                    return Err(diag(
+                                        *kspan,
+                                        "duplicate 'fs.read' argument in '@allow'",
+                                        "Specify `fs.read` only once.",
+                                    ));
+                                }
+                                seen_read = true;
+                                match val {
+                                    AnnValue::Bool(_) => {}
+                                    AnnValue::Str(s) if !s.is_empty() => {}
+                                    AnnValue::Str(_) => {
+                                        return Err(diag(
+                                            *vspan,
+                                            "'fs.read' path prefix cannot be empty",
+                                            "Use a folder like `\"data/\"` or a boolean `true`/`false`.",
+                                        ));
+                                    }
+                                    _ => {
+                                        return Err(diag(
+                                            *vspan,
+                                            "'fs.read' must be a path string or boolean",
+                                            "Example: `fs.read: \"data/\"` or `fs.read: true`.",
+                                        ));
+                                    }
+                                }
+                            }
+                            "fs.write" => {
+                                if seen_write {
+                                    return Err(diag(
+                                        *kspan,
+                                        "duplicate 'fs.write' argument in '@allow'",
+                                        "Specify `fs.write` only once.",
+                                    ));
+                                }
+                                seen_write = true;
+                                match val {
+                                    AnnValue::Bool(_) => {}
+                                    AnnValue::Str(s) if !s.is_empty() => {}
+                                    AnnValue::Str(_) => {
+                                        return Err(diag(
+                                            *vspan,
+                                            "'fs.write' path prefix cannot be empty",
+                                            "Use a folder like `\"out/\"` or a boolean `true`/`false`.",
+                                        ));
+                                    }
+                                    _ => {
+                                        return Err(diag(
+                                            *vspan,
+                                            "'fs.write' must be a path string or boolean",
+                                            "Example: `fs.write: \"out/\"` or `fs.write: false`.",
+                                        ));
+                                    }
+                                }
+                            }
+                            "net" => {
+                                if seen_net {
+                                    return Err(diag(
+                                        *kspan,
+                                        "duplicate 'net' argument in '@allow'",
+                                        "Specify `net` only once.",
+                                    ));
+                                }
+                                seen_net = true;
+                                if !matches!(val, AnnValue::Bool(_)) {
+                                    return Err(diag(
+                                        *vspan,
+                                        "'net' permission must be 'true' or 'false'",
+                                        "Example: `net: false`.",
+                                    ));
+                                }
+                            }
+                            other => {
+                                return Err(diag(
+                                    *kspan,
+                                    format!("unknown '@allow' argument '{}'", other),
+                                    "Allowed keys are `fs.read`, `fs.write`, and `net`.",
+                                ));
+                            }
+                        }
+                    }
+                }
+                other => {
+                    return Err(diag(
+                        ann.span,
+                        format!("unknown annotation '@{}'", other),
+                        "Supported annotations are `@limit(...)` and `@allow(...)`.",
+                    ));
                 }
             }
         }

@@ -190,6 +190,8 @@ pub enum StmtKind {
 pub enum AnnValue {
     Int(i64),
     Size(u64),
+    Str(String),
+    Bool(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -568,7 +570,12 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LParen)?;
         let mut args = Vec::new();
         while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-            let (kname, kspan) = self.expect_ident()?;
+            let (mut kname, kspan) = self.expect_ident()?;
+            while self.eat(&TokenKind::Dot) {
+                let (part, _) = self.expect_ident()?;
+                kname.push('.');
+                kname.push_str(&part);
+            }
             self.expect(&TokenKind::Colon)?;
             let vspan = self.peek_span();
             let val = match self.peek().cloned() {
@@ -585,6 +592,27 @@ impl<'a> Parser<'a> {
                 }) => {
                     self.advance();
                     AnnValue::Size(n)
+                }
+                Some(Token {
+                    kind: TokenKind::Str(s),
+                    ..
+                }) => {
+                    self.advance();
+                    AnnValue::Str(s)
+                }
+                Some(Token {
+                    kind: TokenKind::True,
+                    ..
+                }) => {
+                    self.advance();
+                    AnnValue::Bool(true)
+                }
+                Some(Token {
+                    kind: TokenKind::False,
+                    ..
+                }) => {
+                    self.advance();
+                    AnnValue::Bool(false)
                 }
                 Some(Token {
                     kind: TokenKind::Minus,
@@ -611,8 +639,8 @@ impl<'a> Parser<'a> {
                 _ => {
                     return Err(self.err_at_span(
                         vspan,
-                        "expected a constant integer or size literal in annotation",
-                        "Use a positive number like `steps: 1_000_000` or `memory: 64MB`.",
+                        "expected a constant integer, size, string, or bool literal in annotation",
+                        "Example: `@limit(steps: 1_000_000)` or `@allow(fs.read: \"data/\", net: false)`.",
                     ));
                 }
             };

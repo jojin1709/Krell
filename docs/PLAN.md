@@ -143,9 +143,12 @@ Full design lives in `spec/grammar.md` (Section 10). No compiler code yet.
 - [x] `codegen`: contract push/pop and conditional step checks.
 - [x] `cli` & E2E tests: step limit, memory limit, nested tighten-only, helper inheritance, zero-leak verification.
 
-#### Stage 5.2+ — File & Network Permissions (later proposal)
-- Capability annotations such as `@allow(fs.read: "data/", net: false)` with tighten-only nesting and path traversal checks.
-- Network capabilities deferred until Kestrel adds networking APIs.
+#### Stage 5.2 — File & Network Permissions (`@allow(...)`) (done)
+- Capability annotations such as `@allow(fs.read: "data/", fs.write: false, net: false)` with tighten-only nesting and normalized `..` path traversal rejection.
+- Denied `read_file`/`write_file`/`append_file` return fallible `!` permission-denied errors; denied `file_exists` exits `1` with a friendly message.
+- Network capability flag is validated and stored (no networking stdlib APIs exist yet).
+- Unannotated functions remain unrestricted so all Milestone 1–4 programs keep working.
+- [x] `parser`, `types`, `ir`, `runtime`, `codegen`, and E2E tests (106 total).
 
 ### Later (only on request)
 
