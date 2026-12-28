@@ -61,6 +61,7 @@ enum HeapObj {
         index: HashMap<MapKey, usize>,
         live: usize,
     },
+    Json(serde_json::Value),
 }
 
 struct Entry {
@@ -199,6 +200,7 @@ impl Store {
                                 }
                             }
                         }
+                        HeapObj::Json(_) => {}
                     }
                 }
             }
@@ -414,6 +416,9 @@ impl Store {
                                 }
                             }
                             stack.push(Frame::Text("{".to_string()));
+                        }
+                        HeapObj::Json(v) => {
+                            out.push_str(&v.to_string());
                         }
                     }
                 }
@@ -1729,6 +1734,401 @@ pub unsafe extern "C" fn kestrel_rt_input_line(prompt_h: i64, err_out: *mut i64)
             }
             0
         }
+    }
+}
+
+// ---------- JSON (serde_json, deep-copy, bounded depth) ----------
+
+const MAX_JSON_DEPTH: usize = 128;
+
+fn json_depth(root: &serde_json::Value) -> usize {
+    let mut max_d = 1usize;
+    let mut stack = vec![(root, 1usize)];
+    while let Some((val, d)) = stack.pop() {
+        if d > max_d {
+            max_d = d;
+        }
+        match val {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    stack.push((item, d + 1));
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for item in map.values() {
+                    stack.push((item, d + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    max_d
+}
+
+fn write_err(err_out: *mut i64, msg: String) {
+    if !err_out.is_null() {
+        let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+        unsafe { *err_out = eh };
+    }
+}
+
+fn clear_err(err_out: *mut i64) {
+    if !err_out.is_null() {
+        unsafe { *err_out = 0 };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_json_object() -> i64 {
+    with_store(|s| s.insert(HeapObj::Json(serde_json::Value::Object(Default::default()))))
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_json_array() -> i64 {
+    with_store(|s| s.insert(HeapObj::Json(serde_json::Value::Array(Vec::new()))))
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_json_from_str(h: i64) -> i64 {
+    with_store(|s| {
+        let st = s.get_str_ref(h).unwrap_or("").to_string();
+        s.release(h);
+        s.insert(HeapObj::Json(serde_json::Value::String(st)))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_json_from_int(v: i64) -> i64 {
+    with_store(|s| s.insert(HeapObj::Json(serde_json::Value::Number(v.into()))))
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_json_from_float(v: f64) -> i64 {
+    let val = serde_json::Number::from_f64(v)
+        .map(serde_json::Value::Number)
+        .unwrap_or(serde_json::Value::Null);
+    with_store(|s| s.insert(HeapObj::Json(val)))
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_json_from_bool(v: i64) -> i64 {
+    with_store(|s| s.insert(HeapObj::Json(serde_json::Value::Bool(v != 0))))
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_json_stringify(h: i64) -> i64 {
+    with_store(|s| {
+        let out = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Json(v)) => v.to_string(),
+            _ => "null".to_string(),
+        };
+        s.release(h);
+        s.insert(HeapObj::Str(out))
+    })
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_json_parse(h: i64, err_out: *mut i64) -> i64 {
+    let text = with_store(|s| {
+        let t = s.get_str_ref(h).unwrap_or("").to_string();
+        s.release(h);
+        t
+    });
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(val) => {
+            if json_depth(&val) > MAX_JSON_DEPTH {
+                write_err(
+                    err_out,
+                    format!("JSON nesting exceeds maximum depth of {MAX_JSON_DEPTH}"),
+                );
+                return 0;
+            }
+            clear_err(err_out);
+            with_store(|s| s.insert(HeapObj::Json(val)))
+        }
+        Err(e) => {
+            write_err(err_out, format!("invalid JSON: {e}"));
+            0
+        }
+    }
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_json_get(h: i64, key_h: i64, err_out: *mut i64) -> i64 {
+    let res = with_store(|s| {
+        let key = s.get_str_ref(key_h).unwrap_or("").to_string();
+        let out = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Json(serde_json::Value::Object(map))) => match map.get(&key) {
+                Some(v) => Ok(v.clone()),
+                None => Err(format!("JSON key '{key}' not found")),
+            },
+            Some(HeapObj::Json(_)) => Err("JSON value is not an object".to_string()),
+            _ => Err("invalid JSON handle".to_string()),
+        };
+        s.release(key_h);
+        s.release(h);
+        out
+    });
+    match res {
+        Ok(v) => {
+            clear_err(err_out);
+            with_store(|s| s.insert(HeapObj::Json(v)))
+        }
+        Err(msg) => {
+            write_err(err_out, msg);
+            0
+        }
+    }
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_json_at(h: i64, idx: i64, err_out: *mut i64) -> i64 {
+    let res = with_store(|s| {
+        let out = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Json(serde_json::Value::Array(items))) => {
+                if idx < 0 || idx >= items.len() as i64 {
+                    Err(format!(
+                        "JSON index {idx} out of bounds for array of length {}",
+                        items.len()
+                    ))
+                } else {
+                    Ok(items[idx as usize].clone())
+                }
+            }
+            Some(HeapObj::Json(_)) => Err("JSON value is not an array".to_string()),
+            _ => Err("invalid JSON handle".to_string()),
+        };
+        s.release(h);
+        out
+    });
+    match res {
+        Ok(v) => {
+            clear_err(err_out);
+            with_store(|s| s.insert(HeapObj::Json(v)))
+        }
+        Err(msg) => {
+            write_err(err_out, msg);
+            0
+        }
+    }
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_json_as_string(h: i64, err_out: *mut i64) -> i64 {
+    let res = with_store(|s| {
+        let out = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Json(serde_json::Value::String(st))) => Ok(st.clone()),
+            Some(HeapObj::Json(_)) => Err("JSON value is not a string".to_string()),
+            _ => Err("invalid JSON handle".to_string()),
+        };
+        s.release(h);
+        out
+    });
+    match res {
+        Ok(st) => {
+            clear_err(err_out);
+            with_store(|s| s.insert(HeapObj::Str(st)))
+        }
+        Err(msg) => {
+            write_err(err_out, msg);
+            0
+        }
+    }
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_json_as_int(h: i64, err_out: *mut i64) -> i64 {
+    let res = with_store(|s| {
+        let out = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Json(serde_json::Value::Number(n))) => n
+                .as_i64()
+                .ok_or_else(|| "JSON number is not an int".to_string()),
+            Some(HeapObj::Json(_)) => Err("JSON value is not an int".to_string()),
+            _ => Err("invalid JSON handle".to_string()),
+        };
+        s.release(h);
+        out
+    });
+    match res {
+        Ok(v) => {
+            clear_err(err_out);
+            v
+        }
+        Err(msg) => {
+            write_err(err_out, msg);
+            0
+        }
+    }
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_json_as_float(h: i64, err_out: *mut i64) -> f64 {
+    let res = with_store(|s| {
+        let out = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Json(serde_json::Value::Number(n))) => n
+                .as_f64()
+                .ok_or_else(|| "JSON number is not a float".to_string()),
+            Some(HeapObj::Json(_)) => Err("JSON value is not a float".to_string()),
+            _ => Err("invalid JSON handle".to_string()),
+        };
+        s.release(h);
+        out
+    });
+    match res {
+        Ok(v) => {
+            clear_err(err_out);
+            v
+        }
+        Err(msg) => {
+            write_err(err_out, msg);
+            0.0
+        }
+    }
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_json_as_bool(h: i64, err_out: *mut i64) -> i64 {
+    let res = with_store(|s| {
+        let out = match s.get(h).map(|e| &e.obj) {
+            Some(HeapObj::Json(serde_json::Value::Bool(b))) => Ok(*b),
+            Some(HeapObj::Json(_)) => Err("JSON value is not a bool".to_string()),
+            _ => Err("invalid JSON handle".to_string()),
+        };
+        s.release(h);
+        out
+    });
+    match res {
+        Ok(b) => {
+            clear_err(err_out);
+            if b {
+                1
+            } else {
+                0
+            }
+        }
+        Err(msg) => {
+            write_err(err_out, msg);
+            0
+        }
+    }
+}
+
+/// Inserts a deep copy of `val_h` into `obj_h[key_h]`, preventing reference cycles.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_json_set(
+    obj_h: i64,
+    key_h: i64,
+    val_h: i64,
+    err_out: *mut i64,
+) {
+    let err = with_store(|s| {
+        let key = s.get_str_ref(key_h).unwrap_or("").to_string();
+        let val_clone = match s.get(val_h).map(|e| &e.obj) {
+            Some(HeapObj::Json(v)) => Ok(v.clone()),
+            _ => Err("invalid JSON value handle".to_string()),
+        };
+        let out = match val_clone {
+            Ok(vc) => match s.get_mut(obj_h).map(|e| &mut e.obj) {
+                Some(HeapObj::Json(serde_json::Value::Object(map))) => {
+                    let prev = map.insert(key.clone(), vc);
+                    let cur_depth = match s.get(obj_h).map(|e| &e.obj) {
+                        Some(HeapObj::Json(root)) => json_depth(root),
+                        _ => 0,
+                    };
+                    if cur_depth > MAX_JSON_DEPTH {
+                        if let Some(HeapObj::Json(serde_json::Value::Object(map))) =
+                            s.get_mut(obj_h).map(|e| &mut e.obj)
+                        {
+                            if let Some(p) = prev {
+                                map.insert(key, p);
+                            } else {
+                                map.remove(&key);
+                            }
+                        }
+                        Err(format!(
+                            "JSON nesting exceeds maximum depth of {MAX_JSON_DEPTH}"
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                }
+                Some(HeapObj::Json(_)) => Err("JSON target is not an object".to_string()),
+                _ => Err("invalid JSON object handle".to_string()),
+            },
+            Err(m) => Err(m),
+        };
+        s.release(val_h);
+        s.release(key_h);
+        s.release(obj_h);
+        out
+    });
+    match err {
+        Ok(()) => clear_err(err_out),
+        Err(msg) => write_err(err_out, msg),
+    }
+}
+
+/// Pushes a deep copy of `val_h` onto `arr_h`, preventing reference cycles.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_json_push(arr_h: i64, val_h: i64, err_out: *mut i64) {
+    let err = with_store(|s| {
+        let val_clone = match s.get(val_h).map(|e| &e.obj) {
+            Some(HeapObj::Json(v)) => Ok(v.clone()),
+            _ => Err("invalid JSON value handle".to_string()),
+        };
+        let out = match val_clone {
+            Ok(vc) => match s.get_mut(arr_h).map(|e| &mut e.obj) {
+                Some(HeapObj::Json(serde_json::Value::Array(items))) => {
+                    items.push(vc);
+                    let cur_depth = match s.get(arr_h).map(|e| &e.obj) {
+                        Some(HeapObj::Json(root)) => json_depth(root),
+                        _ => 0,
+                    };
+                    if cur_depth > MAX_JSON_DEPTH {
+                        if let Some(HeapObj::Json(serde_json::Value::Array(items))) =
+                            s.get_mut(arr_h).map(|e| &mut e.obj)
+                        {
+                            items.pop();
+                        }
+                        Err(format!(
+                            "JSON nesting exceeds maximum depth of {MAX_JSON_DEPTH}"
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                }
+                Some(HeapObj::Json(_)) => Err("JSON target is not an array".to_string()),
+                _ => Err("invalid JSON array handle".to_string()),
+            },
+            Err(m) => Err(m),
+        };
+        s.release(val_h);
+        s.release(arr_h);
+        out
+    });
+    match err {
+        Ok(()) => clear_err(err_out),
+        Err(msg) => write_err(err_out, msg),
     }
 }
 

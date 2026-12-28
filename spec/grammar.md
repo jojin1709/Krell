@@ -598,3 +598,37 @@ fun main() {
 - **Void `catch` fallthrough**: for a void fallible call (`-> !`), the `catch err { ... }` block may fall through without `return`/`fail`/`break`/`continue`. Value-returning `catch` blocks (`-> T !`) must still diverge.
 - **CLI**: `kestrel build [-o <path>] <file>` writes the compiled executable to `<path>`.
 
+---
+
+## 9. Milestone 4 Builtins
+
+### Strings (Unicode-aware)
+- `len(s: string) -> int` counts Unicode scalar values (`chars().count()`).
+- `substr(s: string, start: int, count: int) -> string` slices by Unicode scalar value offset and count; negative or out-of-range indices print a friendly runtime error with file and line and exit `1`.
+- `trim`, `to_upper`, `to_lower`, `contains`, `starts_with`, `ends_with`, `replace`.
+- `split(s: string, sep: string) -> [string] !` fails with `"split separator cannot be empty"` when `sep == ""`.
+- `parse_int(s: string) -> int !`, `parse_float(s: string) -> float !`.
+
+### Math & Conversions
+- `abs` (`int -> int` or `float -> float`), `min`/`max` (matching `int` or `float`), `floor`, `ceil`, `round`, `pow`.
+- `sqrt(x: float) -> float` returns `NaN` for negative inputs (IEEE 754).
+- `to_float(x: int) -> float`.
+- `to_int(x: float) -> int !` fails on `NaN`, `±Infinity`, or values outside `[i64::MIN, i64::MAX]`.
+
+### File I/O & Keyboard Input
+- `read_file(path: string) -> string !`
+- `write_file(path: string, content: string) -> !`
+- `append_file(path: string, content: string) -> !`
+- `file_exists(path: string) -> bool`
+- `input(prompt: string) -> string !` (prints prompt, flushes stdout, strips trailing `\r\n`/`\n`, fails on EOF or I/O error).
+
+### JSON (`serde_json`)
+- Opaque built-in `json` type backed by `serde_json::Value`.
+- `json_parse(text) -> json !`, `json_stringify(v) -> string`.
+- `json_object() -> json`, `json_array() -> json`.
+- `json_from_str`, `json_from_int`, `json_from_float`, `json_from_bool`.
+- `json_get(obj, key) -> json !`, `json_at(arr, idx) -> json !`.
+- `json_as_string`, `json_as_int`, `json_as_float`, `json_as_bool` (all fallible `!`).
+- `json_set(obj, key, val) -> !` and `json_push(arr, val) -> !` **deep-copy** `val` so reference cycles are impossible, and reject nesting beyond `MAX_JSON_DEPTH = 128`.
+
+

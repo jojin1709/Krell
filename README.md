@@ -32,6 +32,7 @@
   <a href="examples/maps.ks">Maps</a> ·
   <a href="examples/modules/main.ks">Modules</a> ·
   <a href="examples/todo/main.ks">Todo App</a> ·
+  <a href="examples/config.ks">JSON Config</a> ·
   <a href="https://github.com/jojin1709/kestrel/issues">Issues</a>
 </p>
 
@@ -151,6 +152,7 @@ cargo run -p cli -- run examples/arrays.ks
 cargo run -p cli -- run examples/maps.ks
 cargo run -p cli -- run examples/modules/main.ks
 cargo run -p cli -- run examples/todo/main.ks
+cargo run -p cli -- run examples/config.ks
 ```
 
 ### CLI Commands
@@ -179,7 +181,7 @@ cargo run -p cli -- run examples/todo/main.ks
 | **Milestone 1** | Pipeline + `hello.ks`: `int`, `float`, `bool`, `string`, `let`/`var`, block scoping, `if`/`else`, `while`, functions, `say()`, refcounted strings, CLI, E2E tests. | **Done** |
 | **Milestone 2** | Structs & arrays: struct defs/literals/field access, array literals/indexing/`len`/`push`, `for-in` loops (snapshotted), `else if`, `break`/`continue`, iterative refcount release, cycle-safe `say()`, checked out-of-bounds & divide-by-zero runtime errors, `thread_local!` slab store, zero-leak E2E checks. | **Done** |
 | **Milestone 3** | Explicit error handling (`T !`, `!`, `fail`, `try`, short-circuit `or`, `catch`, zero-alloc `err_out` ABI, `main() -> !`), insertion-ordered maps (`map[K, V]`, `has`/`remove`/`keys`/`len`, fallible `m[k]`), and relative modules/imports (`as` alias, diamond cache, circular import detection). | **Done** |
-| **Later** | Cycle collection / weak refs, Resource Contracts, stdlib, and future language features (not yet implemented). | Out of scope until requested |
+| **Milestone 4** | Unicode string builtins (`len`, `substr`, `trim`, `split`, `replace`, `parse_int`/`parse_float`), math (`abs`/`min`/`max`/`floor`/`ceil`/`round`/`pow`, `sqrt` returning `NaN` for negatives, `to_float`, fallible `to_int`), file I/O (`read_file`/`write_file`/`append_file`/`file_exists`), keyboard `input()`, and `serde_json` JSON (deep-copy, bounded depth `128`). | **Done** |
 
 ---
 

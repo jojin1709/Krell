@@ -27,6 +27,7 @@ pub enum Type {
     Struct(String),
     Array(Box<Type>),
     Map(Box<Type>, Box<Type>),
+    Json,
     Fallible(Box<Type>),
     None,
 }
@@ -41,6 +42,7 @@ impl Type {
             Type::Struct(name) => name.clone(),
             Type::Array(inner) => format!("[{}]", inner.display_name()),
             Type::Map(k, v) => format!("map[{}, {}]", k.display_name(), v.display_name()),
+            Type::Json => "json".to_string(),
             Type::Fallible(inner) => {
                 if **inner == Type::None {
                     "!".to_string()
@@ -136,7 +138,9 @@ impl Checker {
             TypeName::Bool => Ok(Type::Bool),
             TypeName::String => Ok(Type::String),
             TypeName::Named(name) => {
-                if self.structs.contains_key(name) {
+                if name == "json" {
+                    Ok(Type::Json)
+                } else if self.structs.contains_key(name) {
                     Ok(Type::Struct(name.clone()))
                 } else {
                     Err(diag(
@@ -1131,7 +1135,10 @@ impl Checker {
                                 "Compare values of the same type.",
                             ));
                         }
-                        if matches!(lt, Type::Struct(_) | Type::Array(_) | Type::Map(_, _)) {
+                        if matches!(
+                            lt,
+                            Type::Struct(_) | Type::Array(_) | Type::Map(_, _) | Type::Json
+                        ) {
                             return Err(diag(
                                 e.span,
                                 format!(
@@ -1573,6 +1580,254 @@ impl Checker {
                                 format!("Call it like `{name}(path, content)`."),
                             ));
                         }
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::None)));
+                }
+                if name == "json_object" || name == "json_array" {
+                    if !args.is_empty() {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 0 arguments, found {}", args.len()),
+                            format!("Call it like `{name}()`."),
+                        ));
+                    }
+                    return Ok(Type::Json);
+                }
+                if name == "json_from_str" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'json_from_str' expects 1 argument, found {}", args.len()),
+                            "Call it like `json_from_str(s)`.",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'json_from_str' expects string, found {}",
+                                ty.display_name()
+                            ),
+                            "Pass a string to `json_from_str(...)`.",
+                        ));
+                    }
+                    return Ok(Type::Json);
+                }
+                if name == "json_from_int" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'json_from_int' expects 1 argument, found {}", args.len()),
+                            "Call it like `json_from_int(n)`.",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'json_from_int' expects int, found {}", ty.display_name()),
+                            "Pass an int to `json_from_int(...)`.",
+                        ));
+                    }
+                    return Ok(Type::Json);
+                }
+                if name == "json_from_float" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'json_from_float' expects 1 argument, found {}", args.len()),
+                            "Call it like `json_from_float(x)`.",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::Float {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'json_from_float' expects float, found {}",
+                                ty.display_name()
+                            ),
+                            "Pass a float to `json_from_float(...)`.",
+                        ));
+                    }
+                    return Ok(Type::Json);
+                }
+                if name == "json_from_bool" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'json_from_bool' expects 1 argument, found {}", args.len()),
+                            "Call it like `json_from_bool(b)`.",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::Bool {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'json_from_bool' expects bool, found {}", ty.display_name()),
+                            "Pass a bool to `json_from_bool(...)`.",
+                        ));
+                    }
+                    return Ok(Type::Json);
+                }
+                if name == "json_parse" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'json_parse' expects 1 argument, found {}", args.len()),
+                            "Call it like `json_parse(text)`.",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'json_parse' expects string, found {}", ty.display_name()),
+                            "Pass a JSON string to `json_parse(...)`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Json)));
+                }
+                if name == "json_stringify" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'json_stringify' expects 1 argument, found {}", args.len()),
+                            "Call it like `json_stringify(val)`.",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::Json {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'json_stringify' expects json, found {}", ty.display_name()),
+                            "Pass a json value to `json_stringify(...)`.",
+                        ));
+                    }
+                    return Ok(Type::String);
+                }
+                if name == "json_get" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'json_get' expects 2 arguments, found {}", args.len()),
+                            "Call it like `json_get(obj, key)`.",
+                        ));
+                    }
+                    let obj = self.check_expr(&args[0])?;
+                    let key = self.check_expr(&args[1])?;
+                    if obj != Type::Json {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'json_get' expects json object, found {}",
+                                obj.display_name()
+                            ),
+                            "Call it like `json_get(obj, key)`.",
+                        ));
+                    }
+                    if key != Type::String {
+                        return Err(diag(
+                            args[1].span,
+                            format!(
+                                "'json_get' key must be string, found {}",
+                                key.display_name()
+                            ),
+                            "Pass a string key to `json_get(obj, key)`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Json)));
+                }
+                if name == "json_at" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'json_at' expects 2 arguments, found {}", args.len()),
+                            "Call it like `json_at(arr, index)`.",
+                        ));
+                    }
+                    let arr = self.check_expr(&args[0])?;
+                    let idx = self.check_expr(&args[1])?;
+                    if arr != Type::Json {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'json_at' expects json array, found {}", arr.display_name()),
+                            "Call it like `json_at(arr, index)`.",
+                        ));
+                    }
+                    if idx != Type::Int {
+                        return Err(diag(
+                            args[1].span,
+                            format!("'json_at' index must be int, found {}", idx.display_name()),
+                            "Pass an integer index to `json_at(arr, index)`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Json)));
+                }
+                if matches!(
+                    name.as_str(),
+                    "json_as_string" | "json_as_int" | "json_as_float" | "json_as_bool"
+                ) {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 1 argument, found {}", args.len()),
+                            format!("Call it like `{name}(val)`."),
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::Json {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'{name}' expects json, found {}", ty.display_name()),
+                            format!("Pass a json value to `{name}(...)`."),
+                        ));
+                    }
+                    let ok_ty = match name.as_str() {
+                        "json_as_string" => Type::String,
+                        "json_as_int" => Type::Int,
+                        "json_as_float" => Type::Float,
+                        _ => Type::Bool,
+                    };
+                    return Ok(Type::Fallible(Box::new(ok_ty)));
+                }
+                if name == "json_set" {
+                    if args.len() != 3 {
+                        return Err(diag(
+                            e.span,
+                            format!("'json_set' expects 3 arguments, found {}", args.len()),
+                            "Call it like `json_set(obj, key, val)`.",
+                        ));
+                    }
+                    let obj = self.check_expr(&args[0])?;
+                    let key = self.check_expr(&args[1])?;
+                    let val = self.check_expr(&args[2])?;
+                    if obj != Type::Json || key != Type::String || val != Type::Json {
+                        return Err(diag(
+                            e.span,
+                            "'json_set' expects (json, string, json)",
+                            "Call it like `json_set(obj, key, val)`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::None)));
+                }
+                if name == "json_push" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'json_push' expects 2 arguments, found {}", args.len()),
+                            "Call it like `json_push(arr, val)`.",
+                        ));
+                    }
+                    let arr = self.check_expr(&args[0])?;
+                    let val = self.check_expr(&args[1])?;
+                    if arr != Type::Json || val != Type::Json {
+                        return Err(diag(
+                            e.span,
+                            "'json_push' expects (json, json)",
+                            "Call it like `json_push(arr, val)`.",
+                        ));
                     }
                     return Ok(Type::Fallible(Box::new(Type::None)));
                 }

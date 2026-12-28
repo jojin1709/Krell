@@ -77,6 +77,22 @@ struct RtFuncs {
     write_file: FuncId,
     append_file: FuncId,
     input_line: FuncId,
+    json_object: FuncId,
+    json_array: FuncId,
+    json_from_str: FuncId,
+    json_from_int: FuncId,
+    json_from_float: FuncId,
+    json_from_bool: FuncId,
+    json_stringify: FuncId,
+    json_parse: FuncId,
+    json_get: FuncId,
+    json_at: FuncId,
+    json_as_string: FuncId,
+    json_as_int: FuncId,
+    json_as_float: FuncId,
+    json_as_bool: FuncId,
+    json_set: FuncId,
+    json_push: FuncId,
     map_new: FuncId,
     map_set_init: FuncId,
     map_set: FuncId,
@@ -117,7 +133,7 @@ fn map_ty(t: &ValType) -> Ty {
         ValType::Float => Ty::Float,
         ValType::Bool => Ty::Bool,
         ValType::Str => Ty::Str,
-        ValType::Struct(_) | ValType::Array(_) | ValType::Map(_, _) => Ty::Heap,
+        ValType::Struct(_) | ValType::Array(_) | ValType::Map(_, _) | ValType::Json => Ty::Heap,
         ValType::Void => Ty::Void,
     }
 }
@@ -488,6 +504,47 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         write_file: mk(module, "kestrel_rt_write_file", &[i64t, i64t, ptr], None)?,
         append_file: mk(module, "kestrel_rt_append_file", &[i64t, i64t, ptr], None)?,
         input_line: mk(module, "kestrel_rt_input_line", &[i64t, ptr], Some(i64t))?,
+        json_object: mk(module, "kestrel_rt_json_object", &[], Some(i64t))?,
+        json_array: mk(module, "kestrel_rt_json_array", &[], Some(i64t))?,
+        json_from_str: mk(module, "kestrel_rt_json_from_str", &[i64t], Some(i64t))?,
+        json_from_int: mk(module, "kestrel_rt_json_from_int", &[i64t], Some(i64t))?,
+        json_from_float: mk(
+            module,
+            "kestrel_rt_json_from_float",
+            &[types::F64],
+            Some(i64t),
+        )?,
+        json_from_bool: mk(module, "kestrel_rt_json_from_bool", &[i64t], Some(i64t))?,
+        json_stringify: mk(module, "kestrel_rt_json_stringify", &[i64t], Some(i64t))?,
+        json_parse: mk(module, "kestrel_rt_json_parse", &[i64t, ptr], Some(i64t))?,
+        json_get: mk(
+            module,
+            "kestrel_rt_json_get",
+            &[i64t, i64t, ptr],
+            Some(i64t),
+        )?,
+        json_at: mk(module, "kestrel_rt_json_at", &[i64t, i64t, ptr], Some(i64t))?,
+        json_as_string: mk(
+            module,
+            "kestrel_rt_json_as_string",
+            &[i64t, ptr],
+            Some(i64t),
+        )?,
+        json_as_int: mk(module, "kestrel_rt_json_as_int", &[i64t, ptr], Some(i64t))?,
+        json_as_float: mk(
+            module,
+            "kestrel_rt_json_as_float",
+            &[i64t, ptr],
+            Some(types::F64),
+        )?,
+        json_as_bool: mk(module, "kestrel_rt_json_as_bool", &[i64t, ptr], Some(i64t))?,
+        json_set: mk(
+            module,
+            "kestrel_rt_json_set",
+            &[i64t, i64t, i64t, ptr],
+            None,
+        )?,
+        json_push: mk(module, "kestrel_rt_json_push", &[i64t, i64t, ptr], None)?,
         array_get: mk(
             module,
             "kestrel_rt_array_get",
@@ -1700,6 +1757,214 @@ fn define_function(
                 builder.def_var(vars[*err_slot], err_val);
                 stack.push(val);
                 tstack.push(Ty::Str);
+            }
+            Instr::JsonObject => {
+                let f = module.declare_func_in_func(rt.json_object, builder.func);
+                let call = builder.ins().call(f, &[]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::JsonArray => {
+                let f = module.declare_func_in_func(rt.json_array, builder.func);
+                let call = builder.ins().call(f, &[]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::JsonFromStr => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.json_from_str, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::JsonFromInt => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.json_from_int, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::JsonFromFloat => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.json_from_float, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::JsonFromBool => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.json_from_bool, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::JsonStringify => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.json_stringify, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Str);
+            }
+            Instr::JsonParse { err_slot } => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.json_parse, builder.func);
+                let call = builder.ins().call(f, &[v, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Heap);
+            }
+            Instr::JsonGet { err_slot } => {
+                let (key, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (obj, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.json_get, builder.func);
+                let call = builder.ins().call(f, &[obj, key, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Heap);
+            }
+            Instr::JsonAt { err_slot } => {
+                let (idx, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (arr, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.json_at, builder.func);
+                let call = builder.ins().call(f, &[arr, idx, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Heap);
+            }
+            Instr::JsonAsString { err_slot } => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.json_as_string, builder.func);
+                let call = builder.ins().call(f, &[v, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Str);
+            }
+            Instr::JsonAsInt { err_slot } => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.json_as_int, builder.func);
+                let call = builder.ins().call(f, &[v, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Int);
+            }
+            Instr::JsonAsFloat { err_slot } => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.json_as_float, builder.func);
+                let call = builder.ins().call(f, &[v, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Float);
+            }
+            Instr::JsonAsBool { err_slot } => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.json_as_bool, builder.func);
+                let call = builder.ins().call(f, &[v, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Bool);
+            }
+            Instr::JsonSet { err_slot } => {
+                let (val, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (key, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (obj, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.json_set, builder.func);
+                builder.ins().call(f, &[obj, key, val, err_ptr]);
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+            }
+            Instr::JsonPush { err_slot } => {
+                let (val, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (arr, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.json_push, builder.func);
+                builder.ins().call(f, &[arr, val, err_ptr]);
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
             }
             Instr::ArrayPush => {
                 let (val, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);

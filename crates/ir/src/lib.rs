@@ -32,6 +32,7 @@ pub enum ValType {
     Struct(usize),
     Array(Box<ValType>),
     Map(Box<ValType>, Box<ValType>),
+    Json,
     Void,
 }
 
@@ -39,7 +40,11 @@ impl ValType {
     pub fn is_heap(&self) -> bool {
         matches!(
             self,
-            ValType::Str | ValType::Struct(_) | ValType::Array(_) | ValType::Map(_, _)
+            ValType::Str
+                | ValType::Struct(_)
+                | ValType::Array(_)
+                | ValType::Map(_, _)
+                | ValType::Json
         )
     }
 
@@ -48,9 +53,11 @@ impl ValType {
             ValType::Int => ValKind::Int,
             ValType::Float => ValKind::Float,
             ValType::Bool => ValKind::Bool,
-            ValType::Str | ValType::Struct(_) | ValType::Array(_) | ValType::Map(_, _) => {
-                ValKind::Heap
-            }
+            ValType::Str
+            | ValType::Struct(_)
+            | ValType::Array(_)
+            | ValType::Map(_, _)
+            | ValType::Json => ValKind::Heap,
             ValType::Void => ValKind::Int,
         }
     }
@@ -205,6 +212,40 @@ pub enum Instr {
     InputLine {
         err_slot: usize,
     },
+    JsonObject,
+    JsonArray,
+    JsonFromStr,
+    JsonFromInt,
+    JsonFromFloat,
+    JsonFromBool,
+    JsonStringify,
+    JsonParse {
+        err_slot: usize,
+    },
+    JsonGet {
+        err_slot: usize,
+    },
+    JsonAt {
+        err_slot: usize,
+    },
+    JsonAsString {
+        err_slot: usize,
+    },
+    JsonAsInt {
+        err_slot: usize,
+    },
+    JsonAsFloat {
+        err_slot: usize,
+    },
+    JsonAsBool {
+        err_slot: usize,
+    },
+    JsonSet {
+        err_slot: usize,
+    },
+    JsonPush {
+        err_slot: usize,
+    },
     /// Pop `len` (key, val) pairs and push a new map handle.
     NewMap {
         len: usize,
@@ -327,6 +368,9 @@ impl Lowerer {
             TypeName::Bool => Ok(ValType::Bool),
             TypeName::String => Ok(ValType::Str),
             TypeName::Named(name) => {
+                if name == "json" {
+                    return Ok(ValType::Json);
+                }
                 let &id = self
                     .struct_ids
                     .get(name)
@@ -543,7 +587,9 @@ impl Lowerer {
                         self.emit(Instr::PushInt(0));
                         let _ = id;
                     }
-                    ValType::Array(_) | ValType::Map(_, _) => self.emit(Instr::PushInt(0)),
+                    ValType::Array(_) | ValType::Map(_, _) | ValType::Json => {
+                        self.emit(Instr::PushInt(0))
+                    }
                     ValType::Void => {}
                 }
                 self.emit(Instr::Return);
@@ -684,6 +730,7 @@ impl Lowerer {
                 Ok(())
             }
             StmtKind::While { cond, body } => {
+                self.invalidate_known();
                 let start = self.current();
                 self.lower_expr_expect(cond, None)?;
                 let jump_out = self.current();
@@ -1225,6 +1272,39 @@ impl Lowerer {
                     self.emit(Instr::MathPow);
                     return Ok((None, Some(ValType::Float)));
                 }
+                if name == "json_object" && args.is_empty() {
+                    self.emit(Instr::JsonObject);
+                    return Ok((None, Some(ValType::Json)));
+                }
+                if name == "json_array" && args.is_empty() {
+                    self.emit(Instr::JsonArray);
+                    return Ok((None, Some(ValType::Json)));
+                }
+                if name == "json_from_str" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.emit(Instr::JsonFromStr);
+                    return Ok((None, Some(ValType::Json)));
+                }
+                if name == "json_from_int" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+                    self.emit(Instr::JsonFromInt);
+                    return Ok((None, Some(ValType::Json)));
+                }
+                if name == "json_from_float" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Float))?;
+                    self.emit(Instr::JsonFromFloat);
+                    return Ok((None, Some(ValType::Json)));
+                }
+                if name == "json_from_bool" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Bool))?;
+                    self.emit(Instr::JsonFromBool);
+                    return Ok((None, Some(ValType::Json)));
+                }
+                if name == "json_stringify" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Json))?;
+                    self.emit(Instr::JsonStringify);
+                    return Ok((None, Some(ValType::Str)));
+                }
                 if name == "file_exists" && args.len() == 1 {
                     self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
                     self.emit(Instr::FileExists);
@@ -1434,6 +1514,65 @@ impl Lowerer {
             let err_slot = self.fresh_slot(ValType::Int);
             self.emit(Instr::StrParseInt { err_slot });
             return Ok((err_slot, ValType::Int));
+        }
+        if name == "json_parse" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::JsonParse { err_slot });
+            return Ok((err_slot, ValType::Json));
+        }
+        if name == "json_get" && args.len() == 2 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Json))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::JsonGet { err_slot });
+            return Ok((err_slot, ValType::Json));
+        }
+        if name == "json_at" && args.len() == 2 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Json))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Int))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::JsonAt { err_slot });
+            return Ok((err_slot, ValType::Json));
+        }
+        if name == "json_as_string" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Json))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::JsonAsString { err_slot });
+            return Ok((err_slot, ValType::Str));
+        }
+        if name == "json_as_int" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Json))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::JsonAsInt { err_slot });
+            return Ok((err_slot, ValType::Int));
+        }
+        if name == "json_as_float" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Json))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::JsonAsFloat { err_slot });
+            return Ok((err_slot, ValType::Float));
+        }
+        if name == "json_as_bool" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Json))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::JsonAsBool { err_slot });
+            return Ok((err_slot, ValType::Bool));
+        }
+        if name == "json_set" && args.len() == 3 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Json))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+            self.lower_expr_expect(&args[2], Some(&ValType::Json))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::JsonSet { err_slot });
+            return Ok((err_slot, ValType::Void));
+        }
+        if name == "json_push" && args.len() == 2 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Json))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Json))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::JsonPush { err_slot });
+            return Ok((err_slot, ValType::Void));
         }
         if name == "read_file" && args.len() == 1 {
             self.lower_expr_expect(&args[0], Some(&ValType::Str))?;

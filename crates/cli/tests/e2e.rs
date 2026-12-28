@@ -1277,3 +1277,73 @@ EOF: eof-ok
 
     let _ = fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn e2e_m4_4_json_serde_malayalam_and_depth() {
+    let src = r#"
+fun main() -> ! {
+    // Build JSON object with Malayalam text, int, float, bool, array
+    let obj = json_object()
+    try json_set(obj, "greeting", json_from_str("നമസ്കാരം"))
+    try json_set(obj, "port", json_from_int(8080))
+    try json_set(obj, "ratio", json_from_float(1.5))
+    try json_set(obj, "ok", json_from_bool(true))
+
+    let items = json_array()
+    try json_push(items, json_from_str("ഒന്ന്"))
+    try json_push(items, json_from_str("രണ്ട്"))
+    try json_set(obj, "items", items)
+
+    // Deep-copy semantics: self-nesting copies instead of creating a cycle (zero leaks!)
+    let self_test = json_object()
+    try json_set(self_test, "k", json_from_str("v"))
+    try json_set(self_test, "copy", self_test)
+    say(json_stringify(self_test))
+
+    // Round-trip stringify -> parse -> typed getters
+    let raw = json_stringify(obj)
+    let parsed = try json_parse(raw)
+    say(try json_as_string(try json_get(parsed, "greeting")))
+    say(try json_as_int(try json_get(parsed, "port")))
+    say(try json_as_float(try json_get(parsed, "ratio")))
+    say(try json_as_bool(try json_get(parsed, "ok")))
+    say(try json_as_string(try json_at(try json_get(parsed, "items"), 1)))
+
+    // Invalid JSON error
+    let _bad = json_parse("{bad") or json_object()
+    say("bad-handled")
+
+    // Nesting depth limit (> 128) rejected cleanly
+    var deep = ""
+    var i = 0
+    while i < 140 {
+        deep = deep + "["
+        i = i + 1
+    }
+    i = 0
+    while i < 140 {
+        deep = deep + "]"
+        i = i + 1
+    }
+    let _d = json_parse(deep) catch err {
+        say(contains(err, "depth") || contains(err, "recursion"))
+        return
+    }
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "\
+{\"copy\":{\"k\":\"v\"},\"k\":\"v\"}
+നമസ്കാരം
+8080
+1.5
+true
+രണ്ട്
+bad-handled
+true
+"
+    );
+}
