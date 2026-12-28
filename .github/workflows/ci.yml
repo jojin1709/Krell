@@ -201,6 +201,7 @@ jobs:
             "bcryptprimitives.dll",
             "synchronization.dll",
             "ole32.dll",
+            "oleaut32.dll",
             "crypt32.dll",
             "dbghelp.dll",
             "userenv.dll",
