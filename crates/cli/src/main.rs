@@ -209,7 +209,32 @@ fn report(diag: &Diag, source: Option<&str>, json: bool) {
     }
 }
 
+const COMPILER_STACK_SIZE: usize = 8 * 1024 * 1024;
+
 fn compile_to_object(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
+    let path_owned = path.to_string();
+    let source_owned = source.to_string();
+    let handle = std::thread::Builder::new()
+        .name("kestrel-compile".to_string())
+        .stack_size(COMPILER_STACK_SIZE)
+        .spawn(move || compile_to_object_inner(&path_owned, &source_owned))
+        .map_err(|e| Diag {
+            file: path.to_string(),
+            line: 1,
+            col: 1,
+            message: format!("could not start compiler thread: {e}"),
+            help: "Close other heavy programs to free memory and try again.".to_string(),
+        })?;
+    handle.join().map_err(|_| Diag {
+        file: path.to_string(),
+        line: 1,
+        col: 1,
+        message: "compiler thread stopped unexpectedly".to_string(),
+        help: "This is a compiler bug. Please report it.".to_string(),
+    })?
+}
+
+fn compile_to_object_inner(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
     let program = modules::load_program(path, source)?;
     check_phase(path, &program)?;
     let ir_program = ir::lower_with_file(&program, path).map_err(|msg| Diag {
