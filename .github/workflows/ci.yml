@@ -46,7 +46,9 @@ jobs:
       - name: Install Rust toolchain (MSVC)
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build release CLI and runtime DLL
+      - name: Build release CLI and runtime DLL (static CRT)
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           cargo build --release -p runtime
           cargo build --release -p cli
@@ -61,43 +63,77 @@ jobs:
           Copy-Item _llvm/lld-link.exe dist/kestrel/tools/lld-link.exe -Force
           Remove-Item -Recurse -Force _llvm
 
-      - name: Assemble release zip
+      - name: Assemble v0.1.0 release zip and SHA-256 checksum
         shell: pwsh
         run: |
           Copy-Item target/release/cli.exe dist/kestrel/kestrel.exe -Force
           Copy-Item target/release/kestrel_runtime.dll dist/kestrel/lib/kestrel_runtime.dll -Force
           Copy-Item target/release/kestrel_runtime.dll.lib dist/kestrel/lib/kestrel_runtime.dll.lib -Force
           Copy-Item -Recurse LICENSES dist/kestrel/LICENSES
+          Copy-Item -Recurse examples dist/kestrel/examples
+          Get-ChildItem -Path dist/kestrel/examples -Recurse -Include *.exe, *.obj | Remove-Item -Force
+          Copy-Item LICENSE-MIT dist/kestrel/LICENSE-MIT -Force
+          Copy-Item LICENSE dist/kestrel/LICENSE -Force
+          Copy-Item INSTALL.md dist/kestrel/INSTALL.md -Force
+          Copy-Item CHANGELOG.md dist/kestrel/CHANGELOG.md -Force
           Copy-Item packaging/windows/MANIFEST.md dist/kestrel/MANIFEST.md -Force
           Copy-Item README.md dist/kestrel/README.md -Force
-          Compress-Archive -Path dist/kestrel/* -DestinationPath kestrel-windows-x86_64.zip -Force
-          Get-Item kestrel-windows-x86_64.zip | Select-Object Name, Length
 
-      - name: Upload release zip artifact (no GitHub Release published)
+          Compress-Archive -Path dist/kestrel/* -DestinationPath kestrel-windows-x86_64.zip -Force
+          $hash = (Get-FileHash kestrel-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  kestrel-windows-x86_64.zip" | Set-Content -Path kestrel-windows-x86_64.zip.sha256 -Encoding ascii
+
+          Write-Host "=== Artifact ==="
+          Get-Item kestrel-windows-x86_64.zip | Select-Object Name, Length
+          Get-Content kestrel-windows-x86_64.zip.sha256
+
+          Write-Host "=== Zip contents ==="
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path kestrel-windows-x86_64.zip).Path)
+          $zip.Entries | Sort-Object FullName | ForEach-Object { Write-Host ("  {0} ({1} bytes)" -f $_.FullName, $_.Length) }
+          $zip.Dispose()
+
+      - name: Upload release zip & checksum artifact (no GitHub Release published)
         uses: actions/upload-artifact@v4
         with:
           name: kestrel-windows-x86_64
-          path: kestrel-windows-x86_64.zip
+          path: |
+            kestrel-windows-x86_64.zip
+            kestrel-windows-x86_64.zip.sha256
 
   test-release-zip:
     needs: package-windows
     runs-on: windows-latest
     steps:
-      - name: Checkout examples only
-        uses: actions/checkout@v4
-
       - name: Download release zip artifact
         uses: actions/download-artifact@v4
         with:
           name: kestrel-windows-x86_64
           path: _dist
 
-      - name: Test zip on clean PATH (no Rust, MinGW, or Visual Studio tools)
+      - name: Verify SHA-256, run examples on clean PATH, and check DLL dependents
         shell: pwsh
         env:
           KESTREL_CHECK_LEAKS: "1"
         run: |
+          # Verify SHA-256 checksum
+          $expectedLine = (Get-Content _dist/kestrel-windows-x86_64.zip.sha256).Trim()
+          $expectedHash = ($expectedLine -split '\s+')[0].ToLower()
+          $actualHash = (Get-FileHash _dist/kestrel-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          if ($expectedHash -ne $actualHash) {
+            throw "SHA-256 mismatch! expected=$expectedHash actual=$actualHash"
+          }
+          Write-Host "SHA-256 OK: $actualHash"
+
+          # Locate dumpbin.exe for the dependency audit BEFORE stripping PATH
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin -or -not (Test-Path $dumpbin)) {
+            throw "Could not locate dumpbin.exe for dependency audit"
+          }
+
           Expand-Archive -Path _dist/kestrel-windows-x86_64.zip -DestinationPath _kestrel -Force
+
           # Keep only minimal Windows system dirs on PATH (strip Rust, Cargo, MinGW, VS, LLVM).
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           foreach ($tool in @("rustc", "cargo", "gcc", "cl", "link", "lld-link")) {
@@ -105,15 +141,23 @@ jobs:
               throw "Expected $tool to NOT be on PATH!"
             }
           }
+
           $kestrel = (Resolve-Path "_kestrel/kestrel.exe").Path
+          $ver1 = & $kestrel --version
+          $ver2 = & $kestrel version
+          Write-Host "Version flags: '$ver1' / '$ver2'"
+          if ($ver1 -ne "kestrel 0.1.0" -or $ver2 -ne "kestrel 0.1.0") {
+            throw "Unexpected version output: '$ver1' / '$ver2'"
+          }
+
           $examples = @(
-            "examples/hello.ks",
-            "examples/structs.ks",
-            "examples/arrays.ks",
-            "examples/maps.ks",
-            "examples/modules/main.ks",
-            "examples/todo/main.ks",
-            "examples/config.ks"
+            "_kestrel/examples/hello.ks",
+            "_kestrel/examples/structs.ks",
+            "_kestrel/examples/arrays.ks",
+            "_kestrel/examples/maps.ks",
+            "_kestrel/examples/modules/main.ks",
+            "_kestrel/examples/todo/main.ks",
+            "_kestrel/examples/config.ks"
           )
           $outDir = "_out"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
@@ -137,10 +181,67 @@ jobs:
             & $exeOut
             if ($LASTEXITCODE -ne 0) { throw "built exe failed for $ex" }
           }
+
+          # Run dumpbin /dependents on all 4 binaries and fail on any non-Windows DLL
+          Write-Host "=== dumpbin /dependents audit ==="
+          $targets = @(
+            "_kestrel/kestrel.exe",
+            "_kestrel/tools/lld-link.exe",
+            "_kestrel/lib/kestrel_runtime.dll",
+            "_out/ex_1.exe"
+          )
+          $allowedExact = @(
+            "kernel32.dll",
+            "user32.dll",
+            "shell32.dll",
+            "advapi32.dll",
+            "ws2_32.dll",
+            "ntdll.dll",
+            "bcrypt.dll",
+            "bcryptprimitives.dll",
+            "synchronization.dll",
+            "ole32.dll",
+            "crypt32.dll",
+            "dbghelp.dll",
+            "userenv.dll",
+            "psapi.dll",
+            "msvcrt.dll",
+            "winmm.dll",
+            "powrprof.dll",
+            "secur32.dll",
+            "shlwapi.dll",
+            "kestrel_runtime.dll"
+          )
+          $bad = @()
+          foreach ($t in $targets) {
+            Write-Host "--- $t ---"
+            $lines = & $dumpbin /nologo /dependents $t
+            $lines | ForEach-Object { Write-Host $_ }
+            $inList = $false
+            foreach ($line in $lines) {
+              if ($line -match "Image has the following dependencies:") { $inList = $true; continue }
+              if ($inList -and $line -match "^\s*Summary") { break }
+              if ($inList -and $line -match "^\s*([A-Za-z0-9._-]+\.dll)\s*$") {
+                $dll = $Matches[1].ToLower()
+                $isApiSet = $dll.StartsWith("api-ms-win-") -or $dll.StartsWith("ext-ms-win-")
+                $isAllowed = $isApiSet -or ($allowedExact -contains $dll)
+                if (-not $isAllowed) {
+                  $bad += "$t -> $dll"
+                }
+              }
+            }
+          }
+          if ($bad.Count -gt 0) {
+            Write-Host "DISALLOWED NON-WINDOWS DLL DEPENDENCIES:"
+            $bad | ForEach-Object { Write-Host "  $_" }
+            throw "dumpbin audit failed: $($bad -join ', ')"
+          }
+          Write-Host "dumpbin audit PASSED: zero non-Windows DLL dependencies!"
+
           # Verify release build refuses to fall back to rustc when bundled tools are missing.
           New-Item -ItemType Directory -Force -Path _broken | Out-Null
           Copy-Item _kestrel/kestrel.exe _broken/kestrel.exe -Force
-          $brokenOut = & "_broken/kestrel.exe" build examples/hello.ks 2>&1
+          $brokenOut = & "_broken/kestrel.exe" build _kestrel/examples/hello.ks 2>&1
           if ($LASTEXITCODE -eq 0) { throw "Expected broken release build to fail without falling back to rustc" }
           Write-Host "Verified no rustc fallback: $brokenOut"
           $global:LASTEXITCODE = 0

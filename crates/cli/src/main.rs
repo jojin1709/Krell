@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 mod modules;
 
 #[derive(Parser)]
-#[command(name = "kestrel")]
+#[command(name = "kestrel", version)]
 #[command(about = "Kestrel — a friendly little language that compiles to native code.", long_about = None)]
 struct Cli {
     #[command(subcommand)]
@@ -43,6 +43,8 @@ enum Commands {
         /// Path to a .ks source file
         file: String,
     },
+    /// Print the Kestrel version.
+    Version,
 }
 
 fn main() -> ExitCode {
@@ -54,6 +56,10 @@ fn main() -> ExitCode {
             cmd_build(&file, output.as_deref()).map(|_| ()).into_exit()
         }
         Commands::Run { file } => cmd_run(&file),
+        Commands::Version => {
+            println!("kestrel {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
     }
 }
 

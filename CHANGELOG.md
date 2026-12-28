@@ -6,6 +6,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+---
+
+## [0.1.0] — 2026-12-28
+
+First standalone Windows `x86_64` release candidate (no Rust, MinGW, or Visual Studio Build Tools required).
+
+### Added
+- **Standalone Windows Distribution (Option B):**
+  - Prebuilt `kestrel.exe` and `kestrel_runtime.dll` (linked with `-C target-feature=+crt-static` — no `vcruntime140.dll` dependency).
+  - Bundled pinned LLVM `19.1.7` `lld-link.exe` with verified upstream `LICENSES/` and `packaging/windows/MANIFEST.md`.
+  - `kestrel build` copies `kestrel_runtime.dll` next to the output `.exe` and reports it; release builds refuse to fall back to `rustc`.
+  - `INSTALL.md`, `kestrel --version` / `kestrel version`, bundled `examples/`, and `kestrel-windows-x86_64.zip.sha256`.
+- **Milestone 4 — Core Builtins:**
+  - Unicode-aware string builtins: `len(s)`, `substr(s, start, count)`, `trim`, `to_upper`, `to_lower`, `contains`, `starts_with`, `ends_with`, `replace`, fallible `split` (errors on empty separator), `parse_int`, and `parse_float`.
+  - Math & numeric conversions: `abs`, `min`, `max`, `floor`, `ceil`, `round`, `pow`, `sqrt` (returns `NaN` for negatives), `to_float`, and fallible `to_int`.
+  - File I/O & keyboard input: `read_file`, `write_file`, `append_file`, `file_exists`, and `input(prompt)` (all file/input errors via `!`).
+  - JSON via `serde_json`: opaque `json` type with `json_parse`, `json_stringify`, builders, typed getters, deep-copy `json_set`/`json_push` (no cycles), and `MAX_JSON_DEPTH = 128`.
+- **Usability Fixes:**
+  - Restored `MAX_DEPTH = 128` on an 8 MB parser thread and parsed `else if` chains iteratively.
+  - Added short-circuiting `&&` and `||`, `str(x)`, `pop(xs)`, `remove_at(xs, i)`, non-diverging void `catch`, `build -o <path>`, and caret fix on void `catch` bindings.
+  - Switched `map` `remove()` to tombstone slots (amortized `O(1)`, preserving insertion order).
+  - Added `examples/todo/` multi-file app and `examples/config.ks`.
+
+### Fixed
+- Preserved operand stack across basic-block boundaries in codegen using Cranelift SSA block parameters (fixes branching expressions inside calls, literals, `push()`, index/field ops, and binary ops).
+- Fixed trailing jump target past end of function when a void function ends with a returning `catch`/`if`.
+- Removed `known_strings` constant folding after it caused shadowing and `while`-loop stale-folding bugs.
+- Fixed Windows-GNU math link order (`-lmingwex -lmsvcrt -lmingwex`).
+
+### Known Limits
+- Windows `x86_64` only; single-threaded runtime.
+- Pure reference counting does not collect reference cycles (acyclic data frees immediately with zero leaks).
+- `sqrt()` returns `NaN` for negative inputs.
+
+### Earlier Landing Page & Community Additions
+
 ### Added
 - Editorial landing page for GitHub Pages (`docs/index.html`, `docs/style.css`, `docs/script.js`) with interactive code showcase tabs, copy buttons, compiler architecture diagram, and responsive layout.
 - Custom rust-amber SVG Kestrel emblem (`docs/assets/emblem.svg`) across the website and `README.md`.
