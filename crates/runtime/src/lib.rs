@@ -1080,6 +1080,201 @@ pub extern "C" fn kestrel_rt_collect_cycles() -> i64 {
     with_store(|s| s.collect_cycles())
 }
 
+// ---------- Milestone 7 Stage 7.1: CLI, OS & Directory stdlib ----------
+
+/// Returns command-line arguments as a `[string]` array.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_args() -> i64 {
+    let items: Vec<String> = std::env::args().collect();
+    with_store(|s| {
+        let handles: Vec<i64> = items
+            .into_iter()
+            .map(|arg| s.insert(HeapObj::Str(arg)))
+            .collect();
+        s.insert(HeapObj::Array {
+            elem_kind: ValKind::Heap,
+            items: handles,
+        })
+    })
+}
+
+/// Reads an environment variable by name, writing a friendly error to `err_out` if unset.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_env(name_h: i64, err_out: *mut i64) -> i64 {
+    let name = with_store(|s| {
+        let n = s.get_str_ref(name_h).unwrap_or("").to_string();
+        s.release(name_h);
+        n
+    });
+    match std::env::var(&name) {
+        Ok(val) => {
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+            with_store(|s| s.insert(HeapObj::Str(val)))
+        }
+        Err(_) => {
+            if !err_out.is_null() {
+                let eh = with_store(|s| {
+                    s.insert(HeapObj::Str(format!(
+                        "environment variable '{name}' is not set"
+                    )))
+                });
+                unsafe { *err_out = eh };
+            }
+            0
+        }
+    }
+}
+
+/// Returns current Unix timestamp in milliseconds.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_time_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Sleeps the current thread for `ms` milliseconds (`ms <= 0` is a no-op).
+#[no_mangle]
+pub extern "C" fn kestrel_rt_sleep(ms: i64) {
+    if ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+    }
+}
+
+/// Lists sorted entry names in `path_h`, enforcing `@allow(fs.read)`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_list_dir(path_h: i64, err_out: *mut i64) -> i64 {
+    let (path, denied) = with_store(|s| {
+        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let d = s.check_fs_perm(&p, false).err();
+        s.release(path_h);
+        (p, d)
+    });
+    if let Some(msg) = denied {
+        if !err_out.is_null() {
+            let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+            unsafe { *err_out = eh };
+        }
+        return 0;
+    }
+    match std::fs::read_dir(&path) {
+        Ok(rd) => {
+            let mut names = Vec::new();
+            for entry in rd.flatten() {
+                if let Some(n) = entry.file_name().to_str() {
+                    names.push(n.to_string());
+                }
+            }
+            names.sort();
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+            with_store(|s| {
+                let handles: Vec<i64> = names
+                    .into_iter()
+                    .map(|n| s.insert(HeapObj::Str(n)))
+                    .collect();
+                s.insert(HeapObj::Array {
+                    elem_kind: ValKind::Heap,
+                    items: handles,
+                })
+            })
+        }
+        Err(e) => {
+            if !err_out.is_null() {
+                let eh = with_store(|s| {
+                    s.insert(HeapObj::Str(format!("cannot list directory '{path}': {e}")))
+                });
+                unsafe { *err_out = eh };
+            }
+            0
+        }
+    }
+}
+
+/// Creates directory `path_h` and any missing parent directories, enforcing `@allow(fs.write)`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_make_dir(path_h: i64, err_out: *mut i64) {
+    let (path, denied) = with_store(|s| {
+        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let d = s.check_fs_perm(&p, true).err();
+        s.release(path_h);
+        (p, d)
+    });
+    if let Some(msg) = denied {
+        if !err_out.is_null() {
+            let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+            unsafe { *err_out = eh };
+        }
+        return;
+    }
+    match std::fs::create_dir_all(&path) {
+        Ok(()) => {
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+        }
+        Err(e) => {
+            if !err_out.is_null() {
+                let eh = with_store(|s| {
+                    s.insert(HeapObj::Str(format!(
+                        "cannot create directory '{path}': {e}"
+                    )))
+                });
+                unsafe { *err_out = eh };
+            }
+        }
+    }
+}
+
+/// Deletes file `path_h`, enforcing `@allow(fs.write)`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_delete_file(path_h: i64, err_out: *mut i64) {
+    let (path, denied) = with_store(|s| {
+        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let d = s.check_fs_perm(&p, true).err();
+        s.release(path_h);
+        (p, d)
+    });
+    if let Some(msg) = denied {
+        if !err_out.is_null() {
+            let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+            unsafe { *err_out = eh };
+        }
+        return;
+    }
+    match std::fs::remove_file(&path) {
+        Ok(()) => {
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+        }
+        Err(e) => {
+            if !err_out.is_null() {
+                let eh = with_store(|s| {
+                    s.insert(HeapObj::Str(format!("cannot delete file '{path}': {e}")))
+                });
+                unsafe { *err_out = eh };
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 #[repr(C)]
 struct ProcessMemoryCounters {

@@ -79,6 +79,13 @@ struct RtFuncs {
     input_line: FuncId,
     json_object: FuncId,
     collect_cycles: FuncId,
+    rt_args: FuncId,
+    rt_time_ms: FuncId,
+    rt_sleep: FuncId,
+    rt_env: FuncId,
+    rt_list_dir: FuncId,
+    rt_make_dir: FuncId,
+    rt_delete_file: FuncId,
     json_array: FuncId,
     json_from_str: FuncId,
     json_from_int: FuncId,
@@ -518,6 +525,13 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         input_line: mk(module, "kestrel_rt_input_line", &[i64t, ptr], Some(i64t))?,
         json_object: mk(module, "kestrel_rt_json_object", &[], Some(i64t))?,
         collect_cycles: mk(module, "kestrel_rt_collect_cycles", &[], Some(i64t))?,
+        rt_args: mk(module, "kestrel_rt_args", &[], Some(i64t))?,
+        rt_time_ms: mk(module, "kestrel_rt_time_ms", &[], Some(i64t))?,
+        rt_sleep: mk(module, "kestrel_rt_sleep", &[i64t], None)?,
+        rt_env: mk(module, "kestrel_rt_env", &[i64t, ptr], Some(i64t))?,
+        rt_list_dir: mk(module, "kestrel_rt_list_dir", &[i64t, ptr], Some(i64t))?,
+        rt_make_dir: mk(module, "kestrel_rt_make_dir", &[i64t, ptr], None)?,
+        rt_delete_file: mk(module, "kestrel_rt_delete_file", &[i64t, ptr], None)?,
         json_array: mk(module, "kestrel_rt_json_array", &[], Some(i64t))?,
         json_from_str: mk(module, "kestrel_rt_json_from_str", &[i64t], Some(i64t))?,
         json_from_int: mk(module, "kestrel_rt_json_from_int", &[i64t], Some(i64t))?,
@@ -1956,6 +1970,89 @@ fn define_function(
                 let call = builder.ins().call(f, &[]);
                 stack.push(builder.inst_results(call)[0]);
                 tstack.push(Ty::Int);
+            }
+            Instr::Args => {
+                let f = module.declare_func_in_func(rt.rt_args, builder.func);
+                let call = builder.ins().call(f, &[]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::TimeMs => {
+                let f = module.declare_func_in_func(rt.rt_time_ms, builder.func);
+                let call = builder.ins().call(f, &[]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
+            }
+            Instr::Sleep => {
+                let (ms, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.rt_sleep, builder.func);
+                builder.ins().call(f, &[ms]);
+            }
+            Instr::Env { err_slot } => {
+                let (name_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_addr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.rt_env, builder.func);
+                let call = builder.ins().call(f, &[name_h, err_addr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Str);
+            }
+            Instr::ListDir { err_slot } => {
+                let (path_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_addr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.rt_list_dir, builder.func);
+                let call = builder.ins().call(f, &[path_h, err_addr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Heap);
+            }
+            Instr::MakeDir { err_slot } => {
+                let (path_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_addr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.rt_make_dir, builder.func);
+                builder.ins().call(f, &[path_h, err_addr]);
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+            }
+            Instr::DeleteFile { err_slot } => {
+                let (path_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_addr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.rt_delete_file, builder.func);
+                builder.ins().call(f, &[path_h, err_addr]);
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
             }
             Instr::JsonObject => {
                 let f = module.declare_func_in_func(rt.json_object, builder.func);

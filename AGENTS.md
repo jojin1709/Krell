@@ -48,6 +48,7 @@
 - 2026-12-28: Milestone 5 Stage 5.2 (`@allow(fs.read: ..., fs.write: ..., net: ...)`) implemented across `parser`, `types`, `ir`, `runtime`, `codegen`, and E2E tests with tighten-only nesting and `..` path traversal rejection (106 tests passing, `fmt`/`clippy` clean). CI 3/3 green (`52334462857`).
 - 2026-12-28: `v0.2.0` pre-release published (`840abb2`, Milestone 5 `@limit` + `@allow`), CI 3/3 green (`52336661445`), repo made PUBLIC, GitHub Pages & About updated, downloaded zip SHA-256 verified.
 - 2026-12-28: Milestone 6 implemented: `pub fun` / `pub struct` module visibility (`lexer`/`parser`/`modules.rs`, backwards-compatible) and iterative `collect_cycles() -> int` root-counting + mark-sweep cycle collector (`runtime`/`types`/`ir`/`codegen`). 108 tests passing, `fmt`/`clippy` clean.
+- 2026-12-28: Milestone 7 Stage 7.1 implemented: `args()`, `env(name) -> string !`, `time_ms() -> int`, `sleep(ms)`, `list_dir(path) -> [string] !`, `make_dir(path) -> !`, `delete_file(path) -> !` (pure Rust `std`, enforcing `@allow(fs.read / fs.write)`). 109 tests passing, `fmt`/`clippy` clean.
 
 ## Notes / deviations
 

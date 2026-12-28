@@ -215,6 +215,21 @@ pub enum Instr {
     JsonObject,
     JsonArray,
     CollectCycles,
+    Args,
+    TimeMs,
+    Sleep,
+    Env {
+        err_slot: usize,
+    },
+    ListDir {
+        err_slot: usize,
+    },
+    MakeDir {
+        err_slot: usize,
+    },
+    DeleteFile {
+        err_slot: usize,
+    },
     JsonFromStr,
     JsonFromInt,
     JsonFromFloat,
@@ -1332,6 +1347,19 @@ impl Lowerer {
                     self.emit(Instr::CollectCycles);
                     return Ok((None, Some(ValType::Int)));
                 }
+                if name == "args" && args.is_empty() {
+                    self.emit(Instr::Args);
+                    return Ok((None, Some(ValType::Array(Box::new(ValType::Str)))));
+                }
+                if name == "time_ms" && args.is_empty() {
+                    self.emit(Instr::TimeMs);
+                    return Ok((None, Some(ValType::Int)));
+                }
+                if name == "sleep" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+                    self.emit(Instr::Sleep);
+                    return Ok((None, Some(ValType::Void)));
+                }
                 if name == "json_object" && args.is_empty() {
                     self.emit(Instr::JsonObject);
                     return Ok((None, Some(ValType::Json)));
@@ -1638,6 +1666,30 @@ impl Lowerer {
             let err_slot = self.fresh_slot(ValType::Int);
             self.emit(Instr::ReadFile { err_slot });
             return Ok((err_slot, ValType::Str));
+        }
+        if name == "env" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::Env { err_slot });
+            return Ok((err_slot, ValType::Str));
+        }
+        if name == "list_dir" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::ListDir { err_slot });
+            return Ok((err_slot, ValType::Array(Box::new(ValType::Str))));
+        }
+        if name == "make_dir" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::MakeDir { err_slot });
+            return Ok((err_slot, ValType::Void));
+        }
+        if name == "delete_file" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::DeleteFile { err_slot });
+            return Ok((err_slot, ValType::Void));
         }
         if name == "write_file" && args.len() == 2 {
             self.lower_expr_expect(&args[0], Some(&ValType::Str))?;

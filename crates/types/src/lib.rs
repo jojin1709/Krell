@@ -1798,6 +1798,106 @@ impl Checker {
                     }
                     return Ok(Type::Int);
                 }
+                if name == "args" {
+                    if !args.is_empty() {
+                        return Err(diag(
+                            e.span,
+                            format!("'args' expects 0 arguments, found {}", args.len()),
+                            "Call it like `args()`.",
+                        ));
+                    }
+                    return Ok(Type::Array(Box::new(Type::String)));
+                }
+                if name == "time_ms" {
+                    if !args.is_empty() {
+                        return Err(diag(
+                            e.span,
+                            format!("'time_ms' expects 0 arguments, found {}", args.len()),
+                            "Call it like `time_ms()`.",
+                        ));
+                    }
+                    return Ok(Type::Int);
+                }
+                if name == "sleep" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'sleep' expects 1 argument, found {}", args.len()),
+                            "Call it like `sleep(50)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'sleep' expects int milliseconds, found {}",
+                                t.display_name()
+                            ),
+                            "Pass an integer number of milliseconds.",
+                        ));
+                    }
+                    return Ok(Type::None);
+                }
+                if name == "env" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'env' expects 1 argument, found {}", args.len()),
+                            "Call it like `env(\"PATH\")`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    if t != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'env' expects a string name, found {}", t.display_name()),
+                            "Pass a string variable name.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "list_dir" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'list_dir' expects 1 argument, found {}", args.len()),
+                            "Call it like `list_dir(\".\")`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    if t != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'list_dir' expects a string path, found {}",
+                                t.display_name()
+                            ),
+                            "Pass a directory path string.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Array(Box::new(
+                        Type::String,
+                    )))));
+                }
+                if name == "make_dir" || name == "delete_file" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 1 argument, found {}", args.len()),
+                            format!("Call it like `{name}(\"path\")`."),
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    if t != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'{name}' expects a string path, found {}", t.display_name()),
+                            "Pass a path string.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::None)));
+                }
                 if name == "json_object" || name == "json_array" {
                     if !args.is_empty() {
                         return Err(diag(

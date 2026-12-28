@@ -1702,3 +1702,54 @@ fun main() {
     assert_eq!(code, 0, "collect_cycles stderr: {err}");
     assert_eq!(out.trim(), "4"); // 2 Node structs + 2 children arrays
 }
+
+#[test]
+fn e2e_m7_os_and_dir_builtins() {
+    let base = std::env::temp_dir().join(format!("kestrel_m7_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let base_s = base.to_string_lossy().replace('\\', "/");
+
+    let src = format!(
+        r#"
+@allow(fs.read: "{base_s}/", fs.write: false)
+fun readonly_delete(p: string) -> ! {{
+    try delete_file(p)
+}}
+
+fun main() -> ! {{
+    let argv = args()
+    say(len(argv) >= 1)
+
+    let missing = env("KESTREL_DEFINITELY_UNSET_XYZ_123") or "unset"
+    say(missing)
+
+    let t0 = time_ms()
+    sleep(5)
+    let t1 = time_ms()
+    say(t1 >= t0)
+
+    let d = "{base_s}/sub"
+    try make_dir(d)
+    try write_file(d + "/b.txt", "b")
+    try write_file(d + "/a.txt", "a")
+    let entries = try list_dir(d)
+    say(entries)
+
+    readonly_delete(d + "/a.txt") catch err {{
+        say("denied-delete")
+    }}
+
+    try delete_file(d + "/a.txt")
+    say(try list_dir(d))
+}}
+"#
+    );
+
+    let (out, err, code, _) = run_ks(&src);
+    let _ = fs::remove_dir_all(&base);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "true\nunset\ntrue\n[\"a.txt\", \"b.txt\"]\ndenied-delete\n[\"b.txt\"]\n"
+    );
+}

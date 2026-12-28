@@ -14,6 +14,13 @@ const BUILTINS: &[&str] = &[
     "remove",
     "keys",
     "collect_cycles",
+    "args",
+    "env",
+    "time_ms",
+    "sleep",
+    "list_dir",
+    "make_dir",
+    "delete_file",
 ];
 
 struct LoadedMod {
