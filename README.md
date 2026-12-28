@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20x86__64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x86_64">
-  <img src="https://img.shields.io/badge/Status-Milestone%204%20Complete-238636?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-Milestone%205%20Complete-238636?style=flat-square" alt="Status">
   <a href="https://github.com/jojin1709/kestrel/actions/workflows/ci.yml"><img src="https://github.com/jojin1709/kestrel/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
   <br>
@@ -20,7 +20,7 @@
   <a href="https://github.com/sponsors/jojin1709"><img src="https://img.shields.io/github/sponsors/jojin1709?style=social&label=Sponsor" alt="GitHub Sponsors"></a>
 </p>
 
-<p align="center">Pure Rust + Cranelift · Native executables · Structs, arrays &amp; maps · Explicit errors · Modules · File I/O &amp; JSON · No GC</p>
+<p align="center">Pure Rust + Cranelift · Native executables · Structs, arrays &amp; maps · Explicit errors · Modules · File I/O &amp; JSON · Resource Contracts · No GC</p>
 
 <p align="center">
   <a href="spec/grammar.md">Language Spec</a> ·
@@ -50,6 +50,7 @@
 - **Checked Runtime Errors** — Array out-of-bounds, `pop()` on empty array, `remove_at()` out-of-bounds, `substr()` out-of-range, integer/float divide by zero, integer modulo by zero, `i64::MIN / -1`, and excessive recursion (`MAX_CALL_DEPTH = 100,000` on a 128 MB user stack) print a friendly message with file and line and exit with code `1`.
 - **Friendly Compile Diagnostics** — Invalid syntax and type errors report file, line, column, caret, plain-English explanation, and a suggested fix, with `MAX_DEPTH = 128` on an 8 MB parser thread. Supports `NO_COLOR` and `--json` for tooling.
 - **Milestone 4 Standard Builtins** — Unicode-aware string functions (`len`, `substr`, `trim`, `to_upper`, `to_lower`, `contains`, `starts_with`, `ends_with`, `replace`, fallible `split`, `parse_int`, `parse_float`), math & conversions (`abs`, `min`, `max`, `floor`, `ceil`, `round`, `pow`, `sqrt`, `to_float`, fallible `to_int`), file I/O (`read_file`, `write_file`, `append_file`, `file_exists`), keyboard `input()`, and `serde_json` JSON (`json` type).
+- **Milestone 5 Resource Contracts & Permissions** — `@limit(memory: 64MB, steps: 1_000_000)` enforces live heap-byte and call/loop step budgets (zero extra loop instructions when unused, tighten-only nesting, friendly exit-`1` errors). `@allow(fs.read: "data/", fs.write: false, net: false)` enforces tighten-only file permissions with normalized `..` path-traversal rejection.
 - **Simple, Modular Workspace** — Seven focused Rust crates (`lexer` → `parser` → `types` → `ir` → `codegen` → `runtime` → `cli`).
 
 ---
@@ -89,6 +90,23 @@ fun main() -> ! {
 ```
 
 More examples: [`examples/structs.ks`](examples/structs.ks), [`examples/arrays.ks`](examples/arrays.ks), [`examples/maps.ks`](examples/maps.ks), [`examples/modules/main.ks`](examples/modules/main.ks), [`examples/todo/main.ks`](examples/todo/main.ks), and [`examples/config.ks`](examples/config.ks).
+
+### Resource Contracts & Permissions (Milestone 5)
+
+```kestrel
+@limit(memory: 16MB, steps: 100_000)
+@allow(fs.read: "data/", fs.write: false, net: false)
+fun load_report(name: string) -> string ! {
+    return try read_file("data/" + name)
+}
+
+fun main() {
+    let text = load_report("summary.txt") or "blocked or missing"
+    say(text)
+}
+```
+
+Nested `@limit` and `@allow` scopes are **tighten-only** (inner functions cannot raise an outer budget or grant denied file access). Programs without `@limit` pay zero loop-check overhead; unannotated functions outside `@allow` remain unrestricted.
 
 ### Key rules
 
@@ -168,6 +186,7 @@ cargo run -p cli -- run examples/config.ks
 | **Milestone 2** | Structs & arrays: struct defs/literals/field access, array literals/indexing/`len`/`push`, `for-in` loops (snapshotted), `else if`, `break`/`continue`, iterative refcount release, cycle-safe `say()`, checked out-of-bounds & divide-by-zero runtime errors, `thread_local!` slab store, zero-leak E2E checks. | **Done** |
 | **Milestone 3** | Explicit error handling (`T !`, `!`, `fail`, `try`, short-circuit `or`, `catch`, zero-alloc `err_out` ABI, `main() -> !`), insertion-ordered maps (`map[K, V]`, `has`/`remove`/`keys`/`len`, fallible `m[k]`), and relative modules/imports (`as` alias, diamond cache, circular import detection). | **Done** |
 | **Milestone 4** | Unicode string builtins (`len`, `substr`, `trim`, `split`, `replace`, `parse_int`/`parse_float`), math (`abs`/`min`/`max`/`floor`/`ceil`/`round`/`pow`, `sqrt` returning `NaN` for negatives, `to_float`, fallible `to_int`), file I/O (`read_file`/`write_file`/`append_file`/`file_exists`), keyboard `input()`, and `serde_json` JSON (deep-copy, bounded depth `128`). | **Done** |
+| **Milestone 5** | Resource Contracts (`@limit(memory: ..., steps: ...)`) with tracked live heap bytes, call/loop step budgets, zero loop overhead when unused, and tighten-only nesting; plus `@allow(fs.read: ..., fs.write: ..., net: ...)` with normalized `..` path-traversal rejection. | **Done** |
 
 ---
 

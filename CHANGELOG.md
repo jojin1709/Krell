@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Milestone 5 — Resource Contracts (Stage 5.1):**
+  - `@limit(memory: ..., steps: ...)` annotations on functions with binary size literals (`B`/`KB`/`MB`/`GB`) and underscore-separated integers (`1_000_000`).
+  - Runtime-enforced live `Store` heap-byte tracking (including `array_push` capacity growth) and call/loop step budgets with tighten-only nesting and zero loop-check instructions when unused.
+  - Compile-time validation for allowed keys, duplicates, positive constants, and function-only placement.
+- **Milestone 5 — File & Network Permissions (Stage 5.2):**
+  - `@allow(fs.read: ..., fs.write: ..., net: ...)` annotations with dotted keys, tighten-only nesting, and normalized `..` path-traversal rejection.
+  - Denied `read_file`/`write_file`/`append_file` return fallible `!` permission-denied errors; denied `file_exists` exits `1` with a friendly message.
+  - Unannotated functions remain unrestricted; 106 tests passing across all 7 crates.
+
 ---
 
 ## [0.1.1] — 2026-12-28
