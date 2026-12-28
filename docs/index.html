@@ -554,7 +554,7 @@
               <li><span>Milestone 6: <code>pub</code> visibility &amp; <code>collect_cycles()</code></span><span class="status-pill status-done">Done</span></li>
               <li><span>Milestone 7: OS/dir stdlib &amp; HTTP/1.1 (<code>@allow(net)</code>)</span><span class="status-pill status-done">Done</span></li>
               <li><span>Milestone 8: <code>kestrel fmt [--check]</code> (LSP planned)</span><span class="status-pill status-done">In Progress</span></li>
-              <li><span>Standalone Windows zip (<code>v0.2.0</code> pre-release)</span><span class="status-pill status-done">Released</span></li>
+              <li><span>Standalone Windows zip (<code>v0.3.0</code>)</span><span class="status-pill status-done">Released</span></li>
               <li><span>Web &amp; AI features</span><span class="status-pill status-planned">Planned</span></li>
               <li><span>Linux / macOS &amp; LSP / formatter</span><span class="status-pill status-planned">Planned</span></li>
             </ul>
@@ -563,7 +563,7 @@
           <div class="roadmap-col reveal">
             <h3>Known Limits</h3>
             <ul class="limits-list">
-              <li><strong>Pre-release available:</strong> download <code>kestrel-windows-x86_64.zip</code> from <a href="https://github.com/jojin1709/kestrel/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer">v0.2.0 pre-release</a> (Windows <code>x86_64</code>, no Rust/MinGW/VS needed).</li>
+              <li><strong>Latest release:</strong> download <code>kestrel-windows-x86_64.zip</code> from <a href="https://github.com/jojin1709/kestrel/releases/tag/v0.3.0" target="_blank" rel="noopener noreferrer">v0.3.0</a> (Windows <code>x86_64</code>, no Rust/MinGW/VS needed).</li>
               <li><strong>Windows <code>x86_64</code> only:</strong> runtime is single-threaded (<code>thread_local! RefCell&lt;Store&gt;</code>).</li>
               <li><strong>Reference cycles:</strong> pure reference counting frees acyclic data immediately; deliberate struct/array cycles stay live until exit. <code>say()</code> prints <code>&lt;cycle&gt;</code> safely.</li>
               <li><strong>Recursion limit:</strong> user programs run on a 128 MB stack; calls deeper than <code>100,000</code> frames exit cleanly with code <code>1</code> and a friendly runtime error.</li>
@@ -589,7 +589,7 @@
             </p>
             <div class="honest-note">
               <strong>Download available:</strong> grab the standalone Windows zip from the
-              <a href="https://github.com/jojin1709/kestrel/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer"><strong>v0.2.0 pre-release</strong></a>
+              <a href="https://github.com/jojin1709/kestrel/releases/tag/v0.3.0" target="_blank" rel="noopener noreferrer"><strong>v0.3.0</strong></a>
               (no Rust, MinGW, or Visual Studio needed), or build from source on the right.
             </div>
           </div>
