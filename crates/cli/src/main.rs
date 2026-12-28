@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode};
 use clap::{Parser, Subcommand};
 
 mod fmt;
+mod lsp;
 mod modules;
 
 #[derive(Parser)]
@@ -52,6 +53,8 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
+    /// Run the minimal stdio Language Server Protocol (LSP) server for editors.
+    Lsp,
     /// Print the Kestrel version.
     Version,
 }
@@ -66,6 +69,13 @@ fn main() -> ExitCode {
         }
         Commands::Run { file } => cmd_run(&file),
         Commands::Fmt { file, check } => cmd_fmt(&file, check),
+        Commands::Lsp => match lsp::run_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("LSP server error: {e}");
+                ExitCode::from(1)
+            }
+        },
         Commands::Version => {
             println!("kestrel {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

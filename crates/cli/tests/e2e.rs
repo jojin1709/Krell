@@ -1866,3 +1866,43 @@ fun main() {
         "wrong trace order:\n{err}"
     );
 }
+
+#[test]
+fn e2e_m8_lsp_diagnostics() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    fn frame(body: &str) -> String {
+        format!("Content-Length: {}\r\n\r\n{}", body.len(), body)
+    }
+
+    let mut child = Command::new(kestrel_bin())
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn kestrel lsp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let payload = [
+        frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#),
+        frame(
+            r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///demo.ks","text":"fun main() { let x: int = \"bad\" }"}}}"#,
+        ),
+        frame(
+            r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///demo.ks"},"contentChanges":[{"text":"fun main() { say(42) }"}]}}"#,
+        ),
+        frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#),
+        frame(r#"{"jsonrpc":"2.0","method":"exit"}"#),
+    ]
+    .concat();
+    stdin.write_all(payload.as_bytes()).unwrap();
+    drop(stdin);
+
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("kestrel-lsp"), "stdout: {stdout}");
+    assert!(stdout.contains("\"severity\":1"), "stdout: {stdout}");
+    assert!(stdout.contains("\"diagnostics\":[]"), "stdout: {stdout}");
+}
