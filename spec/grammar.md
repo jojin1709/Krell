@@ -631,4 +631,157 @@ fun main() {
 - `json_as_string`, `json_as_int`, `json_as_float`, `json_as_bool` (all fallible `!`).
 - `json_set(obj, key, val) -> !` and `json_push(arr, val) -> !` **deep-copy** `val` so reference cycles are impossible, and reject nesting beyond `MAX_JSON_DEPTH = 128`.
 
+---
+
+## 10. Milestone 5 Design — Resource Contracts (awaiting approval)
+
+Resource Contracts let developers place explicit **memory** and **step** budgets on a function with an `@limit(...)` attribute. The contract is a **runtime-enforced safety guardrail** backed by compile-time validation — not a static proof of termination or total OS memory usage.
+
+### 10.1 Syntax & Grammar
+
+```ebnf
+annotation     := "@" IDENT "(" [ ann_arg ("," ann_arg)* ","? ] ")"
+ann_arg        := IDENT ":" ( SIZE_LIT | INT )
+SIZE_LIT       := INT_UNDERSCORE ( "B" | "KB" | "MB" | "GB" )
+INT_UNDERSCORE := [0-9][0-9_]*
+
+function       := annotation*
+                  "fun" IDENT "(" [ param ("," param)* ] ")"
+                  [ "->" ( type [ "!" ] | "!" ) ]
+                  block
+```
+
+Size units use binary powers of two (`1KB = 1024`, `1MB = 1_048_576`, `1GB = 1_073_741_824`). Underscores are allowed in integer literals (`1_000_000`). Both keys are optional, but `@limit(...)` must specify at least one of `memory` or `steps`.
+
+#### Example
+
+```kestrel
+@limit(memory: 64MB, steps: 1_000_000)
+fun process(items: [int]) -> int ! {
+    var total = 0
+    for x in items {
+        total = total + x
+    }
+    return total
+}
+
+@limit(steps: 10_000)
+fun spin() {
+    var i = 0
+    while (true) {
+        i = i + 1
+    }
+}
+
+fun main() {
+    let ans = process([1, 2, 3]) catch err {
+        say("stopped: " + err)
+        return
+    }
+    say(ans)
+}
+```
+
+### 10.2 Compile-Time vs Runtime Checks
+
+| Check | When | Details |
+|---|---|---|
+| Attribute name & syntax | Compile time | Unknown attribute (anything other than `@limit` in Stage 5.1) is a compile error. |
+| Argument names & duplicates | Compile time | Only `memory` and `steps` are accepted; duplicate keys or empty `@limit()` are compile errors. |
+| Positive constant bounds | Compile time | Values must be compile-time integer/size constants `> 0` that fit in `u64`. Dynamic expressions are rejected. |
+| Function-only placement | Compile time | `@limit` may only decorate a `fun` declaration (not `struct`, statements, or `import`). |
+| Statically obvious nesting conflict | Compile time | If a `@limit` function calls another `@limit` function whose constant bound is **larger** than its own, warn or note that the tighter outer bound always wins at runtime. |
+| Actual memory usage | **Runtime only** | Kestrel cannot statically predict input sizes, loop counts, string lengths, or map growth. |
+| Actual step count | **Runtime only** | Determining whether an arbitrary function terminates within `N` steps is undecidable (halting problem). |
+
+### 10.3 How Memory and Steps Are Counted
+
+#### Memory (`memory: <size>`)
+- Tracked per active contract frame in the runtime's `thread_local! RefCell<Store>` as **live heap bytes** currently held by objects allocated inside the contract scope:
+  - `string`: UTF-8 buffer byte length + small fixed header estimate.
+  - `[T]` (`Array`): `capacity * 8` bytes + fixed header estimate.
+  - `struct`: `field_count * 8` bytes + fixed header estimate.
+  - `map[K, V]`: `entries.len() * 16` bytes + hash-index overhead estimate.
+  - `json`: estimated byte size of the `serde_json::Value` tree at parse/clone time.
+- When an object allocated under a contract is freed (refcount reaches `0`), its tracked bytes are subtracted.
+- **Not counted**: the OS call stack, executable code/static data, temporary Rust allocator buffers inside `serde_json`/`std::fs`, and heap objects **already alive before** entering the contract (though reading/copying them creates new tracked allocations).
+- Memory limit checks happen on **allocation/growth** (`string_new`/`concat`, `struct_new`, `array_new`/`push`, `map_new`/grow, `json_parse`/`json_set`/`json_push`).
+
+#### Steps (`steps: <count>`)
+- A **step** is counted at two deterministic points:
+  1. Every **function call entry** (including recursive calls).
+  2. Every **loop back-edge** (`while` and `for-in` iterations).
+- Counting only calls and loop back-edges (not every IR opcode) keeps instrumentation simple, predictable for users, and low-overhead.
+- Each contract frame stores a `steps_remaining: u64` counter. Entering a call or repeating a loop decrements the active counter by `1`; hitting `0` triggers a limit violation.
+
+### 10.4 What Happens When a Limit Is Hit
+
+- **For non-fallible functions (`fun f()`)**: the runtime prints a friendly error to `stderr` with the source file, line number, function name, and which limit was exceeded, then exits cleanly with code `1`:
+  ```text
+  runtime error at path/to/file.ks:14
+    step limit exceeded in 'spin' (limit: 10000 steps)
+  ```
+  ```text
+  runtime error at path/to/file.ks:22
+    memory limit exceeded in 'process' (limit: 64 MB)
+  ```
+- **For fallible functions (`fun f() -> T !` or `-> !`)**:
+  - **Stage 5.1 default**: same clean runtime termination with exit code `1` (guaranteed uncatchable budget enforcement — a buggy callee cannot swallow its own limit violation with `or`).
+  - **Optional future extension**: opt-in catchable errors (`@limit(..., on_exceed: fail)`) can be considered after Stage 5.1 if real programs need recovery.
+- On contract exit (normal return or early `return`), the contract frame is popped from the runtime's contract stack and all normal heap refcount releases still run.
+
+### 10.5 Nested Limits
+
+When a function `outer()` with `@limit(memory: 64MB, steps: 1_000_000)` calls `inner()` with `@limit(memory: 16MB, steps: 50_000)`:
+
+- **Tighten only, never loosen**: effective limits are `min(outer_remaining, inner_limit)`. An inner function with `@limit(steps: 10_000_000)` inside a `1_000_000`-step outer limit **cannot** raise the outer budget.
+- **Shared accounting**: every step and every live byte allocated inside `inner()` counts against **both** `inner()`'s limit and `outer()`'s remaining budget.
+- When `inner()` returns normally:
+  - Its own frame is popped.
+  - `outer()`'s `steps_remaining` reflects the steps `inner()` actually consumed.
+  - Any heap objects `inner()` returned to `outer()` remain counted against `outer()`'s live memory budget until freed.
+- Unannotated helper functions called by a `@limit` function automatically inherit the caller's active contract (both memory and steps).
+
+### 10.6 Speed Cost When Not Used
+
+- **Programs with no `@limit` annotations**: the runtime keeps a single thread-local `active_contracts: u32` counter (initialized to `0`) / `current_budget: *mut Budget`.
+  - **Loop back-edges**: codegen only emits step-counter decrement calls inside `@limit` functions **or** functions reachable from a `@limit` function. If no `@limit` exists in the program, **zero** extra instructions are emitted in loops or calls — **0% runtime overhead**.
+  - **Heap allocations**: when any `@limit` exists in the program, each allocation checks a single predicted-not-taken branch (`if active_contracts > 0`). When no `@limit` is present in the program, the allocation tracking branch is still just one cold thread-local check (or compiled out completely behind a module-level `has_limits` flag).
+- Exact overhead numbers will be benchmarked during implementation before claiming percentages.
+
+### 10.7 What We Cannot Prove (Honest Limits)
+
+Kestrel explicitly does **not** guarantee:
+- **Static termination or memory proofs**: `@limit` is a runtime circuit-breaker, not a formal proof. A program can still hit a limit on certain inputs at runtime.
+- **Hard OS RSS caps**: the memory counter tracks Kestrel's own `Store` heap objects (with reasonable size estimates), **not** total process virtual memory, stack frames, `lld`/runtime code pages, or transient Rust library allocations inside `serde_json` or `std::fs`.
+- **Wall-clock time limits**: `steps` counts calls and loop back-edges, not nanoseconds. A single huge `read_file` or `json_parse` call executes inside Rust and is not preempted mid-call.
+- **Multi-threaded isolation**: the runtime is currently single-threaded.
+
+### 10.8 Later Stage Proposal — File & Network Permissions (Stage 5.2+)
+
+As a **separate future stage** (not part of Stage 5.1), capability annotations would restrict side effects explicitly on functions:
+
+```kestrel
+@allow(fs.read: "data/", net: false)
+fun load_report(name: string) -> string ! {
+    return try read_file("data/" + name)
+}
+```
+
+- Default-deny inside annotated scopes: calling `write_file` inside a function marked `@allow(fs.read: "...")` is a **compile error** when statically visible, and a **runtime permission error** for dynamic paths (e.g. rejecting `../` path traversal outside `"data/"`).
+- Nested permission scopes follow the same **tighten-only** rule as `@limit`.
+- Network permissions wait until Kestrel actually has networking APIs in the standard library.
+- Because `main()` without `@allow` remains unrestricted, existing Milestone 1–4 programs keep working without changes.
+
+### 10.9 Planned Build Order (when approved)
+
+1. **`lexer`**: `@` (`At`), underscore-separated integer literals (`1_000_000`), size unit suffixes (`B`/`KB`/`MB`/`GB`).
+2. **`parser`**: `Annotation` AST node on `FunctionDef`; parse `@limit(memory: ..., steps: ...)`.
+3. **`types`**: validate attribute name, allowed keys, positive constant bounds, function-only placement.
+4. **`ir`**: carry `LimitContract { max_memory: Option<u64>, max_steps: Option<u64> }` on `FunctionInstr`; emit step-check markers at loop back-edges and call entries (only when program uses `@limit`).
+5. **`runtime`**: thread-local contract stack, byte tracking on `Store` alloc/free, step decrement helper, friendly `stderr` error + exit `1`.
+6. **`codegen`**: push/pop contract frame around `@limit` functions; emit step checks on call entries & loop back-edges when `program.has_limits`.
+7. **`cli` & E2E tests**: step limit exceeded, memory limit exceeded, nested tighten-only limits, unannotated helper inheriting caller's budget, zero-overhead check when unused, and `KESTREL_CHECK_LEAKS=1` verification.
+
+
 

@@ -117,9 +117,39 @@ Work order: **1. Error handling → 2. Maps → 3. Modules/imports** (finish and
 #### Stage 3.3 — Modules / Imports (`import "..." [as alias]`) — after 3.2 is complete
 - [ ] Implement across `lexer`, `parser`, module loader/`types`, `ir`, `codegen`, `cli`, and E2E tests.
 
+### Milestone 4 — standard library & standalone packaging (done)
+
+- [x] Stage 4.1: Unicode-aware string functions (`len`, `substr`, `trim`, `to_upper`, `to_lower`, `contains`, `starts_with`, `ends_with`, `replace`, fallible `split`, `parse_int`, `parse_float`).
+- [x] Stage 4.2: Math & conversions (`abs`, `min`, `max`, `floor`, `ceil`, `round`, `pow`, `sqrt`, `to_float`, fallible `to_int`).
+- [x] Stage 4.3: File I/O & keyboard input (`read_file`, `write_file`, `append_file`, `file_exists`, `input`).
+- [x] Stage 4.4: JSON via `serde_json` (opaque `json` type, deep-copy `json_set`/`json_push`, `MAX_JSON_DEPTH = 128`).
+- [x] Standalone Windows packaging (`lld-link.exe` + `kestrel_runtime.dll`, zero non-Windows DLL dependencies) — `v0.1.0` and `v0.1.1` pre-releases.
+
+### Milestone 5 — Resource Contracts (**design only, awaiting approval**)
+
+Full design lives in `spec/grammar.md` (Section 10). No compiler code yet.
+
+#### Stage 5.1 — `@limit(memory: ..., steps: ...)`
+- Runtime-enforced memory (tracked live `Store` bytes) and step (function calls + loop back-edges) budgets with compile-time syntax/key/constant validation.
+- Nested limits are **tighten-only** (inner cannot raise outer budget) and share accounting.
+- Zero extra loop/call instructions when a program has no `@limit` annotations.
+- Clear error reporting with file, line, function name, and exceeded limit (exit code `1`).
+- Explicitly documents what **cannot** be proved statically (termination, exact OS RSS, wall-clock preemption inside Rust stdlib calls).
+- [ ] `lexer`: `@`, underscore integer literals, `B`/`KB`/`MB`/`GB` size literals.
+- [ ] `parser`: `Annotation` AST on functions.
+- [ ] `types`: validate `@limit` keys, positive constant bounds, function-only placement.
+- [ ] `ir`: `LimitContract` on functions + step-check markers (only when `has_limits`).
+- [ ] `runtime`: contract stack, live byte tracking, step decrement, friendly error + exit `1`.
+- [ ] `codegen`: contract push/pop and conditional step checks.
+- [ ] `cli` & E2E tests: step limit, memory limit, nested tighten-only, helper inheritance, zero-leak verification.
+
+#### Stage 5.2+ — File & Network Permissions (later proposal)
+- Capability annotations such as `@allow(fs.read: "data/", net: false)` with tighten-only nesting and path traversal checks.
+- Network capabilities deferred until Kestrel adds networking APIs.
+
 ### Later (only on request)
 
-Visibility modifiers (`pub`), cycle collection / weak refs, Resource Contracts, stdlib,
+Visibility modifiers (`pub`), cycle collection / weak refs, networking,
 web, AI agents, mobile, self-hosting; website/playground UI (Apple-style,
 flat, spacious).
 
