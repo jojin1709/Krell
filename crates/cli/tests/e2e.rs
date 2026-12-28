@@ -1347,3 +1347,14 @@ true
 "
     );
 }
+
+#[test]
+fn e2e_deep_recursion_friendly_error() {
+    let src = "fun boom(n: int) -> int {\n    return boom(n + 1) + 1\n}\nfun main() {\n    say(boom(0))\n}\n";
+    let (_, err, code, _) = run_ks(src);
+    assert_eq!(code, 1, "expected exit code 1, stderr: {err}");
+    assert!(
+        err.contains("maximum call depth"),
+        "expected friendly call-depth error, got: {err}"
+    );
+}

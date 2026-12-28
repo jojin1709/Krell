@@ -73,6 +73,7 @@ jobs:
           Copy-Item -Recurse examples dist/kestrel/examples
           Get-ChildItem -Path dist/kestrel/examples -Recurse -Include *.exe, *.obj | Remove-Item -Force
           Copy-Item LICENSE-MIT dist/kestrel/LICENSE-MIT -Force
+          Copy-Item LICENSE-APACHE dist/kestrel/LICENSE-APACHE -Force
           Copy-Item LICENSE dist/kestrel/LICENSE -Force
           Copy-Item INSTALL.md dist/kestrel/INSTALL.md -Force
           Copy-Item CHANGELOG.md dist/kestrel/CHANGELOG.md -Force
@@ -90,8 +91,21 @@ jobs:
           Write-Host "=== Zip contents ==="
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path kestrel-windows-x86_64.zip).Path)
-          $zip.Entries | Sort-Object FullName | ForEach-Object { Write-Host ("  {0} ({1} bytes)" -f $_.FullName, $_.Length) }
+          $entryNames = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+          $entryNames | Sort-Object | ForEach-Object {
+            $e = $zip.Entries | Where-Object { ($_.FullName -replace '\\', '/') -eq $_ } | Select-Object -First 1
+            Write-Host ("  {0}" -f $_)
+          }
           $zip.Dispose()
+
+          # Fail CI if any required licence file is missing from the zip.
+          $requiredLicenses = @("LICENSE", "LICENSE-MIT", "LICENSE-APACHE")
+          Get-ChildItem -Path LICENSES -File | ForEach-Object { $requiredLicenses += "LICENSES/$($_.Name)" }
+          $missing = @($requiredLicenses | Where-Object { $entryNames -notcontains $_ })
+          if ($missing.Count -gt 0) {
+            throw "Missing required license file(s) in release zip: $($missing -join ', ')"
+          }
+          Write-Host "Verified all $($requiredLicenses.Count) license files are present in zip."
 
       - name: Upload release zip & checksum artifact (no GitHub Release published)
         uses: actions/upload-artifact@v4
@@ -238,6 +252,16 @@ jobs:
             throw "dumpbin audit failed: $($bad -join ', ')"
           }
           Write-Host "dumpbin audit PASSED: zero non-Windows DLL dependencies!"
+
+          # Verify deep recursion exits with code 1 and a friendly message (no raw stack overflow).
+          $recFile = "_deep_rec.ks"
+          "fun boom(n: int) -> int {`n    return boom(n + 1) + 1`n}`nfun main() {`n    say(boom(0))`n}`n" | Set-Content -Path $recFile -Encoding ascii
+          $recOut = & $kestrel run $recFile 2>&1
+          $recCode = $LASTEXITCODE
+          if ($recCode -ne 1 -or -not ("$recOut" -match "maximum call depth")) {
+            throw "Expected friendly call-depth error with exit 1, got exit=$recCode output=$recOut"
+          }
+          Write-Host "Verified deep recursion guard (exit=$recCode): $recOut"
 
           # Verify release build refuses to fall back to rustc when bundled tools are missing.
           New-Item -ItemType Directory -Force -Path _broken | Out-Null

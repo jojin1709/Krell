@@ -78,7 +78,7 @@
       <div class="container hero-content">
         <div class="hero-status reveal">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>Milestone 4 Complete · 98 tests passing on Windows MSVC CI</span>
+          <span>Milestone 4 Complete · 99 tests passing on Windows MSVC CI</span>
         </div>
 
         <h1 class="hero-title reveal">Native speed,<br /><em>calm syntax.</em></h1>
@@ -536,7 +536,7 @@
               <li><strong>No GitHub Release yet:</strong> the standalone Windows zip is built and tested in CI only — build from source below for now.</li>
               <li><strong>Windows <code>x86_64</code> only:</strong> runtime is single-threaded (<code>thread_local! RefCell&lt;Store&gt;</code>).</li>
               <li><strong>Reference cycles:</strong> pure reference counting frees acyclic data immediately; deliberate struct/array cycles stay live until exit. <code>say()</code> prints <code>&lt;cycle&gt;</code> safely.</li>
-              <li><strong>Unbounded recursion:</strong> overflows the OS stack and exits abnormally (no runtime recursion guard yet).</li>
+              <li><strong>Recursion limit:</strong> calls deeper than <code>1024</code> frames exit cleanly with code <code>1</code> and a friendly runtime error.</li>
               <li><strong><code>sqrt()</code> on negatives:</strong> returns <code>NaN</code> (IEEE 754).</li>
               <li><strong>Distributing built apps:</strong> keep <code>kestrel_runtime.dll</code> next to any compiled <code>.exe</code>.</li>
             </ul>
@@ -582,7 +582,7 @@
 <span class="t-prompt">&gt;</span> git clone https://github.com/jojin1709/kestrel.git
 <span class="t-prompt">&gt;</span> cd kestrel
 
-<span class="t-comment"># Run all 98 unit &amp; end-to-end tests</span>
+<span class="t-comment"># Run all 99 unit &amp; end-to-end tests</span>
 <span class="t-prompt">&gt;</span> cargo test --all
 
 <span class="t-comment"># Compile &amp; run examples with leak + peak memory checks</span>

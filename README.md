@@ -47,7 +47,7 @@
 - **Explicit Error Handling (No Hidden Exceptions)** — Fallible functions (`-> T !` / `-> !`) use a hidden `err_out` pointer with **zero heap allocation on the success path**. Callers handle errors with `try`, short-circuiting `or`, or `catch err { ... }` (void `-> !` calls may fall through after `catch`). `main() -> !` prints the error and exits `1`.
 - **Native Speed via Cranelift** — Compiles straight to native `x86_64` COFF object code and links with bundled `lld-link.exe` against `kestrel_runtime.dll` (no interpreter, VM, or external C toolchain required in release builds).
 - **No Garbage Collector** — `int`, `float`, and `bool` are native Cranelift values (`i64`/`f64`/`i64`). Heap values (`string`, `struct`, `[T]`, `map[K, V]`, `json`) live in a single `thread_local!` reference-counted slab `Store` with **iterative** release (verified at 100,000+ depth).
-- **Checked Runtime Errors** — Array out-of-bounds, `pop()` on empty array, `remove_at()` out-of-bounds, `substr()` out-of-range, integer/float divide by zero, integer modulo by zero, and `i64::MIN / -1` print a friendly message with file and line and exit with code `1`. *(Unbounded recursion still overflows the OS stack — see Known Limitations.)*
+- **Checked Runtime Errors** — Array out-of-bounds, `pop()` on empty array, `remove_at()` out-of-bounds, `substr()` out-of-range, integer/float divide by zero, integer modulo by zero, `i64::MIN / -1`, and excessive recursion (`MAX_CALL_DEPTH = 1024`) print a friendly message with file and line and exit with code `1`.
 - **Friendly Compile Diagnostics** — Invalid syntax and type errors report file, line, column, caret, plain-English explanation, and a suggested fix, with `MAX_DEPTH = 128` on an 8 MB parser thread. Supports `NO_COLOR` and `--json` for tooling.
 - **Milestone 4 Standard Builtins** — Unicode-aware string functions (`len`, `substr`, `trim`, `to_upper`, `to_lower`, `contains`, `starts_with`, `ends_with`, `replace`, fallible `split`, `parse_int`, `parse_float`), math & conversions (`abs`, `min`, `max`, `floor`, `ceil`, `round`, `pow`, `sqrt`, `to_float`, fallible `to_int`), file I/O (`read_file`, `write_file`, `append_file`, `file_exists`), keyboard `input()`, and `serde_json` JSON (`json` type).
 - **Simple, Modular Workspace** — Seven focused Rust crates (`lexer` → `parser` → `types` → `ir` → `codegen` → `runtime` → `cli`).
@@ -154,7 +154,7 @@ cargo run -p cli -- run examples/config.ks
 
 ## Known Limitations
 
-- **Unbounded recursion**: Deep/infinite recursion is not guarded at runtime and overflows the OS thread stack (e.g., `thread 'main' has overflowed its stack`, exit code `253` on Windows).
+- **Recursion depth limit**: Calls nested deeper than `1024` frames (`MAX_CALL_DEPTH = 1024`) exit cleanly with code `1` and a friendly runtime error message instead of overflowing the OS stack.
 - **Reference cycles**: Kestrel uses pure reference counting with no cycle collector yet. Non-cyclic data is freed immediately when refcounts reach zero; deliberate reference cycles (e.g. via `struct Node { children: [Node] }` pointing back to an ancestor) stay live until process exit. `say()` detects cycles safely and prints `<cycle>`. (JSON values are deep-copied, so they cannot form cycles.)
 - **Direct struct self-containment**: `struct A { next: A }` (or mutual direct cycles `A -> B -> A`) is a compile error. Use array indirection (`[Node]`).
 - **`sqrt()` on negatives**: Returns `NaN` (standard IEEE 754 behavior).

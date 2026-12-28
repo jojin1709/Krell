@@ -528,6 +528,36 @@ unsafe fn read_utf8(ptr: i64, len: i64) -> String {
 
 thread_local! {
     static STORE: RefCell<Store> = RefCell::new(Store::new());
+    static CALL_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+const MAX_CALL_DEPTH: usize = 1024;
+
+/// Increment the call depth counter. Exits with code 1 and a friendly message
+/// if recursion exceeds `MAX_CALL_DEPTH`.
+///
+/// # Safety
+/// `file_ptr` must point to `file_len` valid bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_call_enter(file_ptr: i64, file_len: i64, line: i64) {
+    let depth = CALL_DEPTH.with(|c| {
+        let next = c.get() + 1;
+        c.set(next);
+        next
+    });
+    if depth > MAX_CALL_DEPTH {
+        let file = unsafe { read_utf8(file_ptr, file_len) };
+        eprintln!(
+            "runtime error at {file}:{line}: maximum call depth ({MAX_CALL_DEPTH}) exceeded (possible infinite recursion)"
+        );
+        std::process::exit(1);
+    }
+}
+
+/// Decrement the call depth counter when leaving a function.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_call_exit() {
+    CALL_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
 }
 
 #[inline]

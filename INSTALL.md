@@ -57,4 +57,5 @@ If you want to run `kestrel` from any folder:
 - **Single-threaded runtime** (no threads or async yet).
 - **Reference cycles are not collected:** acyclic data is freed immediately with zero leaks, and `say()` prints `<cycle>` safely, but a cycle of structs/arrays stays alive until the program exits.
 - **`sqrt()` on negative floats returns `NaN`** (standard IEEE 754).
+- **Recursion depth is capped at `1024` calls** (exits cleanly with code `1` and a friendly message).
 - **No package manager, debugger, or language server (LSP) yet.**

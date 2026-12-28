@@ -94,6 +94,8 @@ struct RtFuncs {
     json_set: FuncId,
     json_push: FuncId,
     finish: FuncId,
+    call_enter: FuncId,
+    call_exit: FuncId,
     map_new: FuncId,
     map_set_init: FuncId,
     map_set: FuncId,
@@ -550,6 +552,8 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         )?,
         json_push: mk(module, "kestrel_rt_json_push", &[i64t, i64t, ptr], None)?,
         finish: mk(module, "kestrel_rt_finish", &[], None)?,
+        call_enter: mk(module, "kestrel_rt_call_enter", &[ptr, i64t, i64t], None)?,
+        call_exit: mk(module, "kestrel_rt_call_exit", &[], None)?,
         array_get: mk(
             module,
             "kestrel_rt_array_get",
@@ -902,6 +906,17 @@ fn define_function(
         None
     };
 
+    // Guard against unbounded recursion with a friendly runtime error (exit 1).
+    {
+        let first_line = f.lines.first().copied().unwrap_or(1) as i64;
+        let local = module.declare_data_in_func(src_file_id, builder.func);
+        let fptr = builder.ins().symbol_value(ptr_type, local);
+        let flen = builder.ins().iconst(types::I64, src_file_len);
+        let lval = builder.ins().iconst(types::I64, first_line);
+        let enter_fn = module.declare_func_in_func(rt.call_enter, builder.func);
+        builder.ins().call(enter_fn, &[fptr, flen, lval]);
+    }
+
     let mut stack: Vec<cranelift_codegen::ir::Value> = Vec::new();
     let mut tstack: Vec<Ty> = Vec::new();
     let mut block_stack_tys: HashMap<usize, Vec<Ty>> = HashMap::new();
@@ -1195,6 +1210,8 @@ fn define_function(
                         .ins()
                         .store(MachMemFlags::new(), err_handle, err_out, 0);
                 }
+                let exit_fn = module.declare_func_in_func(rt.call_exit, builder.func);
+                builder.ins().call(exit_fn, &[]);
                 if ret == Ty::Void {
                     builder.ins().return_(&[]);
                 } else {
@@ -1243,6 +1260,8 @@ fn define_function(
                         .ins()
                         .store(MachMemFlags::new(), err_handle, err_out, 0);
                 }
+                let exit_fn = module.declare_func_in_func(rt.call_exit, builder.func);
+                builder.ins().call(exit_fn, &[]);
                 if ret == Ty::Void {
                     builder.ins().return_(&[]);
                 } else {
@@ -2158,6 +2177,8 @@ fn define_function(
                         builder.ins().call(callee, &[val]);
                     }
                 }
+                let exit_fn = module.declare_func_in_func(rt.call_exit, builder.func);
+                builder.ins().call(exit_fn, &[]);
                 builder.ins().return_(&[v]);
                 terminated = true;
             }
@@ -2169,6 +2190,8 @@ fn define_function(
                         builder.ins().call(callee, &[val]);
                     }
                 }
+                let exit_fn = module.declare_func_in_func(rt.call_exit, builder.func);
+                builder.ins().call(exit_fn, &[]);
                 builder.ins().return_(&[]);
                 terminated = true;
             }
@@ -2177,6 +2200,8 @@ fn define_function(
     }
 
     if !terminated {
+        let exit_fn = module.declare_func_in_func(rt.call_exit, builder.func);
+        builder.ins().call(exit_fn, &[]);
         if ret != Ty::Void {
             let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
             builder.ins().return_(&[v]);
