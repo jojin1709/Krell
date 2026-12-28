@@ -59,6 +59,19 @@ struct RtFuncs {
     str_split: FuncId,
     str_parse_int: FuncId,
     str_parse_float: FuncId,
+    math_abs_int: FuncId,
+    math_abs_float: FuncId,
+    math_min_int: FuncId,
+    math_min_float: FuncId,
+    math_max_int: FuncId,
+    math_max_float: FuncId,
+    math_floor: FuncId,
+    math_ceil: FuncId,
+    math_round: FuncId,
+    math_sqrt: FuncId,
+    math_pow: FuncId,
+    int_to_float: FuncId,
+    float_to_int: FuncId,
     map_new: FuncId,
     map_set_init: FuncId,
     map_set: FuncId,
@@ -406,6 +419,64 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
             "kestrel_rt_str_parse_float",
             &[i64t, ptr],
             Some(types::F64),
+        )?,
+        math_abs_int: mk(module, "kestrel_rt_math_abs_int", &[i64t], Some(i64t))?,
+        math_abs_float: mk(
+            module,
+            "kestrel_rt_math_abs_float",
+            &[types::F64],
+            Some(types::F64),
+        )?,
+        math_min_int: mk(module, "kestrel_rt_math_min_int", &[i64t, i64t], Some(i64t))?,
+        math_min_float: mk(
+            module,
+            "kestrel_rt_math_min_float",
+            &[types::F64, types::F64],
+            Some(types::F64),
+        )?,
+        math_max_int: mk(module, "kestrel_rt_math_max_int", &[i64t, i64t], Some(i64t))?,
+        math_max_float: mk(
+            module,
+            "kestrel_rt_math_max_float",
+            &[types::F64, types::F64],
+            Some(types::F64),
+        )?,
+        math_floor: mk(
+            module,
+            "kestrel_rt_math_floor",
+            &[types::F64],
+            Some(types::F64),
+        )?,
+        math_ceil: mk(
+            module,
+            "kestrel_rt_math_ceil",
+            &[types::F64],
+            Some(types::F64),
+        )?,
+        math_round: mk(
+            module,
+            "kestrel_rt_math_round",
+            &[types::F64],
+            Some(types::F64),
+        )?,
+        math_sqrt: mk(
+            module,
+            "kestrel_rt_math_sqrt",
+            &[types::F64],
+            Some(types::F64),
+        )?,
+        math_pow: mk(
+            module,
+            "kestrel_rt_math_pow",
+            &[types::F64, types::F64],
+            Some(types::F64),
+        )?,
+        int_to_float: mk(module, "kestrel_rt_int_to_float", &[i64t], Some(types::F64))?,
+        float_to_int: mk(
+            module,
+            "kestrel_rt_float_to_int",
+            &[types::F64, ptr],
+            Some(i64t),
         )?,
         array_get: mk(
             module,
@@ -1437,6 +1508,113 @@ fn define_function(
                 builder.def_var(vars[*err_slot], err_val);
                 stack.push(val);
                 tstack.push(Ty::Float);
+            }
+            Instr::MathAbsInt => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.math_abs_int, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
+            }
+            Instr::MathAbsFloat => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.math_abs_float, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Float);
+            }
+            Instr::MathMinInt => {
+                let (b, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (a, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.math_min_int, builder.func);
+                let call = builder.ins().call(f, &[a, b]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
+            }
+            Instr::MathMinFloat => {
+                let (b, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (a, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.math_min_float, builder.func);
+                let call = builder.ins().call(f, &[a, b]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Float);
+            }
+            Instr::MathMaxInt => {
+                let (b, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (a, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.math_max_int, builder.func);
+                let call = builder.ins().call(f, &[a, b]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
+            }
+            Instr::MathMaxFloat => {
+                let (b, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (a, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.math_max_float, builder.func);
+                let call = builder.ins().call(f, &[a, b]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Float);
+            }
+            Instr::MathFloor => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.math_floor, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Float);
+            }
+            Instr::MathCeil => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.math_ceil, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Float);
+            }
+            Instr::MathRound => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.math_round, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Float);
+            }
+            Instr::MathSqrt => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.math_sqrt, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Float);
+            }
+            Instr::MathPow => {
+                let (b, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (a, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.math_pow, builder.func);
+                let call = builder.ins().call(f, &[a, b]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Float);
+            }
+            Instr::IntToFloat => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.int_to_float, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Float);
+            }
+            Instr::FloatToInt { err_slot } => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.float_to_int, builder.func);
+                let call = builder.ins().call(f, &[v, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Int);
             }
             Instr::ArrayPush => {
                 let (val, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);

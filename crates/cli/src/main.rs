@@ -323,7 +323,11 @@ fn ensure_runtime_built() -> Result<PathBuf, String> {
 
 fn linker_extra_args(is_gnu: bool) -> &'static [&'static str] {
     if is_gnu {
-        &["link-arg=-lmingwex", "link-arg=-lmsvcrt"]
+        &[
+            "link-arg=-lmingwex",
+            "link-arg=-lmsvcrt",
+            "link-arg=-lmingwex",
+        ]
     } else {
         // On windows-msvc, rustc automatically links the MSVC CRT.
         &[]
@@ -536,7 +540,11 @@ mod tests {
     fn linker_flags_match_target_env() {
         assert_eq!(
             linker_extra_args(true),
-            &["link-arg=-lmingwex", "link-arg=-lmsvcrt"]
+            &[
+                "link-arg=-lmingwex",
+                "link-arg=-lmsvcrt",
+                "link-arg=-lmingwex",
+            ]
         );
         assert!(linker_extra_args(false).is_empty());
     }

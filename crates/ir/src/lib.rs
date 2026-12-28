@@ -177,6 +177,21 @@ pub enum Instr {
     StrParseFloat {
         err_slot: usize,
     },
+    MathAbsInt,
+    MathAbsFloat,
+    MathMinInt,
+    MathMinFloat,
+    MathMaxInt,
+    MathMaxFloat,
+    MathFloor,
+    MathCeil,
+    MathRound,
+    MathSqrt,
+    MathPow,
+    IntToFloat,
+    FloatToInt {
+        err_slot: usize,
+    },
     /// Pop `len` (key, val) pairs and push a new map handle.
     NewMap {
         len: usize,
@@ -1160,6 +1175,48 @@ impl Lowerer {
                     self.emit(Instr::MapKeys);
                     return Ok((None, Some(ValType::Array(Box::new(key_ty)))));
                 }
+                if name == "abs" && args.len() == 1 {
+                    let (_k, ty) = self.lower_expr_expect(&args[0], None)?;
+                    if ty == Some(ValType::Float) {
+                        self.emit(Instr::MathAbsFloat);
+                        return Ok((None, Some(ValType::Float)));
+                    }
+                    self.emit(Instr::MathAbsInt);
+                    return Ok((None, Some(ValType::Int)));
+                }
+                if (name == "min" || name == "max") && args.len() == 2 {
+                    let (_k, ty) = self.lower_expr_expect(&args[0], None)?;
+                    self.lower_expr_expect(&args[1], ty.as_ref())?;
+                    let is_float = ty == Some(ValType::Float);
+                    match (name.as_str(), is_float) {
+                        ("min", false) => self.emit(Instr::MathMinInt),
+                        ("min", true) => self.emit(Instr::MathMinFloat),
+                        ("max", false) => self.emit(Instr::MathMaxInt),
+                        _ => self.emit(Instr::MathMaxFloat),
+                    }
+                    return Ok((None, ty));
+                }
+                if matches!(name.as_str(), "floor" | "ceil" | "round" | "sqrt") && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Float))?;
+                    match name.as_str() {
+                        "floor" => self.emit(Instr::MathFloor),
+                        "ceil" => self.emit(Instr::MathCeil),
+                        "round" => self.emit(Instr::MathRound),
+                        _ => self.emit(Instr::MathSqrt),
+                    }
+                    return Ok((None, Some(ValType::Float)));
+                }
+                if name == "pow" && args.len() == 2 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Float))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Float))?;
+                    self.emit(Instr::MathPow);
+                    return Ok((None, Some(ValType::Float)));
+                }
+                if name == "to_float" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+                    self.emit(Instr::IntToFloat);
+                    return Ok((None, Some(ValType::Float)));
+                }
                 if name == "str" && args.len() == 1 {
                     let (_k, arg_ty) = self.lower_expr_expect(&args[0], None)?;
                     match arg_ty {
@@ -1358,6 +1415,12 @@ impl Lowerer {
             self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
             let err_slot = self.fresh_slot(ValType::Int);
             self.emit(Instr::StrParseInt { err_slot });
+            return Ok((err_slot, ValType::Int));
+        }
+        if name == "to_int" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Float))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::FloatToInt { err_slot });
             return Ok((err_slot, ValType::Int));
         }
         if name == "parse_float" && args.len() == 1 {

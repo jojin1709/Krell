@@ -1139,3 +1139,51 @@ fun main() -> ! {
     assert!(err.contains("substr(5, 10) out of range"), "stderr: {err}");
     assert!(err.contains(":2"), "stderr: {err}");
 }
+
+#[test]
+fn e2e_m4_2_math_and_conversions() {
+    let src = r#"
+fun main() -> ! {
+    say(abs(-7))
+    say(abs(-2.5))
+    say(min(3, 9))
+    say(max(3, 9))
+    say(min(1.5, 0.5))
+    say(max(1.5, 0.5))
+    say(floor(3.9))
+    say(ceil(3.1))
+    say(round(3.6))
+    say(sqrt(9.0))
+    say(pow(2.0, 5.0))
+    say(to_float(7))
+    say(try to_int(42.9))
+    let bad = sqrt(-1.0)
+    say(str(bad))
+    say(to_int(bad) or -99)
+    say(to_int(pow(10.0, 30.0)) or -88)
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "\
+7
+2.5
+3
+9
+0.5
+1.5
+3.0
+4.0
+4.0
+3.0
+32.0
+7.0
+42
+NaN
+-99
+-88
+"
+    );
+}

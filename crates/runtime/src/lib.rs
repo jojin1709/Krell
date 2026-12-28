@@ -1486,6 +1486,97 @@ pub unsafe extern "C" fn kestrel_rt_str_parse_float(h: i64, err_out: *mut i64) -
     })
 }
 
+// ---------- Math & numeric conversions ----------
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_math_abs_int(v: i64) -> i64 {
+    v.wrapping_abs()
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_math_abs_float(v: f64) -> f64 {
+    v.abs()
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_math_min_int(a: i64, b: i64) -> i64 {
+    a.min(b)
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_math_min_float(a: f64, b: f64) -> f64 {
+    a.min(b)
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_math_max_int(a: i64, b: i64) -> i64 {
+    a.max(b)
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_math_max_float(a: f64, b: f64) -> f64 {
+    a.max(b)
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_math_floor(v: f64) -> f64 {
+    v.floor()
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_math_ceil(v: f64) -> f64 {
+    v.ceil()
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_math_round(v: f64) -> f64 {
+    v.round()
+}
+
+/// Returns `NaN` for negative inputs (standard IEEE 754 behavior).
+#[no_mangle]
+pub extern "C" fn kestrel_rt_math_sqrt(v: f64) -> f64 {
+    v.sqrt()
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_math_pow(base: f64, exp: f64) -> f64 {
+    base.powf(exp)
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_int_to_float(v: i64) -> f64 {
+    v as f64
+}
+
+/// Convert float to int. Fails on `NaN`, `±Infinity`, or values outside `[i64::MIN, i64::MAX]`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_float_to_int(v: f64, err_out: *mut i64) -> i64 {
+    const MIN_F: f64 = -9_223_372_036_854_775_808.0; // -2^63 (exact in f64)
+    const MAX_EX_F: f64 = 9_223_372_036_854_775_808.0; // +2^63 (exact in f64, exclusive)
+    if v.is_nan() || !v.is_finite() || v < MIN_F || v >= MAX_EX_F {
+        with_store(|s| {
+            if !err_out.is_null() {
+                let msg = if v.is_nan() {
+                    "cannot convert NaN to int".to_string()
+                } else {
+                    format!("float value {v} is out of range for int")
+                };
+                let eh = s.insert(HeapObj::Str(msg));
+                unsafe { *err_out = eh };
+            }
+        });
+        return 0;
+    }
+    if !err_out.is_null() {
+        unsafe { *err_out = 0 };
+    }
+    v as i64
+}
+
 #[no_mangle]
 pub extern "C" fn kestrel_rt_say_float(v: f64) {
     println!("{}", format_float(v));

@@ -1458,6 +1458,122 @@ impl Checker {
                     };
                     return Ok(Type::Fallible(Box::new(ok_ty)));
                 }
+                if name == "abs" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'abs' expects 1 argument, found {}", args.len()),
+                            "Call it like `abs(x)`.",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if matches!(ty, Type::Int | Type::Float) {
+                        return Ok(ty);
+                    }
+                    return Err(diag(
+                        args[0].span,
+                        format!("'abs' expects int or float, found {}", ty.display_name()),
+                        "Pass an int or float to `abs(...)`.",
+                    ));
+                }
+                if name == "min" || name == "max" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 2 arguments, found {}", args.len()),
+                            format!("Call it like `{name}(a, b)`."),
+                        ));
+                    }
+                    let a = self.check_expr(&args[0])?;
+                    let b = self.check_expr(&args[1])?;
+                    if (a == Type::Int && b == Type::Int) || (a == Type::Float && b == Type::Float)
+                    {
+                        return Ok(a);
+                    }
+                    return Err(diag(
+                        e.span,
+                        format!(
+                            "'{name}' expects two ints or two floats, found {} and {}",
+                            a.display_name(),
+                            b.display_name()
+                        ),
+                        format!("Pass two matching numbers to `{name}(a, b)`."),
+                    ));
+                }
+                if matches!(name.as_str(), "floor" | "ceil" | "round" | "sqrt") {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 1 argument, found {}", args.len()),
+                            format!("Call it like `{name}(x)`."),
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::Float {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'{name}' expects float, found {}", ty.display_name()),
+                            format!("Pass a float (or use `to_float(...)`) to `{name}(...)`."),
+                        ));
+                    }
+                    return Ok(Type::Float);
+                }
+                if name == "pow" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'pow' expects 2 arguments, found {}", args.len()),
+                            "Call it like `pow(base, exp)`.",
+                        ));
+                    }
+                    for arg in args {
+                        let ty = self.check_expr(arg)?;
+                        if ty != Type::Float {
+                            return Err(diag(
+                                arg.span,
+                                format!("'pow' expects float, found {}", ty.display_name()),
+                                "Pass floats (or use `to_float(...)`) to `pow(base, exp)`.",
+                            ));
+                        }
+                    }
+                    return Ok(Type::Float);
+                }
+                if name == "to_float" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'to_float' expects 1 argument, found {}", args.len()),
+                            "Call it like `to_float(n)`.",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'to_float' expects int, found {}", ty.display_name()),
+                            "Pass an int to `to_float(...)`.",
+                        ));
+                    }
+                    return Ok(Type::Float);
+                }
+                if name == "to_int" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'to_int' expects 1 argument, found {}", args.len()),
+                            "Call it like `to_int(x)`.",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::Float {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'to_int' expects float, found {}", ty.display_name()),
+                            "Pass a float to `to_int(...)`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Int)));
+                }
                 if name == "str" {
                     if args.len() != 1 {
                         return Err(diag(
