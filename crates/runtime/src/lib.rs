@@ -1222,6 +1222,270 @@ pub extern "C" fn kestrel_rt_bool_to_str(v: i64) -> i64 {
     })
 }
 
+/// Count Unicode scalar values (`chars().count()`) and release `h`.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_str_len(h: i64) -> i64 {
+    with_store(|s| {
+        let len = s
+            .get_str_ref(h)
+            .map(|st| st.chars().count() as i64)
+            .unwrap_or(0);
+        s.release(h);
+        len
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_str_trim(h: i64) -> i64 {
+    with_store(|s| {
+        let out = s
+            .get_str_ref(h)
+            .map(|st| st.trim().to_string())
+            .unwrap_or_default();
+        s.release(h);
+        s.insert(HeapObj::Str(out))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_str_to_upper(h: i64) -> i64 {
+    with_store(|s| {
+        let out = s
+            .get_str_ref(h)
+            .map(|st| st.to_uppercase())
+            .unwrap_or_default();
+        s.release(h);
+        s.insert(HeapObj::Str(out))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_str_to_lower(h: i64) -> i64 {
+    with_store(|s| {
+        let out = s
+            .get_str_ref(h)
+            .map(|st| st.to_lowercase())
+            .unwrap_or_default();
+        s.release(h);
+        s.insert(HeapObj::Str(out))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_str_contains(h: i64, sub: i64) -> i64 {
+    with_store(|s| {
+        let res = match (s.get_str_ref(h), s.get_str_ref(sub)) {
+            (Some(a), Some(b)) => a.contains(b),
+            _ => false,
+        };
+        s.release(h);
+        s.release(sub);
+        if res {
+            1
+        } else {
+            0
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_str_starts_with(h: i64, prefix: i64) -> i64 {
+    with_store(|s| {
+        let res = match (s.get_str_ref(h), s.get_str_ref(prefix)) {
+            (Some(a), Some(b)) => a.starts_with(b),
+            _ => false,
+        };
+        s.release(h);
+        s.release(prefix);
+        if res {
+            1
+        } else {
+            0
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_str_ends_with(h: i64, suffix: i64) -> i64 {
+    with_store(|s| {
+        let res = match (s.get_str_ref(h), s.get_str_ref(suffix)) {
+            (Some(a), Some(b)) => a.ends_with(b),
+            _ => false,
+        };
+        s.release(h);
+        s.release(suffix);
+        if res {
+            1
+        } else {
+            0
+        }
+    })
+}
+
+/// Slice a string by Unicode character offset and count. Prints a friendly error and exits 1 if out of range.
+///
+/// # Safety
+/// `file_ptr` must point to `file_len` valid bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_str_substr(
+    h: i64,
+    start: i64,
+    count: i64,
+    file_ptr: i64,
+    file_len: i64,
+    line: i64,
+) -> i64 {
+    let result = with_store(|s| {
+        let text = s.get_str_ref(h).unwrap_or("");
+        let total = text.chars().count() as i64;
+        let out = if start < 0 || count < 0 {
+            Err((total, "start and count must be non-negative"))
+        } else {
+            match start.checked_add(count) {
+                Some(end) if end <= total => {
+                    let sliced: String = text
+                        .chars()
+                        .skip(start as usize)
+                        .take(count as usize)
+                        .collect();
+                    Ok(sliced)
+                }
+                _ => Err((total, "range exceeds string length")),
+            }
+        };
+        s.release(h);
+        match out {
+            Ok(sliced) => Ok(s.insert(HeapObj::Str(sliced))),
+            Err(info) => Err(info),
+        }
+    });
+    match result {
+        Ok(handle) => handle,
+        Err((total, reason)) => {
+            let file = unsafe { read_utf8(file_ptr, file_len) };
+            eprintln!(
+                "runtime error at {file}:{line}: substr({start}, {count}) out of range for string of length {total} ({reason})"
+            );
+            std::process::exit(1);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_str_replace(h: i64, from: i64, to: i64) -> i64 {
+    with_store(|s| {
+        let out = match (s.get_str_ref(h), s.get_str_ref(from), s.get_str_ref(to)) {
+            (Some(a), Some(f), Some(t)) => a.replace(f, t),
+            _ => String::new(),
+        };
+        s.release(h);
+        s.release(from);
+        s.release(to);
+        s.insert(HeapObj::Str(out))
+    })
+}
+
+/// Split string by separator. Fails with `"split separator cannot be empty"` if `sep == ""`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_str_split(h: i64, sep: i64, err_out: *mut i64) -> i64 {
+    with_store(|s| {
+        let sep_empty = s.get_str_ref(sep).map(|st| st.is_empty()).unwrap_or(true);
+        if sep_empty {
+            s.release(h);
+            s.release(sep);
+            if !err_out.is_null() {
+                let msg = s.insert(HeapObj::Str("split separator cannot be empty".to_string()));
+                unsafe { *err_out = msg };
+            }
+            return 0;
+        }
+        let parts: Vec<String> = match (s.get_str_ref(h), s.get_str_ref(sep)) {
+            (Some(a), Some(b)) => a.split(b).map(|p| p.to_string()).collect(),
+            _ => Vec::new(),
+        };
+        s.release(h);
+        s.release(sep);
+        let mut items = Vec::with_capacity(parts.len());
+        for p in parts {
+            items.push(s.insert(HeapObj::Str(p)));
+        }
+        if !err_out.is_null() {
+            unsafe { *err_out = 0 };
+        }
+        s.insert(HeapObj::Array {
+            elem_kind: ValKind::Heap,
+            items,
+        })
+    })
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_str_parse_int(h: i64, err_out: *mut i64) -> i64 {
+    with_store(|s| {
+        let parsed = s
+            .get_str_ref(h)
+            .ok_or_else(|| "invalid integer string".to_string())
+            .and_then(|st| {
+                st.trim()
+                    .parse::<i64>()
+                    .map_err(|e| format!("cannot parse '{st}' as int: {e}"))
+            });
+        s.release(h);
+        match parsed {
+            Ok(v) => {
+                if !err_out.is_null() {
+                    unsafe { *err_out = 0 };
+                }
+                v
+            }
+            Err(msg) => {
+                if !err_out.is_null() {
+                    let eh = s.insert(HeapObj::Str(msg));
+                    unsafe { *err_out = eh };
+                }
+                0
+            }
+        }
+    })
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_str_parse_float(h: i64, err_out: *mut i64) -> f64 {
+    with_store(|s| {
+        let parsed = s
+            .get_str_ref(h)
+            .ok_or_else(|| "invalid float string".to_string())
+            .and_then(|st| {
+                st.trim()
+                    .parse::<f64>()
+                    .map_err(|e| format!("cannot parse '{st}' as float: {e}"))
+            });
+        s.release(h);
+        match parsed {
+            Ok(v) => {
+                if !err_out.is_null() {
+                    unsafe { *err_out = 0 };
+                }
+                v
+            }
+            Err(msg) => {
+                if !err_out.is_null() {
+                    let eh = s.insert(HeapObj::Str(msg));
+                    unsafe { *err_out = eh };
+                }
+                0.0
+            }
+        }
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn kestrel_rt_say_float(v: f64) {
     println!("{}", format_float(v));

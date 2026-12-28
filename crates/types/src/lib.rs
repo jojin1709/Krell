@@ -1225,11 +1225,14 @@ impl Checker {
                         ));
                     }
                     let at = self.check_expr(&args[0])?;
-                    if !matches!(at, Type::Array(_) | Type::Map(_, _)) {
+                    if !matches!(at, Type::Array(_) | Type::Map(_, _) | Type::String) {
                         return Err(diag(
                             args[0].span,
-                            format!("'len' expects an array, found {}", at.display_name()),
-                            "Pass an array or map value to `len(...)`.",
+                            format!(
+                                "'len' expects an array, map, or string, found {}",
+                                at.display_name()
+                            ),
+                            "Pass an array, map, or string value to `len(...)`.",
                         ));
                     }
                     return Ok(Type::Int);
@@ -1317,6 +1320,143 @@ impl Checker {
                         ));
                     };
                     return Ok(Type::Array(kty));
+                }
+                if name == "trim" || name == "to_upper" || name == "to_lower" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 1 argument, found {}", args.len()),
+                            format!("Call it like `{name}(text)`."),
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'{name}' expects a string, found {}", ty.display_name()),
+                            format!("Pass a string value to `{name}(...)`."),
+                        ));
+                    }
+                    return Ok(Type::String);
+                }
+                if name == "contains" || name == "starts_with" || name == "ends_with" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 2 arguments, found {}", args.len()),
+                            format!("Call it like `{name}(text, part)`."),
+                        ));
+                    }
+                    for arg in args {
+                        let ty = self.check_expr(arg)?;
+                        if ty != Type::String {
+                            return Err(diag(
+                                arg.span,
+                                format!("'{name}' expects strings, found {}", ty.display_name()),
+                                format!("Call it like `{name}(text, part)`."),
+                            ));
+                        }
+                    }
+                    return Ok(Type::Bool);
+                }
+                if name == "substr" {
+                    if args.len() != 3 {
+                        return Err(diag(
+                            e.span,
+                            format!("'substr' expects 3 arguments, found {}", args.len()),
+                            "Call it like `substr(text, start, count)`.",
+                        ));
+                    }
+                    let s_ty = self.check_expr(&args[0])?;
+                    if s_ty != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "first argument to 'substr' must be string, found {}",
+                                s_ty.display_name()
+                            ),
+                            "Call it like `substr(text, start, count)`.",
+                        ));
+                    }
+                    for arg in &args[1..] {
+                        let ty = self.check_expr(arg)?;
+                        if ty != Type::Int {
+                            return Err(diag(
+                                arg.span,
+                                format!(
+                                    "'substr' start and count must be int, found {}",
+                                    ty.display_name()
+                                ),
+                                "Pass integer character offsets to `substr(text, start, count)`.",
+                            ));
+                        }
+                    }
+                    return Ok(Type::String);
+                }
+                if name == "split" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'split' expects 2 arguments, found {}", args.len()),
+                            "Call it like `split(text, sep)`.",
+                        ));
+                    }
+                    for arg in args {
+                        let ty = self.check_expr(arg)?;
+                        if ty != Type::String {
+                            return Err(diag(
+                                arg.span,
+                                format!("'split' expects strings, found {}", ty.display_name()),
+                                "Call it like `split(text, sep)`.",
+                            ));
+                        }
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Array(Box::new(
+                        Type::String,
+                    )))));
+                }
+                if name == "replace" {
+                    if args.len() != 3 {
+                        return Err(diag(
+                            e.span,
+                            format!("'replace' expects 3 arguments, found {}", args.len()),
+                            "Call it like `replace(text, from, to)`.",
+                        ));
+                    }
+                    for arg in args {
+                        let ty = self.check_expr(arg)?;
+                        if ty != Type::String {
+                            return Err(diag(
+                                arg.span,
+                                format!("'replace' expects strings, found {}", ty.display_name()),
+                                "Call it like `replace(text, from, to)`.",
+                            ));
+                        }
+                    }
+                    return Ok(Type::String);
+                }
+                if name == "parse_int" || name == "parse_float" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 1 argument, found {}", args.len()),
+                            format!("Call it like `{name}(text)`."),
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'{name}' expects a string, found {}", ty.display_name()),
+                            format!("Pass a string value to `{name}(...)`."),
+                        ));
+                    }
+                    let ok_ty = if name == "parse_int" {
+                        Type::Int
+                    } else {
+                        Type::Float
+                    };
+                    return Ok(Type::Fallible(Box::new(ok_ty)));
                 }
                 if name == "str" {
                     if args.len() != 1 {

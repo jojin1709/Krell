@@ -147,6 +147,36 @@ pub enum Instr {
     FloatToStr,
     /// Pop bool value and push newly allocated string representation.
     BoolToStr,
+    /// Pop string handle, push Unicode scalar count (`chars().count()`), release handle.
+    StrLen,
+    /// Pop string handle, push trimmed string handle, release input.
+    StrTrim,
+    /// Pop string handle, push uppercase string handle, release input.
+    StrToUpper,
+    /// Pop string handle, push lowercase string handle, release input.
+    StrToLower,
+    /// Pop needle and haystack string handles, push bool, release both.
+    StrContains,
+    /// Pop prefix and string handles, push bool, release both.
+    StrStartsWith,
+    /// Pop suffix and string handles, push bool, release both.
+    StrEndsWith,
+    /// Pop count, start, and string handles, push Unicode char slice (panics out of range), release input.
+    StrSubstr,
+    /// Pop to, from, and string handles, push replaced string handle, release all.
+    StrReplace,
+    /// Pop sep and string handles, push `[string]` array, store err on empty sep into `err_slot`.
+    StrSplit {
+        err_slot: usize,
+    },
+    /// Pop string handle, parse as i64, store err into `err_slot`, push int.
+    StrParseInt {
+        err_slot: usize,
+    },
+    /// Pop string handle, parse as f64, store err into `err_slot`, push float.
+    StrParseFloat {
+        err_slot: usize,
+    },
     /// Pop `len` (key, val) pairs and push a new map handle.
     NewMap {
         len: usize,
@@ -1054,10 +1084,47 @@ impl Lowerer {
                     let (_k, arg_ty) = self.lower_expr_expect(&args[0], None)?;
                     if matches!(arg_ty, Some(ValType::Map(_, _))) {
                         self.emit(Instr::MapLen);
+                    } else if matches!(arg_ty, Some(ValType::Str)) {
+                        self.emit(Instr::StrLen);
                     } else {
                         self.emit(Instr::ArrayLen);
                     }
                     return Ok((None, Some(ValType::Int)));
+                }
+                if matches!(name.as_str(), "trim" | "to_upper" | "to_lower") && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    match name.as_str() {
+                        "trim" => self.emit(Instr::StrTrim),
+                        "to_upper" => self.emit(Instr::StrToUpper),
+                        _ => self.emit(Instr::StrToLower),
+                    }
+                    return Ok((None, Some(ValType::Str)));
+                }
+                if matches!(name.as_str(), "contains" | "starts_with" | "ends_with")
+                    && args.len() == 2
+                {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+                    match name.as_str() {
+                        "contains" => self.emit(Instr::StrContains),
+                        "starts_with" => self.emit(Instr::StrStartsWith),
+                        _ => self.emit(Instr::StrEndsWith),
+                    }
+                    return Ok((None, Some(ValType::Bool)));
+                }
+                if name == "substr" && args.len() == 3 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Int))?;
+                    self.lower_expr_expect(&args[2], Some(&ValType::Int))?;
+                    self.emit(Instr::StrSubstr);
+                    return Ok((None, Some(ValType::Str)));
+                }
+                if name == "replace" && args.len() == 3 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+                    self.lower_expr_expect(&args[2], Some(&ValType::Str))?;
+                    self.emit(Instr::StrReplace);
+                    return Ok((None, Some(ValType::Str)));
                 }
                 if name == "has" && args.len() == 2 {
                     let (_k, map_ty) = self.lower_expr_expect(&args[0], None)?;
@@ -1280,6 +1347,25 @@ impl Lowerer {
         let ExprKind::Var(name) = &callee.kind else {
             return Err("internal error: non-name call".to_string());
         };
+        if name == "split" && args.len() == 2 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::StrSplit { err_slot });
+            return Ok((err_slot, ValType::Array(Box::new(ValType::Str))));
+        }
+        if name == "parse_int" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::StrParseInt { err_slot });
+            return Ok((err_slot, ValType::Int));
+        }
+        if name == "parse_float" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::StrParseFloat { err_slot });
+            return Ok((err_slot, ValType::Float));
+        }
         let param_tys = self.func_param_types.get(name).cloned();
         for (i, a) in args.iter().enumerate() {
             let expected_arg = param_tys.as_ref().and_then(|pts| pts.get(i));

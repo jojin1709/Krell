@@ -47,6 +47,18 @@ struct RtFuncs {
     int_to_str: FuncId,
     float_to_str: FuncId,
     bool_to_str: FuncId,
+    str_len: FuncId,
+    str_trim: FuncId,
+    str_to_upper: FuncId,
+    str_to_lower: FuncId,
+    str_contains: FuncId,
+    str_starts_with: FuncId,
+    str_ends_with: FuncId,
+    str_substr: FuncId,
+    str_replace: FuncId,
+    str_split: FuncId,
+    str_parse_int: FuncId,
+    str_parse_float: FuncId,
     map_new: FuncId,
     map_set_init: FuncId,
     map_set: FuncId,
@@ -353,6 +365,48 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         int_to_str: mk(module, "kestrel_rt_int_to_str", &[i64t], Some(i64t))?,
         float_to_str: mk(module, "kestrel_rt_float_to_str", &[types::F64], Some(i64t))?,
         bool_to_str: mk(module, "kestrel_rt_bool_to_str", &[i64t], Some(i64t))?,
+        str_len: mk(module, "kestrel_rt_str_len", &[i64t], Some(i64t))?,
+        str_trim: mk(module, "kestrel_rt_str_trim", &[i64t], Some(i64t))?,
+        str_to_upper: mk(module, "kestrel_rt_str_to_upper", &[i64t], Some(i64t))?,
+        str_to_lower: mk(module, "kestrel_rt_str_to_lower", &[i64t], Some(i64t))?,
+        str_contains: mk(module, "kestrel_rt_str_contains", &[i64t, i64t], Some(i64t))?,
+        str_starts_with: mk(
+            module,
+            "kestrel_rt_str_starts_with",
+            &[i64t, i64t],
+            Some(i64t),
+        )?,
+        str_ends_with: mk(
+            module,
+            "kestrel_rt_str_ends_with",
+            &[i64t, i64t],
+            Some(i64t),
+        )?,
+        str_substr: mk(
+            module,
+            "kestrel_rt_str_substr",
+            &[i64t, i64t, i64t, ptr, i64t, i64t],
+            Some(i64t),
+        )?,
+        str_replace: mk(
+            module,
+            "kestrel_rt_str_replace",
+            &[i64t, i64t, i64t],
+            Some(i64t),
+        )?,
+        str_split: mk(
+            module,
+            "kestrel_rt_str_split",
+            &[i64t, i64t, ptr],
+            Some(i64t),
+        )?,
+        str_parse_int: mk(module, "kestrel_rt_str_parse_int", &[i64t, ptr], Some(i64t))?,
+        str_parse_float: mk(
+            module,
+            "kestrel_rt_str_parse_float",
+            &[i64t, ptr],
+            Some(types::F64),
+        )?,
         array_get: mk(
             module,
             "kestrel_rt_array_get",
@@ -1254,6 +1308,135 @@ fn define_function(
                 let call = builder.ins().call(f, &[v]);
                 stack.push(builder.inst_results(call)[0]);
                 tstack.push(Ty::Str);
+            }
+            Instr::StrLen => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.str_len, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
+            }
+            Instr::StrTrim => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.str_trim, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Str);
+            }
+            Instr::StrToUpper => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.str_to_upper, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Str);
+            }
+            Instr::StrToLower => {
+                let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.str_to_lower, builder.func);
+                let call = builder.ins().call(f, &[v]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Str);
+            }
+            Instr::StrContains => {
+                let (sub, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.str_contains, builder.func);
+                let call = builder.ins().call(f, &[h, sub]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Bool);
+            }
+            Instr::StrStartsWith => {
+                let (p, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.str_starts_with, builder.func);
+                let call = builder.ins().call(f, &[h, p]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Bool);
+            }
+            Instr::StrEndsWith => {
+                let (sf, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.str_ends_with, builder.func);
+                let call = builder.ins().call(f, &[h, sf]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Bool);
+            }
+            Instr::StrSubstr => {
+                let (count, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (start, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let local = module.declare_data_in_func(src_file_id, builder.func);
+                let fptr = builder.ins().symbol_value(ptr_type, local);
+                let flen = builder.ins().iconst(types::I64, src_file_len);
+                let lval = builder.ins().iconst(types::I64, line);
+                let f = module.declare_func_in_func(rt.str_substr, builder.func);
+                let call = builder.ins().call(f, &[h, start, count, fptr, flen, lval]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Str);
+            }
+            Instr::StrReplace => {
+                let (to, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (from, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.str_replace, builder.func);
+                let call = builder.ins().call(f, &[h, from, to]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Str);
+            }
+            Instr::StrSplit { err_slot } => {
+                let (sep, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.str_split, builder.func);
+                let call = builder.ins().call(f, &[h, sep, err_ptr]);
+                let arr_h = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(arr_h);
+                tstack.push(Ty::Heap);
+            }
+            Instr::StrParseInt { err_slot } => {
+                let (h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.str_parse_int, builder.func);
+                let call = builder.ins().call(f, &[h, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Int);
+            }
+            Instr::StrParseFloat { err_slot } => {
+                let (h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.str_parse_float, builder.func);
+                let call = builder.ins().call(f, &[h, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Float);
             }
             Instr::ArrayPush => {
                 let (val, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);

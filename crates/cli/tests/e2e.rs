@@ -1071,3 +1071,71 @@ q2: 9
 "
     );
 }
+
+#[test]
+fn e2e_m4_1_strings_and_malayalam() {
+    let src = r#"
+fun main() -> ! {
+    let ml = "നമസ്കാരം"
+    say(len(ml))
+    say(substr(ml, 0, 2))
+    say(len(trim("  മലയാളം  ")))
+    say(to_upper("hello"))
+    say(to_lower("WORLD"))
+    say(contains(ml, "മസ്"))
+    say(starts_with(ml, "നമ"))
+    say(ends_with(ml, "രം"))
+    say(replace("a-b-c", "-", "·"))
+
+    let parts = try split("ഒന്ന്,രണ്ട്,മൂന്ന്", ",")
+    say(len(parts))
+    say(parts[1])
+
+    let _bad = split("abc", "") catch err {
+        say("split-err: " + err)
+        return
+    }
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "\
+8
+നമ
+6
+HELLO
+world
+true
+true
+true
+a·b·c
+3
+രണ്ട്
+split-err: split separator cannot be empty
+"
+    );
+
+    let parse_src = r#"
+fun main() -> ! {
+    let n = try parse_int("  42 ")
+    let f = try parse_float("3.5")
+    say(str(n) + ":" + str(f))
+    say(parse_int("nope") or -1)
+    let _pf = parse_float("bad") catch err {
+        say(contains(err, "float"))
+        return
+    }
+}
+"#;
+    let (out, err, code, _) = run_ks(parse_src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "42:3.5\n-1\ntrue\n");
+
+    // substr out of range gives friendly error with file:line and exit 1
+    let (_, err, code, _) = run_ks("fun main() {\n    say(substr(\"നമസ്കാരം\", 5, 10))\n}\n");
+    assert_eq!(code, 1);
+    assert!(err.contains("substr(5, 10) out of range"), "stderr: {err}");
+    assert!(err.contains(":2"), "stderr: {err}");
+}
