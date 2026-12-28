@@ -1936,7 +1936,10 @@ impl Checker {
                     if t != Type::String {
                         return Err(diag(
                             args[0].span,
-                            format!("'http_get' expects a string URL, found {}", t.display_name()),
+                            format!(
+                                "'http_get' expects a string URL, found {}",
+                                t.display_name()
+                            ),
                             "Pass an `http://...` URL string.",
                         ));
                     }
