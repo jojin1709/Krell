@@ -904,9 +904,43 @@ unsafe fn read_utf8(ptr: i64, len: i64) -> String {
     String::from_utf8_lossy(slice).into_owned()
 }
 
+#[derive(Clone, Copy)]
+struct StackFrame {
+    func_ptr: i64,
+    func_len: i64,
+    file_ptr: i64,
+    file_len: i64,
+    line: i64,
+}
+
 thread_local! {
     static STORE: RefCell<Store> = RefCell::new(Store::new());
     static CALL_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CALL_STACK: RefCell<Vec<StackFrame>> = const { RefCell::new(Vec::new()) };
+}
+
+fn print_stack_trace() {
+    CALL_STACK.with(|st| {
+        let frames = st.borrow();
+        if frames.is_empty() {
+            return;
+        }
+        eprintln!("stack trace:");
+        const MAX_FRAMES: usize = 20;
+        let total = frames.len();
+        for f in frames.iter().rev().take(MAX_FRAMES) {
+            let func = unsafe { read_utf8(f.func_ptr, f.func_len) };
+            let file = unsafe { read_utf8(f.file_ptr, f.file_len) };
+            if func.is_empty() {
+                eprintln!("  at {file}:{}", f.line);
+            } else {
+                eprintln!("  at {func} ({file}:{})", f.line);
+            }
+        }
+        if total > MAX_FRAMES {
+            eprintln!("  ... ({} more frames)", total - MAX_FRAMES);
+        }
+    });
 }
 
 const MAX_CALL_DEPTH: usize = 100_000;
@@ -930,6 +964,7 @@ pub unsafe extern "C" fn kestrel_rt_call_enter(file_ptr: i64, file_len: i64, lin
         eprintln!(
             "runtime error at {file}:{line}: maximum call depth ({MAX_CALL_DEPTH}) exceeded (possible infinite recursion)"
         );
+        print_stack_trace();
         std::process::exit(1);
     }
     let step_err = with_store(|s| {
@@ -942,8 +977,34 @@ pub unsafe extern "C" fn kestrel_rt_call_enter(file_ptr: i64, file_len: i64, lin
     });
     if let Some(msg) = step_err {
         eprintln!("{msg}");
+        print_stack_trace();
         std::process::exit(1);
     }
+}
+
+/// Like `kestrel_rt_call_enter`, also pushing the static function name/file pointers
+/// for zero-allocation stack traces on runtime errors.
+///
+/// # Safety
+/// `func_ptr`/`file_ptr` must remain valid for the duration of the call (static rodata).
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_call_enter_named(
+    func_ptr: i64,
+    func_len: i64,
+    file_ptr: i64,
+    file_len: i64,
+    line: i64,
+) {
+    CALL_STACK.with(|st| {
+        st.borrow_mut().push(StackFrame {
+            func_ptr,
+            func_len,
+            file_ptr,
+            file_len,
+            line,
+        });
+    });
+    unsafe { kestrel_rt_call_enter(file_ptr, file_len, line) };
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -1065,6 +1126,9 @@ pub unsafe extern "C" fn kestrel_rt_step_check(file_ptr: i64, file_len: i64, lin
 #[no_mangle]
 pub extern "C" fn kestrel_rt_call_exit() {
     CALL_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
+    CALL_STACK.with(|st| {
+        st.borrow_mut().pop();
+    });
 }
 
 #[inline]
@@ -2160,6 +2224,7 @@ pub extern "C" fn kestrel_rt_panic_error(err_handle: i64) -> ! {
 pub unsafe extern "C" fn kestrel_rt_panic_div_zero(file_ptr: i64, file_len: i64, line: i64) -> ! {
     let file = unsafe { read_utf8(file_ptr, file_len) };
     eprintln!("{}", format_div_zero_error(&file, line));
+    print_stack_trace();
     std::process::exit(1);
 }
 
@@ -2169,6 +2234,7 @@ pub unsafe extern "C" fn kestrel_rt_panic_div_zero(file_ptr: i64, file_len: i64,
 pub unsafe extern "C" fn kestrel_rt_panic_overflow(file_ptr: i64, file_len: i64, line: i64) -> ! {
     let file = unsafe { read_utf8(file_ptr, file_len) };
     eprintln!("{}", format_overflow_error(&file, line));
+    print_stack_trace();
     std::process::exit(1);
 }
 
@@ -2184,6 +2250,7 @@ pub unsafe extern "C" fn kestrel_rt_panic_oob(
 ) -> ! {
     let file = unsafe { read_utf8(file_ptr, file_len) };
     eprintln!("{}", format_oob_error(&file, line, idx, len));
+    print_stack_trace();
     std::process::exit(1);
 }
 

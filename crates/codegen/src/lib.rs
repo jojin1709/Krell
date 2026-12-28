@@ -104,7 +104,7 @@ struct RtFuncs {
     json_set: FuncId,
     json_push: FuncId,
     run_entry: FuncId,
-    call_enter: FuncId,
+    call_enter_named: FuncId,
     call_exit: FuncId,
     limit_push: FuncId,
     limit_pop: FuncId,
@@ -582,7 +582,12 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         )?,
         json_push: mk(module, "kestrel_rt_json_push", &[i64t, i64t, ptr], None)?,
         run_entry: mk(module, "kestrel_rt_run_entry", &[ptr], None)?,
-        call_enter: mk(module, "kestrel_rt_call_enter", &[ptr, i64t, i64t], None)?,
+        call_enter_named: mk(
+            module,
+            "kestrel_rt_call_enter_named",
+            &[ptr, i64t, ptr, i64t, i64t],
+            None,
+        )?,
         call_exit: mk(module, "kestrel_rt_call_exit", &[], None)?,
         limit_push: mk(
             module,
@@ -952,15 +957,30 @@ fn define_function(
         None
     };
 
-    // Guard against unbounded recursion with a friendly runtime error (exit 1).
+    // Guard against unbounded recursion and record call frame for stack traces.
     {
+        let mut dd = DataDescription::new();
+        dd.define(f.name.as_bytes().to_vec().into_boxed_slice());
+        let sym = format!("__kestrel_trace_fn_{}", f.name);
+        let name_id = module
+            .declare_data(&sym, Linkage::Local, false, false)
+            .map_err(|e| format!("declare trace fn data {sym}: {e}"))?;
+        module
+            .define_data(name_id, &dd)
+            .map_err(|e| format!("define trace fn data {sym}: {e}"))?;
+        let fn_local = module.declare_data_in_func(name_id, builder.func);
+        let nptr = builder.ins().symbol_value(ptr_type, fn_local);
+        let nlen = builder.ins().iconst(types::I64, f.name.len() as i64);
+
         let first_line = f.lines.first().copied().unwrap_or(1) as i64;
         let local = module.declare_data_in_func(src_file_id, builder.func);
         let fptr = builder.ins().symbol_value(ptr_type, local);
         let flen = builder.ins().iconst(types::I64, src_file_len);
         let lval = builder.ins().iconst(types::I64, first_line);
-        let enter_fn = module.declare_func_in_func(rt.call_enter, builder.func);
-        builder.ins().call(enter_fn, &[fptr, flen, lval]);
+        let enter_fn = module.declare_func_in_func(rt.call_enter_named, builder.func);
+        builder
+            .ins()
+            .call(enter_fn, &[nptr, nlen, fptr, flen, lval]);
     }
     if let Some(lim) = f.limit {
         let mut dd = DataDescription::new();

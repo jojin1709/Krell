@@ -1840,3 +1840,29 @@ fn e2e_m8_kestrel_fmt_and_check() {
 
     let _ = fs::remove_file(&file);
 }
+
+#[test]
+fn e2e_m8_runtime_stack_trace() {
+    let src = r#"
+fun divide(a: int, b: int) -> int {
+    return a / b
+}
+fun calc(x: int) -> int {
+    return divide(x, 0)
+}
+fun main() {
+    say(calc(10))
+}
+"#;
+    let (_, err, code, _) = run_ks(src);
+    assert_eq!(code, 1, "expected exit code 1, stderr: {err}");
+    assert!(err.contains("division by zero"), "stderr: {err}");
+    assert!(err.contains("stack trace:"), "stderr: {err}");
+    let p_div = err.find("at divide").expect("missing divide frame");
+    let p_calc = err.find("at calc").expect("missing calc frame");
+    let p_main = err.find("at main").expect("missing main frame");
+    assert!(
+        p_div < p_calc && p_calc < p_main,
+        "wrong trace order:\n{err}"
+    );
+}
