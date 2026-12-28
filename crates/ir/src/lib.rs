@@ -322,8 +322,6 @@ struct Lowerer {
     scopes: Vec<HashMap<String, usize>>,
     scope_heap_slots: Vec<Vec<usize>>,
     loop_stack: Vec<LoopCtx>,
-    /// Keyed by local variable slot ID (never name) so inner shadowing cannot corrupt outer slots.
-    known_strings: HashMap<usize, Option<usize>>,
     types: HashMap<usize, ValType>,
     func_ret: HashMap<String, ValType>,
     func_fallible: HashMap<String, bool>,
@@ -347,7 +345,6 @@ impl Lowerer {
             scopes: vec![HashMap::new()],
             scope_heap_slots: vec![Vec::new()],
             loop_stack: Vec::new(),
-            known_strings: HashMap::new(),
             types: HashMap::new(),
             func_ret: HashMap::new(),
             func_fallible: HashMap::new(),
@@ -532,7 +529,6 @@ impl Lowerer {
         self.scope_heap_slots.clear();
         self.scope_heap_slots.push(Vec::new());
         self.loop_stack.clear();
-        self.known_strings.clear();
         self.types.clear();
         self.instrs.clear();
         self.lines.clear();
@@ -552,7 +548,6 @@ impl Lowerer {
             let is_heap = vt.is_heap();
             let slot = self.fresh_slot(vt.clone());
             self.declare_name(name.clone(), slot, is_heap);
-            self.known_strings.insert(slot, None);
             params.push(slot);
             param_types.push(vt);
         }
@@ -631,13 +626,12 @@ impl Lowerer {
                     Some(tn) => Some(self.resolve_type(tn)?),
                     None => None,
                 };
-                let (known, inferred_ty) = self.lower_expr_expect(expr, expected.as_ref())?;
+                let (_known, inferred_ty) = self.lower_expr_expect(expr, expected.as_ref())?;
                 let vt = expected.or(inferred_ty).unwrap_or(ValType::Int);
                 let is_heap = vt.is_heap();
                 let slot = self.fresh_slot(vt);
                 self.declare_name(name.clone(), slot, is_heap);
                 self.emit(Instr::SetVar(slot));
-                self.known_strings.insert(slot, known);
                 Ok(())
             }
             StmtKind::Assign { name, expr } => {
@@ -645,9 +639,8 @@ impl Lowerer {
                     .lookup_name(name)
                     .ok_or_else(|| format!("internal error: unknown variable '{}'", name))?;
                 let expected = self.types.get(&slot).cloned();
-                let (known, _ty) = self.lower_expr_expect(expr, expected.as_ref())?;
+                let (_known, _ty) = self.lower_expr_expect(expr, expected.as_ref())?;
                 self.emit(Instr::SetVar(slot));
-                self.known_strings.insert(slot, known);
                 Ok(())
             }
             StmtKind::AssignPath { target, expr } => match &target.kind {
@@ -726,11 +719,9 @@ impl Lowerer {
                     let end = self.current();
                     self.patch(jump_to_else, end);
                 }
-                self.invalidate_known();
                 Ok(())
             }
             StmtKind::While { cond, body } => {
-                self.invalidate_known();
                 let start = self.current();
                 self.lower_expr_expect(cond, None)?;
                 let jump_out = self.current();
@@ -757,7 +748,6 @@ impl Lowerer {
                         self.patch(j, end);
                     }
                 }
-                self.invalidate_known();
                 Ok(())
             }
             StmtKind::ForIn {
@@ -817,7 +807,6 @@ impl Lowerer {
                     elem_kind: elem_ty.val_kind(),
                 });
                 self.emit(Instr::SetVar(x_slot));
-                self.known_strings.insert(x_slot, None);
 
                 for st in body {
                     self.lower_stmt(st)?;
@@ -842,7 +831,6 @@ impl Lowerer {
                     }
                 }
                 self.emit(Instr::ReleaseVar(arr_slot));
-                self.invalidate_known();
                 Ok(())
             }
             StmtKind::Break => {
@@ -950,9 +938,8 @@ impl Lowerer {
                     .lookup_name(name)
                     .ok_or_else(|| format!("internal error: unknown variable '{}'", name))?;
                 self.emit(Instr::GetVar(slot));
-                let known = self.known_strings.get(&slot).cloned().flatten();
                 let ty = self.types.get(&slot).cloned();
-                Ok((known, ty))
+                Ok((None, ty))
             }
             ExprKind::StructLit { name, fields } => {
                 let &struct_id = self
@@ -1076,18 +1063,6 @@ impl Lowerer {
                 Ok((None, ty))
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                // String concat folding when both sides are known.
-                if *op == BinOp::Add {
-                    let left_known = self.expr_known_string(lhs);
-                    let right_known = self.expr_known_string(rhs);
-                    if let (Some(lk), Some(rk)) = (left_known, right_known) {
-                        let joined = format!("{}{}", lk, rk);
-                        let idx = self.intern(&joined);
-                        self.emit(Instr::PushStr(idx));
-                        return Ok((Some(idx), Some(ValType::Str)));
-                    }
-                }
-
                 if *op == BinOp::And {
                     let res_slot = self.fresh_slot(ValType::Bool);
                     self.lower_expr_expect(lhs, Some(&ValType::Bool))?;
@@ -1126,11 +1101,9 @@ impl Lowerer {
                 }
 
                 let (_lk, lty) = self.lower_expr_expect(lhs, None)?;
-                let (_rk, _rty) = self.lower_expr_expect(rhs, None)?;
+                let (_rk, rty) = self.lower_expr_expect(rhs, None)?;
 
-                let is_string = lty == Some(ValType::Str)
-                    || self.is_string_expr(lhs)
-                    || self.is_string_expr(rhs);
+                let is_string = lty == Some(ValType::Str) || rty == Some(ValType::Str);
                 if *op == BinOp::Add && is_string {
                     self.emit(Instr::Concat);
                     return Ok((None, Some(ValType::Str)));
@@ -1463,7 +1436,6 @@ impl Lowerer {
                 self.declare_name(err_name.clone(), err_var_slot, true);
                 self.emit(Instr::TakeErr(err_slot));
                 self.emit(Instr::SetVar(err_var_slot));
-                self.known_strings.insert(err_var_slot, None);
                 for st in body {
                     self.lower_stmt(st)?;
                 }
@@ -1625,44 +1597,6 @@ impl Lowerer {
         });
         let ret = self.func_ret.get(name).cloned().unwrap_or(ValType::Void);
         Ok((err_slot, ret))
-    }
-
-    fn expr_known_string(&self, e: &Expr) -> Option<String> {
-        match &e.kind {
-            ExprKind::Str(s) => Some(s.clone()),
-            ExprKind::Var(name) => {
-                let slot = self.lookup_name(name)?;
-                let idx = self.known_strings.get(&slot).cloned().flatten()?;
-                self.string_table.get(idx).cloned()
-            }
-            ExprKind::Binary { op, lhs, rhs } if *op == BinOp::Add => {
-                let l = self.expr_known_string(lhs)?;
-                let r = self.expr_known_string(rhs)?;
-                Some(format!("{}{}", l, r))
-            }
-            _ => None,
-        }
-    }
-
-    fn is_string_expr(&self, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Str(_) => true,
-            ExprKind::Var(name) => self
-                .lookup_name(name)
-                .and_then(|slot| self.known_strings.get(&slot).cloned().flatten())
-                .is_some(),
-            ExprKind::Binary { op, lhs, rhs } if *op == BinOp::Add => {
-                self.is_string_expr(lhs) || self.is_string_expr(rhs)
-            }
-            ExprKind::Call { .. } => false,
-            _ => false,
-        }
-    }
-
-    fn invalidate_known(&mut self) {
-        for v in self.known_strings.values_mut() {
-            *v = None;
-        }
     }
 }
 

@@ -35,13 +35,12 @@ fn lowers_if_and_while() {
 }
 
 #[test]
-fn concat_folded_when_both_known() {
+fn concat_emitted_without_constant_folding() {
     let p = lower_src("fun main() { let a = \"Hello, \" let b = \"Jojin\" say(a + b) }");
-    // should have folded to "Hello, Jojin"
-    assert!(p.string_table.iter().any(|s| s == "Hello, Jojin"));
+    assert!(p.string_table.iter().any(|s| s == "Hello, "));
+    assert!(p.string_table.iter().any(|s| s == "Jojin"));
     let main = p.functions.iter().find(|f| f.name == "main").unwrap();
-    // no Concat instruction needed
-    assert!(!main.instrs.iter().any(|i| matches!(i, Instr::Concat)));
+    assert!(main.instrs.iter().any(|i| matches!(i, Instr::Concat)));
 }
 
 #[test]
