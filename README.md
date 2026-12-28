@@ -123,7 +123,7 @@ Nested `@limit` and `@allow` scopes are **tighten-only** (inner functions cannot
 
 ### Use Kestrel (no Rust, MinGW, or Visual Studio needed)
 
-Download **`kestrel-windows-x86_64.zip`** (and optional `.sha256` checksum) from the **[`v0.1.1` pre-release](https://github.com/jojin1709/kestrel/releases/tag/v0.1.1)** and unzip it — nothing else to install:
+Download **`kestrel-windows-x86_64.zip`** (and optional `.sha256` checksum) from the **[`v0.2.0` pre-release](https://github.com/jojin1709/kestrel/releases/tag/v0.2.0)** and unzip it — nothing else to install:
 
 ```powershell
 .\kestrel.exe --version
@@ -164,7 +164,7 @@ cargo run -p cli -- run examples/config.ks
 | `kestrel check [--json] <file>` | Lex, parse, load imports, and type-check a file without emitting an executable. |
 | `kestrel build [-o <path>] <file>` | Compile to native object code, link `<name>.exe` (or `<path>`), and copy `kestrel_runtime.dll` next to it (when using the bundled toolchain). |
 | `kestrel run <file>` | Build and execute the resulting native executable (`KESTREL_CHECK_LEAKS=1` checks zero live heap objects; `KESTREL_REPORT_PEAK_MEM=1` prints peak working set MB). |
-| `kestrel version` / `--version` | Print the Kestrel version (`kestrel 0.1.1`). |
+| `kestrel version` / `--version` | Print the Kestrel version (`kestrel 0.2.0`). |
 
 ---
 

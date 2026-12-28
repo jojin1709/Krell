@@ -160,7 +160,7 @@ jobs:
           $ver1 = & $kestrel --version
           $ver2 = & $kestrel version
           Write-Host "Version flags: '$ver1' / '$ver2'"
-          if ($ver1 -ne "kestrel 0.1.1" -or $ver2 -ne "kestrel 0.1.1") {
+          if ($ver1 -ne "kestrel 0.2.0" -or $ver2 -ne "kestrel 0.2.0") {
             throw "Unexpected version output: '$ver1' / '$ver2'"
           }
 

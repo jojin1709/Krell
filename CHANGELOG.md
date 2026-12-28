@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+---
+
+## [0.2.0] — 2026-12-28
+
 ### Added
 - **Milestone 5 — Resource Contracts (Stage 5.1):**
   - `@limit(memory: ..., steps: ...)` annotations on functions with binary size literals (`B`/`KB`/`MB`/`GB`) and underscore-separated integers (`1_000_000`).

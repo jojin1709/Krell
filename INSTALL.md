@@ -1,4 +1,4 @@
-# Installing Kestrel (v0.1.1) on Windows
+# Installing Kestrel (v0.2.0) on Windows
 
 You do **not** need Rust, Visual Studio, MinGW, or any extra installer to use Kestrel.
 
@@ -23,7 +23,7 @@ Open PowerShell or Command Prompt in that folder and run:
 You should see:
 
 ```text
-kestrel 0.1.1
+kestrel 0.2.0
 ```
 
 ## 3. Run your first program
