@@ -254,7 +254,7 @@ jobs:
           Write-Host "dumpbin audit PASSED: zero non-Windows DLL dependencies!"
 
           # Verify deep recursion exits with code 1 and a friendly message (no raw stack overflow).
-          $recFile = "_deep_rec.ks"
+          $recFile = Join-Path $outDir "_deep_rec.ks"
           "fun boom(n: int) -> int {`n    return boom(n + 1) + 1`n}`nfun main() {`n    say(boom(0))`n}`n" | Set-Content -Path $recFile -Encoding ascii
           $recOut = & $kestrel run $recFile 2>&1
           $recCode = $LASTEXITCODE
