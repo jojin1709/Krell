@@ -523,7 +523,7 @@
             <ul class="roadmap-list">
               <li><span>Milestones 1–3: core, structs, arrays, maps, errors, modules</span><span class="status-pill status-done">Done</span></li>
               <li><span>Milestone 4: strings, math, file I/O, input &amp; JSON</span><span class="status-pill status-done">Done</span></li>
-              <li><span>Standalone Windows zip (<code>lld-link.exe</code> + runtime DLL)</span><span class="status-pill status-planned">CI only</span></li>
+              <li><span>Standalone Windows zip (<code>v0.1.0</code> pre-release)</span><span class="status-pill status-done">Released</span></li>
               <li><span>Cycle collection / weak refs &amp; Resource Contracts</span><span class="status-pill status-planned">Planned</span></li>
               <li><span>Web &amp; AI features</span><span class="status-pill status-planned">Planned</span></li>
               <li><span>Linux / macOS &amp; LSP / formatter</span><span class="status-pill status-planned">Planned</span></li>
@@ -533,7 +533,7 @@
           <div class="roadmap-col reveal">
             <h3>Known Limits</h3>
             <ul class="limits-list">
-              <li><strong>No GitHub Release yet:</strong> the standalone Windows zip is built and tested in CI only — build from source below for now.</li>
+              <li><strong>Pre-release available:</strong> download <code>kestrel-windows-x86_64.zip</code> from <a href="https://github.com/jojin1709/kestrel/releases/tag/v0.1.0" target="_blank" rel="noopener noreferrer">v0.1.0 pre-release</a> (Windows <code>x86_64</code>, no Rust/MinGW/VS needed).</li>
               <li><strong>Windows <code>x86_64</code> only:</strong> runtime is single-threaded (<code>thread_local! RefCell&lt;Store&gt;</code>).</li>
               <li><strong>Reference cycles:</strong> pure reference counting frees acyclic data immediately; deliberate struct/array cycles stay live until exit. <code>say()</code> prints <code>&lt;cycle&gt;</code> safely.</li>
               <li><strong>Recursion limit:</strong> calls deeper than <code>1024</code> frames exit cleanly with code <code>1</code> and a friendly runtime error.</li>
@@ -558,9 +558,9 @@
               <code>windows-latest</code> MSVC).
             </p>
             <div class="honest-note">
-              <strong>Download not released yet:</strong> the standalone Windows zip
-              (no Rust, MinGW, or Visual Studio needed) is built and verified in CI only.
-              Use the commands on the right to build and run from source today.
+              <strong>Download available:</strong> grab the standalone Windows zip from the
+              <a href="https://github.com/jojin1709/kestrel/releases/tag/v0.1.0" target="_blank" rel="noopener noreferrer"><strong>v0.1.0 pre-release</strong></a>
+              (no Rust, MinGW, or Visual Studio needed), or build from source on the right.
             </div>
           </div>
 

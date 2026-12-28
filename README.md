@@ -105,9 +105,7 @@ More examples: [`examples/structs.ks`](examples/structs.ks), [`examples/arrays.k
 
 ### Use Kestrel (no Rust, MinGW, or Visual Studio needed)
 
-> **Not released yet.** The `v0.1.0` standalone release zip (`kestrel-windows-x86_64.zip`) is currently built and tested in CI only — no GitHub Release has been published yet.
-
-Once released, download and unzip `kestrel-windows-x86_64.zip` (nothing else to install):
+Download **`kestrel-windows-x86_64.zip`** (and optional `.sha256` checksum) from the **[`v0.1.0` pre-release](https://github.com/jojin1709/kestrel/releases/tag/v0.1.0)** and unzip it — nothing else to install:
 
 ```powershell
 .\kestrel.exe --version
