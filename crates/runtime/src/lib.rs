@@ -552,6 +552,72 @@ pub extern "C" fn kestrel_rt_live_count() -> i64 {
     with_store(|s| s.live_count() as i64)
 }
 
+#[cfg(windows)]
+#[repr(C)]
+struct ProcessMemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+}
+
+#[cfg(windows)]
+extern "system" {
+    fn GetCurrentProcess() -> isize;
+    fn K32GetProcessMemoryInfo(
+        process: isize,
+        ppsmem_counters: *mut ProcessMemoryCounters,
+        cb: u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+fn report_peak_mem() {
+    let mut pmc = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+    };
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) };
+    if ok != 0 {
+        let mb = pmc.peak_working_set_size as f64 / (1024.0 * 1024.0);
+        eprintln!("peak working set: {:.2} MB", mb);
+    }
+}
+
+#[cfg(not(windows))]
+fn report_peak_mem() {}
+
+/// Run post-`main` runtime hooks (peak memory report & leak check) and exit cleanly.
+/// Called by the standalone PE entry point (`kestrel_main_crt`) linked with `lld-link`.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_finish() -> ! {
+    if std::env::var_os("KESTREL_REPORT_PEAK_MEM").is_some_and(|v| v == "1") {
+        report_peak_mem();
+    }
+    if std::env::var_os("KESTREL_CHECK_LEAKS").is_some_and(|v| v == "1") {
+        let live = with_store(|s| s.live_count());
+        if live != 0 {
+            eprintln!("leak detected: {} live heap object(s) at exit", live);
+            std::process::exit(2);
+        }
+    }
+    std::process::exit(0);
+}
+
 #[no_mangle]
 pub extern "C" fn kestrel_rt_str_retain(h: i64) {
     kestrel_rt_retain(h);

@@ -93,6 +93,7 @@ struct RtFuncs {
     json_as_bool: FuncId,
     json_set: FuncId,
     json_push: FuncId,
+    finish: FuncId,
     map_new: FuncId,
     map_set_init: FuncId,
     map_set: FuncId,
@@ -318,6 +319,9 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
         entry_id,
         frontend_config,
     )?;
+
+    // Standalone PE entry point (used when linked with lld-link without a C runtime).
+    define_crt_entry(&mut module, &rt, entry_id, frontend_config)?;
 
     let product = module.finish();
     product.emit().map_err(|e| format!("emit: {e}"))
@@ -545,6 +549,7 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
             None,
         )?,
         json_push: mk(module, "kestrel_rt_json_push", &[i64t, i64t, ptr], None)?,
+        finish: mk(module, "kestrel_rt_finish", &[], None)?,
         array_get: mk(
             module,
             "kestrel_rt_array_get",
@@ -711,6 +716,40 @@ fn define_entry(
     module
         .define_function(entry_id, &mut ctx)
         .map_err(|e| format!("define entry: {e}"))?;
+    module.clear_context(&mut ctx);
+    Ok(())
+}
+
+fn define_crt_entry(
+    module: &mut ObjectModule,
+    rt: &RtFuncs,
+    entry_id: FuncId,
+    frontend_config: cranelift_codegen::isa::TargetFrontendConfig,
+) -> Result<(), String> {
+    let mut sig = module.make_signature();
+    sig.call_conv = CallConv::WindowsFastcall;
+    let crt_id = module
+        .declare_function("kestrel_main_crt", Linkage::Export, &sig)
+        .map_err(|e| format!("declare kestrel_main_crt: {e}"))?;
+
+    let mut ctx = module.make_context();
+    ctx.func.signature = sig;
+    let mut fb_ctx = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
+    let block = builder.create_block();
+    builder.switch_to_block(block);
+    builder.seal_block(block);
+
+    let entry_fn = module.declare_func_in_func(entry_id, builder.func);
+    builder.ins().call(entry_fn, &[]);
+    let finish_fn = module.declare_func_in_func(rt.finish, builder.func);
+    builder.ins().call(finish_fn, &[]);
+    builder.ins().return_(&[]);
+    builder.finalize(frontend_config);
+
+    module
+        .define_function(crt_id, &mut ctx)
+        .map_err(|e| format!("define kestrel_main_crt: {e}"))?;
     module.clear_context(&mut ctx);
     Ok(())
 }

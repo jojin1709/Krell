@@ -36,3 +36,110 @@ jobs:
           cargo run -p cli -- run examples/hello.ks
           cargo run -p cli -- run examples/structs.ks
           cargo run -p cli -- run examples/arrays.ks
+
+  package-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release CLI and runtime DLL
+        run: |
+          cargo build --release -p runtime
+          cargo build --release -p cli
+
+      - name: Download pinned LLVM 19.1.7 lld-link.exe
+        shell: pwsh
+        run: |
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/clang+llvm-19.1.7-x86_64-pc-windows-msvc.tar.xz"
+          New-Item -ItemType Directory -Force -Path dist/kestrel/tools, dist/kestrel/lib, _llvm | Out-Null
+          curl.exe -fsSL $url -o _llvm/llvm.tar.xz
+          tar.exe -xf _llvm/llvm.tar.xz -C _llvm --strip-components=2 "clang+llvm-19.1.7-x86_64-pc-windows-msvc/bin/lld-link.exe"
+          Copy-Item _llvm/lld-link.exe dist/kestrel/tools/lld-link.exe -Force
+          Remove-Item -Recurse -Force _llvm
+
+      - name: Assemble release zip
+        shell: pwsh
+        run: |
+          Copy-Item target/release/cli.exe dist/kestrel/kestrel.exe -Force
+          Copy-Item target/release/kestrel_runtime.dll dist/kestrel/lib/kestrel_runtime.dll -Force
+          Copy-Item target/release/kestrel_runtime.dll.lib dist/kestrel/lib/kestrel_runtime.dll.lib -Force
+          Copy-Item -Recurse LICENSES dist/kestrel/LICENSES
+          Copy-Item packaging/windows/MANIFEST.md dist/kestrel/MANIFEST.md -Force
+          Copy-Item README.md dist/kestrel/README.md -Force
+          Compress-Archive -Path dist/kestrel/* -DestinationPath kestrel-windows-x86_64.zip -Force
+          Get-Item kestrel-windows-x86_64.zip | Select-Object Name, Length
+
+      - name: Upload release zip artifact (no GitHub Release published)
+        uses: actions/upload-artifact@v4
+        with:
+          name: kestrel-windows-x86_64
+          path: kestrel-windows-x86_64.zip
+
+  test-release-zip:
+    needs: package-windows
+    runs-on: windows-latest
+    steps:
+      - name: Checkout examples only
+        uses: actions/checkout@v4
+
+      - name: Download release zip artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kestrel-windows-x86_64
+          path: _dist
+
+      - name: Test zip on clean PATH (no Rust, MinGW, or Visual Studio tools)
+        shell: pwsh
+        env:
+          KESTREL_CHECK_LEAKS: "1"
+        run: |
+          Expand-Archive -Path _dist/kestrel-windows-x86_64.zip -DestinationPath _kestrel -Force
+          # Keep only minimal Windows system dirs on PATH (strip Rust, Cargo, MinGW, VS, LLVM).
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($tool in @("rustc", "cargo", "gcc", "cl", "link", "lld-link")) {
+            if (Get-Command $tool -ErrorAction SilentlyContinue) {
+              throw "Expected $tool to NOT be on PATH!"
+            }
+          }
+          $kestrel = (Resolve-Path "_kestrel/kestrel.exe").Path
+          $examples = @(
+            "examples/hello.ks",
+            "examples/structs.ks",
+            "examples/arrays.ks",
+            "examples/maps.ks",
+            "examples/modules/main.ks",
+            "examples/todo/main.ks",
+            "examples/config.ks"
+          )
+          $outDir = "_out"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $idx = 0
+          foreach ($ex in $examples) {
+            $idx++
+            Write-Host "=== run $ex ==="
+            & $kestrel run $ex
+            if ($LASTEXITCODE -ne 0) { throw "kestrel run failed for $ex" }
+            $exeOut = Join-Path $outDir "ex_$idx.exe"
+            Write-Host "=== build $ex -o $exeOut ==="
+            $buildOut = & $kestrel build $ex -o $exeOut
+            Write-Host $buildOut
+            if ($LASTEXITCODE -ne 0) { throw "kestrel build failed for $ex" }
+            if (-not ($buildOut -match "Copied kestrel_runtime\.dll")) {
+              throw "Expected kestrel build to report copying kestrel_runtime.dll"
+            }
+            if (-not (Test-Path (Join-Path $outDir "kestrel_runtime.dll"))) {
+              throw "Expected kestrel_runtime.dll next to $exeOut"
+            }
+            & $exeOut
+            if ($LASTEXITCODE -ne 0) { throw "built exe failed for $ex" }
+          }
+          # Verify release build refuses to fall back to rustc when bundled tools are missing.
+          New-Item -ItemType Directory -Force -Path _broken | Out-Null
+          Copy-Item _kestrel/kestrel.exe _broken/kestrel.exe -Force
+          $brokenOut = & "_broken/kestrel.exe" build examples/hello.ks 2>&1
+          if ($LASTEXITCODE -eq 0) { throw "Expected broken release build to fail without falling back to rustc" }
+          Write-Host "Verified no rustc fallback: $brokenOut"

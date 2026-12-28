@@ -306,6 +306,7 @@ fn find_runtime_lib() -> Result<PathBuf, String> {
     Err("could not find the Kestrel runtime library (kestrel_runtime.lib). Try building the project with `cargo build -p runtime` first.".to_string())
 }
 
+#[cfg(debug_assertions)]
 fn ensure_runtime_built() -> Result<PathBuf, String> {
     if let Ok(p) = find_runtime_lib() {
         return Ok(p);
@@ -321,6 +322,7 @@ fn ensure_runtime_built() -> Result<PathBuf, String> {
     find_runtime_lib()
 }
 
+#[cfg(any(debug_assertions, test))]
 fn linker_extra_args(is_gnu: bool) -> &'static [&'static str] {
     if is_gnu {
         &[
@@ -334,8 +336,81 @@ fn linker_extra_args(is_gnu: bool) -> &'static [&'static str] {
     }
 }
 
-fn link_exe(obj_path: &Path, exe_path: &Path) -> Result<(), String> {
-    let runtime = ensure_runtime_built()?;
+fn bundled_layout() -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let exe = std::env::current_exe().ok()?;
+    let root = exe.parent()?;
+    let lld = root.join("tools").join("lld-link.exe");
+    let dll = root.join("lib").join("kestrel_runtime.dll");
+    let imp = root.join("lib").join("kestrel_runtime.dll.lib");
+    if lld.exists() && dll.exists() && imp.exists() {
+        Some((lld, dll, imp))
+    } else {
+        None
+    }
+}
+
+fn link_with_lld(
+    lld: &Path,
+    dll: &Path,
+    imp: &Path,
+    obj_path: &Path,
+    exe_path: &Path,
+) -> Result<PathBuf, String> {
+    let output = Command::new(lld)
+        .arg("/nologo")
+        .arg("/subsystem:console")
+        .arg("/entry:kestrel_main_crt")
+        .arg(format!("/out:{}", exe_path.display()))
+        .arg(obj_path)
+        .arg(imp)
+        .output()
+        .map_err(|e| format!("failed to run bundled lld-link ({}): {e}", lld.display()))?;
+    if !output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("linking failed (lld-link):\n{stdout}{stderr}"));
+    }
+
+    let out_dir = exe_path.parent().unwrap_or_else(|| Path::new("."));
+    let dest_dll = out_dir.join("kestrel_runtime.dll");
+    if dest_dll != dll {
+        fs::copy(dll, &dest_dll).map_err(|e| {
+            format!(
+                "linked executable, but failed to copy kestrel_runtime.dll to {}: {e}",
+                dest_dll.display()
+            )
+        })?;
+    }
+    Ok(dest_dll)
+}
+
+fn link_exe(obj_path: &Path, exe_path: &Path) -> Result<Option<PathBuf>, String> {
+    if let Some((lld, dll, imp)) = bundled_layout() {
+        let copied = link_with_lld(&lld, &dll, &imp, obj_path, exe_path)?;
+        return Ok(Some(copied));
+    }
+
+    #[cfg(not(debug_assertions))]
+    {
+        let root = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.display().to_string()))
+            .unwrap_or_else(|| "<kestrel dir>".to_string());
+        return Err(format!(
+            "bundled toolchain missing under {root}: expected tools\\lld-link.exe, lib\\kestrel_runtime.dll, and lib\\kestrel_runtime.dll.lib (release builds do not fall back to rustc)"
+        ));
+    }
+
+    #[cfg(debug_assertions)]
+    {
+        let runtime = ensure_runtime_built()?;
+        link_with_rustc_dev(obj_path, exe_path, &runtime)?;
+        Ok(None)
+    }
+}
+
+#[cfg(debug_assertions)]
+fn link_with_rustc_dev(obj_path: &Path, exe_path: &Path, runtime: &Path) -> Result<(), String> {
     let _runtime_dir = runtime
         .parent()
         .ok_or_else(|| "runtime library path has no parent".to_string())?;
@@ -444,7 +519,11 @@ fn main() {
     Ok(())
 }
 
-fn build_exe(path: &str, source: &str, output: Option<&Path>) -> Result<PathBuf, Diag> {
+fn build_exe(
+    path: &str,
+    source: &str,
+    output: Option<&Path>,
+) -> Result<(PathBuf, Option<PathBuf>), Diag> {
     let obj_bytes = compile_to_object(path, source)?;
 
     let src_path = PathBuf::from(path);
@@ -474,18 +553,18 @@ fn build_exe(path: &str, source: &str, output: Option<&Path>) -> Result<PathBuf,
         help: "Check that the output directory is writable.".to_string(),
     })?;
 
-    link_exe(&obj_path, &exe_path).map_err(|msg| Diag {
+    let copied_dll = link_exe(&obj_path, &exe_path).map_err(|msg| Diag {
         file: path.to_string(),
         line: 1,
         col: 1,
         message: msg,
-        help: "Make sure Rust (rustc) and the MSVC toolchain are installed. The runtime must be built first (`cargo build -p runtime`).".to_string(),
+        help: "Make sure the bundled tools\\lld-link.exe and lib\\kestrel_runtime.* files are present next to kestrel.exe.".to_string(),
     })?;
 
     // Clean up object file.
     let _ = fs::remove_file(&obj_path);
 
-    Ok(exe_path)
+    Ok((exe_path, copied_dll))
 }
 
 fn cmd_build(path: &str, output: Option<&str>) -> Result<PathBuf, String> {
@@ -493,11 +572,14 @@ fn cmd_build(path: &str, output: Option<&str>) -> Result<PathBuf, String> {
         emit_pretty(&d, None);
         "build failed".to_string()
     })?;
-    let exe = build_exe(path, &source, output.map(Path::new)).map_err(|d| {
+    let (exe, copied_dll) = build_exe(path, &source, output.map(Path::new)).map_err(|d| {
         emit_pretty(&d, Some(&source));
         "build failed".to_string()
     })?;
     println!("Built {} — nice!", exe.display());
+    if let Some(dll) = copied_dll {
+        println!("Copied kestrel_runtime.dll to {}", dll.display());
+    }
     Ok(exe)
 }
 
@@ -509,7 +591,7 @@ fn cmd_run(path: &str) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let exe = match build_exe(path, &source, None) {
+    let (exe, _copied_dll) = match build_exe(path, &source, None) {
         Ok(p) => p,
         Err(d) => {
             emit_pretty(&d, Some(&source));
