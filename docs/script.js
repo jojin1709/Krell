@@ -1,5 +1,6 @@
 (() => {
   "use strict";
+  document.documentElement.classList.add("js");
 
   // Sticky navbar hairline on scroll
   const header = document.getElementById("site-header");

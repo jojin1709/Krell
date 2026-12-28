@@ -14,7 +14,10 @@
     content="Compiles straight to native Windows x86_64 executables via Cranelift. Explicit refcounting, zero-allocation error handling, structs, arrays, maps, and modules."
   />
   <meta property="og:type" content="website" />
+  <meta property="og:image" content="https://jojin1709.github.io/kestrel/assets/hero-landscape.jpg" />
+  <meta property="og:url" content="https://jojin1709.github.io/kestrel/" />
   <link rel="icon" type="image/svg+xml" href="assets/emblem.svg" />
+  <noscript><style>.code-panel[hidden] { display: block !important; }</style></noscript>
 
   <!-- Editorial Typography -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -50,8 +53,9 @@
 
       <nav class="nav-links" id="nav-links" aria-label="Primary navigation">
         <a href="#examples">Examples</a>
-        <a href="#principles">Design</a>
+        <a href="#stdlib">Stdlib</a>
         <a href="#architecture">Architecture</a>
+        <a href="#roadmap">Roadmap</a>
         <a href="#quickstart">Quick Start</a>
         <a
           href="https://github.com/jojin1709/kestrel"
@@ -74,7 +78,7 @@
       <div class="container hero-content">
         <div class="hero-status reveal">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>Milestone 3 Complete · 87 tests passing on Windows MSVC CI</span>
+          <span>Milestone 4 Complete · 98 tests passing on Windows MSVC CI</span>
         </div>
 
         <h1 class="hero-title reveal">Native speed,<br /><em>calm syntax.</em></h1>
@@ -140,6 +144,7 @@
               <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-errors" id="tab-errors" data-tab="errors">errors.ks</button>
               <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-maps" id="tab-maps" data-tab="maps">maps.ks</button>
               <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-modules" id="tab-modules" data-tab="modules">modules.ks</button>
+              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-json" id="tab-json" data-tab="json">json.ks</button>
             </div>
             <button class="copy-btn" type="button" id="code-copy-btn" aria-label="Copy current code example">
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
@@ -302,6 +307,26 @@
                 <code>20 &nbsp;·&nbsp; ready!</code>
               </div>
             </div>
+
+            <!-- json.ks -->
+            <div class="code-panel" role="tabpanel" id="panel-json" aria-labelledby="tab-json" hidden>
+              <pre><code><span class="tok-kw">fun</span> <span class="tok-fn">main</span>() -&gt; ! {
+    <span class="tok-kw">let</span> cfg = <span class="tok-fn">json_object</span>()
+    <span class="tok-kw">try</span> <span class="tok-fn">json_set</span>(cfg, <span class="tok-str">"host"</span>, <span class="tok-fn">json_from_str</span>(<span class="tok-str">"localhost"</span>))
+    <span class="tok-kw">try</span> <span class="tok-fn">json_set</span>(cfg, <span class="tok-str">"port"</span>, <span class="tok-fn">json_from_int</span>(<span class="tok-num">8080</span>))
+    <span class="tok-kw">try</span> <span class="tok-fn">json_set</span>(cfg, <span class="tok-str">"greeting"</span>, <span class="tok-fn">json_from_str</span>(<span class="tok-str">"നമസ്കാരം"</span>))
+
+    <span class="tok-kw">try</span> <span class="tok-fn">write_file</span>(<span class="tok-str">"config.json"</span>, <span class="tok-fn">json_stringify</span>(cfg))
+    <span class="tok-kw">let</span> parsed = <span class="tok-kw">try</span> <span class="tok-fn">json_parse</span>(<span class="tok-kw">try</span> <span class="tok-fn">read_file</span>(<span class="tok-str">"config.json"</span>))
+    <span class="tok-kw">let</span> host = <span class="tok-kw">try</span> <span class="tok-fn">json_as_string</span>(<span class="tok-kw">try</span> <span class="tok-fn">json_get</span>(parsed, <span class="tok-str">"host"</span>))
+    <span class="tok-kw">let</span> port = <span class="tok-kw">try</span> <span class="tok-fn">json_as_int</span>(<span class="tok-kw">try</span> <span class="tok-fn">json_get</span>(parsed, <span class="tok-str">"port"</span>))
+    <span class="tok-fn">say</span>(host + <span class="tok-str">":"</span> + <span class="tok-fn">str</span>(port))
+}</code></pre>
+              <div class="code-output">
+                <span class="output-label">Output</span>
+                <code>localhost:8080</code>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -321,13 +346,14 @@
             <h3 class="feature-title">Native Speed</h3>
             <p class="feature-body">
               Kestrel compiles directly to Windows <code>x86_64</code> COFF object code
-              through <strong>Cranelift</strong> — no virtual machine, no bytecode loop,
-              and no external LLVM install required. Primitives (<code>int</code>,
-              <code>float</code>, <code>bool</code>) stay in native machine registers.
+              through <strong>Cranelift</strong> and links with <code>lld-link.exe</code>
+              against <code>kestrel_runtime.dll</code> — no virtual machine and no bytecode loop.
+              Primitives (<code>int</code>, <code>float</code>, <code>bool</code>) stay in
+              native machine registers.
             </p>
             <div class="feature-meta">
-              <span>10M loop: ~27–39 ms</span>
-              <span>fib(30): ~29–32 ms</span>
+              <span>Zero external LLVM install</span>
+              <span>Static CRT in release zip</span>
             </div>
           </article>
 
@@ -336,10 +362,10 @@
             <h3 class="feature-title">Calm Memory</h3>
             <p class="feature-body">
               There is no garbage collector. Heap values (<code>string</code>,
-              <code>struct</code>, <code>[T]</code>, <code>map[K, V]</code>) share a
-              single <code>thread_local!</code> reference-counted slab store with
-              <strong>iterative release</strong> — tested on a 100,000-deep chain
-              without overflowing the stack.
+              <code>struct</code>, <code>[T]</code>, <code>map[K, V]</code>, <code>json</code>)
+              share a single <code>thread_local!</code> reference-counted slab store inside
+              <code>kestrel_runtime.dll</code> with <strong>iterative release</strong> — tested
+              on a 100,000-deep chain without overflowing the stack.
             </p>
             <div class="feature-meta">
               <span>Zero-leak CI checks</span>
@@ -366,8 +392,61 @@
       </div>
     </section>
 
+    <!-- Standard Library (Milestone 4) -->
+    <section class="section" id="stdlib">
+      <div class="container">
+        <div class="section-header reveal">
+          <p class="eyebrow">Standard library</p>
+          <h2 class="section-title">Practical builtins,<br />ready out of the box.</h2>
+          <p class="section-desc">
+            Every Milestone 4 builtin works across all examples with leak checks and
+            Malayalam UTF-8 text verified in CI.
+          </p>
+        </div>
+
+        <div class="stdlib-grid">
+          <div class="stdlib-card reveal">
+            <h3>Strings (Unicode-aware)</h3>
+            <p>Character-indexed lengths and slices with explicit errors on empty split separators.</p>
+            <p>
+              <code>len</code> <code>substr</code> <code>trim</code> <code>to_upper</code>
+              <code>to_lower</code> <code>contains</code> <code>starts_with</code>
+              <code>ends_with</code> <code>replace</code> <code>split</code>
+              <code>parse_int</code> <code>parse_float</code> <code>str</code>
+            </p>
+          </div>
+          <div class="stdlib-card reveal">
+            <h3>Math &amp; Conversions</h3>
+            <p><code>sqrt()</code> returns <code>NaN</code> for negative inputs (IEEE 754); <code>to_int()</code> fails cleanly on <code>NaN</code> or overflow.</p>
+            <p>
+              <code>abs</code> <code>min</code> <code>max</code> <code>floor</code>
+              <code>ceil</code> <code>round</code> <code>pow</code> <code>sqrt</code>
+              <code>to_float</code> <code>to_int</code>
+            </p>
+          </div>
+          <div class="stdlib-card reveal">
+            <h3>File I/O &amp; Keyboard Input</h3>
+            <p>Every I/O operation returns explicit <code>!</code> errors — no silent failures or hidden exceptions.</p>
+            <p>
+              <code>read_file</code> <code>write_file</code> <code>append_file</code>
+              <code>file_exists</code> <code>input</code>
+            </p>
+          </div>
+          <div class="stdlib-card reveal">
+            <h3>JSON (<code>serde_json</code>)</h3>
+            <p>Values are deep-copied on insert/push so JSON cannot form reference cycles, with nesting capped at <code>128</code>.</p>
+            <p>
+              <code>json_parse</code> <code>json_stringify</code> <code>json_object</code>
+              <code>json_array</code> <code>json_get</code> <code>json_at</code>
+              <code>json_set</code> <code>json_push</code> <code>json_as_*</code>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Seven-Stage Compiler Architecture -->
-    <section class="section" id="architecture">
+    <section class="section section-alt" id="architecture">
       <div class="container">
         <div class="section-header reveal">
           <p class="eyebrow">Architecture</p>
@@ -389,7 +468,7 @@
           <div class="pipeline-stage" role="listitem">
             <span class="stage-index">2</span>
             <h3 class="stage-name">parser</h3>
-            <p class="stage-desc">Recursive descent + Pratt AST with <code>MAX_DEPTH = 64</code>.</p>
+            <p class="stage-desc">Recursive descent + Pratt AST on an 8 MB thread (<code>MAX_DEPTH = 128</code>, iterative <code>else if</code>).</p>
           </div>
           <span class="pipeline-arrow" aria-hidden="true">→</span>
 
@@ -403,7 +482,7 @@
           <div class="pipeline-stage" role="listitem">
             <span class="stage-index">4</span>
             <h3 class="stage-name">ir</h3>
-            <p class="stage-desc">Linear stack IR, loop snapshots &amp; slot-keyed folding.</p>
+            <p class="stage-desc">Linear stack IR, <code>for-in</code> snapshots &amp; block cleanup (no string folding).</p>
           </div>
           <span class="pipeline-arrow" aria-hidden="true">→</span>
 
@@ -417,14 +496,50 @@
           <div class="pipeline-stage" role="listitem">
             <span class="stage-index">6</span>
             <h3 class="stage-name">runtime</h3>
-            <p class="stage-desc">Single-threaded slab store, iterative release &amp; maps.</p>
+            <p class="stage-desc"><code>kestrel_runtime.dll</code>: slab store, iterative release, tombstone maps &amp; <code>serde_json</code>.</p>
           </div>
           <span class="pipeline-arrow" aria-hidden="true">→</span>
 
           <div class="pipeline-stage pipeline-stage-accent" role="listitem">
             <span class="stage-index">7</span>
             <h3 class="stage-name">cli</h3>
-            <p class="stage-desc"><code>new</code>, <code>check --json</code>, <code>build</code>, <code>run</code> &amp; module loader.</p>
+            <p class="stage-desc"><code>new</code>, <code>check --json</code>, <code>build -o</code>, <code>run</code>, <code>version</code> &amp; <code>lld-link.exe</code>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Roadmap & Known Limits -->
+    <section class="section" id="roadmap">
+      <div class="container">
+        <div class="section-header reveal">
+          <p class="eyebrow">Honest status</p>
+          <h2 class="section-title">Roadmap &amp; Known Limits</h2>
+        </div>
+
+        <div class="roadmap-grid">
+          <div class="roadmap-col reveal">
+            <h3>Roadmap</h3>
+            <ul class="roadmap-list">
+              <li><span>Milestones 1–3: core, structs, arrays, maps, errors, modules</span><span class="status-pill status-done">Done</span></li>
+              <li><span>Milestone 4: strings, math, file I/O, input &amp; JSON</span><span class="status-pill status-done">Done</span></li>
+              <li><span>Standalone Windows zip (<code>lld-link.exe</code> + runtime DLL)</span><span class="status-pill status-planned">CI only</span></li>
+              <li><span>Cycle collection / weak refs &amp; Resource Contracts</span><span class="status-pill status-planned">Planned</span></li>
+              <li><span>Web &amp; AI features</span><span class="status-pill status-planned">Planned</span></li>
+              <li><span>Linux / macOS &amp; LSP / formatter</span><span class="status-pill status-planned">Planned</span></li>
+            </ul>
+          </div>
+
+          <div class="roadmap-col reveal">
+            <h3>Known Limits</h3>
+            <ul class="limits-list">
+              <li><strong>No GitHub Release yet:</strong> the standalone Windows zip is built and tested in CI only — build from source below for now.</li>
+              <li><strong>Windows <code>x86_64</code> only:</strong> runtime is single-threaded (<code>thread_local! RefCell&lt;Store&gt;</code>).</li>
+              <li><strong>Reference cycles:</strong> pure reference counting frees acyclic data immediately; deliberate struct/array cycles stay live until exit. <code>say()</code> prints <code>&lt;cycle&gt;</code> safely.</li>
+              <li><strong>Unbounded recursion:</strong> overflows the OS stack and exits abnormally (no runtime recursion guard yet).</li>
+              <li><strong><code>sqrt()</code> on negatives:</strong> returns <code>NaN</code> (IEEE 754).</li>
+              <li><strong>Distributing built apps:</strong> keep <code>kestrel_runtime.dll</code> next to any compiled <code>.exe</code>.</li>
+            </ul>
           </div>
         </div>
       </div>
@@ -443,10 +558,9 @@
               <code>windows-latest</code> MSVC).
             </p>
             <div class="honest-note">
-              <strong>Current scope:</strong> Kestrel is an active early language
-              (Milestones 1–3 complete). Reference cycles are not yet automatically
-              collected; <code>say()</code> handles them safely and prints
-              <code>&lt;cycle&gt;</code>.
+              <strong>Download not released yet:</strong> the standalone Windows zip
+              (no Rust, MinGW, or Visual Studio needed) is built and verified in CI only.
+              Use the commands on the right to build and run from source today.
             </div>
           </div>
 
@@ -468,15 +582,15 @@
 <span class="t-prompt">&gt;</span> git clone https://github.com/jojin1709/kestrel.git
 <span class="t-prompt">&gt;</span> cd kestrel
 
-<span class="t-comment"># Run all 87 unit &amp; end-to-end tests</span>
+<span class="t-comment"># Run all 98 unit &amp; end-to-end tests</span>
 <span class="t-prompt">&gt;</span> cargo test --all
 
 <span class="t-comment"># Compile &amp; run examples with leak + peak memory checks</span>
 <span class="t-prompt">&gt;</span> $env:KESTREL_CHECK_LEAKS = "1"
 <span class="t-prompt">&gt;</span> $env:KESTREL_REPORT_PEAK_MEM = "1"
 <span class="t-prompt">&gt;</span> cargo run -p cli -- run examples/hello.ks
-<span class="t-prompt">&gt;</span> cargo run -p cli -- run examples/maps.ks
-<span class="t-prompt">&gt;</span> cargo run -p cli -- run examples/modules/main.ks</code></pre>
+<span class="t-prompt">&gt;</span> cargo run -p cli -- run examples/todo/main.ks
+<span class="t-prompt">&gt;</span> cargo run -p cli -- run examples/config.ks</code></pre>
           </div>
         </div>
       </div>
@@ -498,9 +612,9 @@
         <div class="footer-col">
           <h4>Documentation</h4>
           <a href="https://github.com/jojin1709/kestrel/blob/master/spec/grammar.md" target="_blank" rel="noopener noreferrer">Language Spec</a>
-          <a href="PLAN.md">Build Plan</a>
-          <a href="DESIGN.md">Design Notes</a>
-          <a href="REVIEW.md">Compiler Review</a>
+          <a href="https://github.com/jojin1709/kestrel/blob/master/docs/PLAN.md" target="_blank" rel="noopener noreferrer">Build Plan</a>
+          <a href="https://github.com/jojin1709/kestrel/blob/master/docs/DESIGN.md" target="_blank" rel="noopener noreferrer">Design Notes</a>
+          <a href="https://github.com/jojin1709/kestrel/blob/master/docs/REVIEW.md" target="_blank" rel="noopener noreferrer">Compiler Review</a>
         </div>
         <div class="footer-col">
           <h4>Community &amp; Legal</h4>
