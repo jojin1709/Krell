@@ -673,22 +673,57 @@ fn define_function(
 
     let mut stack: Vec<cranelift_codegen::ir::Value> = Vec::new();
     let mut tstack: Vec<Ty> = Vec::new();
+    let mut block_stack_tys: HashMap<usize, Vec<Ty>> = HashMap::new();
     let mut terminated = false;
+
+    let ensure_block_params = |target: usize,
+                               cur_tys: &[Ty],
+                               blocks: &HashMap<usize, cranelift_codegen::ir::Block>,
+                               block_stack_tys: &mut HashMap<usize, Vec<Ty>>,
+                               builder: &mut FunctionBuilder|
+     -> Result<cranelift_codegen::ir::Block, String> {
+        let dest = *blocks
+            .get(&target)
+            .ok_or_else(|| format!("bad jump target {target}"))?;
+        if let Some(existing) = block_stack_tys.get(&target) {
+            if existing.len() != cur_tys.len() {
+                return Err(format!(
+                    "stack depth mismatch jumping to {target}: expected {}, got {}",
+                    existing.len(),
+                    cur_tys.len()
+                ));
+            }
+            return Ok(dest);
+        }
+        for ty in cur_tys {
+            let ct = match ty {
+                Ty::Float => types::F64,
+                _ => types::I64,
+            };
+            builder.append_block_param(dest, ct);
+        }
+        block_stack_tys.insert(target, cur_tys.to_vec());
+        Ok(dest)
+    };
 
     let mut i: usize = 0;
     while i < n {
         if is_leader[i] && i != 0 {
-            if !terminated {
-                if let Some(&target) = blocks.get(&i) {
-                    builder.ins().jump(target, &[]);
-                }
+            if !terminated && blocks.contains_key(&i) {
+                let target =
+                    ensure_block_params(i, &tstack, &blocks, &mut block_stack_tys, &mut builder)?;
+                let args: Vec<cranelift_codegen::ir::BlockArg> = stack
+                    .iter()
+                    .map(|&v| cranelift_codegen::ir::BlockArg::Value(v))
+                    .collect();
+                builder.ins().jump(target, &args);
             }
             let b = *blocks
                 .get(&i)
                 .ok_or_else(|| format!("missing block for {i}"))?;
             builder.switch_to_block(b);
-            stack.clear();
-            tstack.clear();
+            stack = builder.block_params(b).to_vec();
+            tstack = block_stack_tys.get(&i).cloned().unwrap_or_default();
             terminated = false;
         }
         if terminated {
@@ -989,23 +1024,45 @@ fn define_function(
                 terminated = true;
             }
             Instr::Jump(target) => {
-                let dest = *blocks
-                    .get(target)
-                    .ok_or_else(|| format!("bad jump target {target}"))?;
-                builder.ins().jump(dest, &[]);
+                let dest = ensure_block_params(
+                    *target,
+                    &tstack,
+                    &blocks,
+                    &mut block_stack_tys,
+                    &mut builder,
+                )?;
+                let args: Vec<cranelift_codegen::ir::BlockArg> = stack
+                    .iter()
+                    .map(|&v| cranelift_codegen::ir::BlockArg::Value(v))
+                    .collect();
+                builder.ins().jump(dest, &args);
                 terminated = true;
             }
             Instr::JumpIfFalse(target) => {
                 let (cond, _cty) = pop_typed(&mut stack, &mut tstack, &mut builder);
                 let zero = builder.ins().iconst(types::I64, 0);
                 let is_false = builder.ins().icmp(IntCC::Equal, cond, zero);
-                let dest = *blocks
-                    .get(target)
-                    .ok_or_else(|| format!("bad jump target {target}"))?;
-                let fallthrough = *blocks
-                    .get(&(i + 1))
-                    .ok_or_else(|| format!("missing fallthrough after jump-if-false at {i}"))?;
-                builder.ins().brif(is_false, dest, &[], fallthrough, &[]);
+                let dest = ensure_block_params(
+                    *target,
+                    &tstack,
+                    &blocks,
+                    &mut block_stack_tys,
+                    &mut builder,
+                )?;
+                let fallthrough = ensure_block_params(
+                    i + 1,
+                    &tstack,
+                    &blocks,
+                    &mut block_stack_tys,
+                    &mut builder,
+                )?;
+                let args: Vec<cranelift_codegen::ir::BlockArg> = stack
+                    .iter()
+                    .map(|&v| cranelift_codegen::ir::BlockArg::Value(v))
+                    .collect();
+                builder
+                    .ins()
+                    .brif(is_false, dest, &args, fallthrough, &args);
                 terminated = true;
             }
             Instr::SetVar(slot) => {

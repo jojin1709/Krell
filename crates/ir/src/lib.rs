@@ -1021,30 +1021,7 @@ impl Lowerer {
                 }
 
                 let (_lk, lty) = self.lower_expr_expect(lhs, None)?;
-                let rhs_branches = Self::expr_has_branches(rhs);
-                let lhs_slot = if rhs_branches {
-                    let ty = lty.clone().unwrap_or(ValType::Int);
-                    let s = self.fresh_slot(ty);
-                    self.emit(Instr::SetVar(s));
-                    Some(s)
-                } else {
-                    None
-                };
-                let (_rk, rty) = self.lower_expr_expect(rhs, None)?;
-                if let Some(ls) = lhs_slot {
-                    let rt = rty.clone().unwrap_or(ValType::Int);
-                    let rs = self.fresh_slot(rt.clone());
-                    let lt = lty.clone().unwrap_or(ValType::Int);
-                    self.emit(Instr::SetVar(rs));
-                    self.emit(Instr::GetVar(ls));
-                    if lt.is_heap() {
-                        self.emit(Instr::ReleaseVar(ls));
-                    }
-                    self.emit(Instr::GetVar(rs));
-                    if rt.is_heap() {
-                        self.emit(Instr::ReleaseVar(rs));
-                    }
-                }
+                let (_rk, _rty) = self.lower_expr_expect(rhs, None)?;
 
                 let is_string = lty == Some(ValType::Str)
                     || self.is_string_expr(lhs)
@@ -1332,33 +1309,6 @@ impl Lowerer {
                 Some(format!("{}{}", l, r))
             }
             _ => None,
-        }
-    }
-
-    fn expr_has_branches(e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Try { .. } | ExprKind::Or { .. } | ExprKind::Catch { .. } => true,
-            ExprKind::Binary { op, lhs, rhs } => {
-                matches!(op, BinOp::And | BinOp::Or)
-                    || Self::expr_has_branches(lhs)
-                    || Self::expr_has_branches(rhs)
-            }
-            ExprKind::Unary { operand, .. } => Self::expr_has_branches(operand),
-            ExprKind::Call { callee, args } => {
-                Self::expr_has_branches(callee) || args.iter().any(Self::expr_has_branches)
-            }
-            ExprKind::Field { object, .. } => Self::expr_has_branches(object),
-            ExprKind::Index { object, index } => {
-                Self::expr_has_branches(object) || Self::expr_has_branches(index)
-            }
-            ExprKind::ArrayLit { elements } => elements.iter().any(Self::expr_has_branches),
-            ExprKind::StructLit { fields, .. } => {
-                fields.iter().any(|(_, fe, _)| Self::expr_has_branches(fe))
-            }
-            ExprKind::MapLit { entries } => entries
-                .iter()
-                .any(|(k, v)| Self::expr_has_branches(k) || Self::expr_has_branches(v)),
-            _ => false,
         }
     }
 

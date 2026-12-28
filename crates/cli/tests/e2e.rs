@@ -985,3 +985,89 @@ continued
     let _ = fs::remove_file(&tmp);
     let _ = fs::remove_dir_all(custom_exe.parent().unwrap());
 }
+
+#[test]
+fn e2e_branching_exprs_preserve_operand_stack_everywhere() {
+    let src = r#"
+struct Pair {
+    first: string,
+    second: string,
+}
+
+fun join_pair(a: string, b: string) -> string {
+    return a + ":" + b
+}
+
+fun pick_ok(m: map[string, string], k: string) -> string ! {
+    let v = try m[k]
+    return v
+}
+
+fun main() -> ! {
+    let m: map[string, string] = { "k1": "hit1", "k2": "hit2" }
+    let nums: map[string, int] = { "i": 1 }
+
+    // 1. Function arguments (including string concat before `or`, `try`, `&&`/`||`)
+    say(join_pair("a" + "b", m["x"] or "none"))
+    say(join_pair("c" + "d", try pick_ok(m, "k1")))
+    let flag_fn = (m["x"] or "no") == "no"
+    say(str(flag_fn) + ":" + str(true && (false || true)))
+
+    // 2. Array literal
+    let arr = ["a" + "b", m["x"] or "none", try pick_ok(m, "k2")]
+    say(arr)
+
+    // 3. Map literal (both value and key positions)
+    let mp = {
+        "a": m["x"] or "none",
+        (m["k1"] or "fallback"): "v" + "2",
+    }
+    say(mp)
+
+    // 4. Struct literal
+    let pr = Pair {
+        first: "a" + "b",
+        second: m["x"] or "none",
+    }
+    say(pr)
+
+    // 5. push()
+    let xs: [string] = []
+    push(xs, m["x"] or "pushed")
+    push(xs, try pick_ok(m, "k1"))
+    say(xs)
+
+    // 6. Index read & write
+    say(xs[nums["missing"] or 0])
+    xs[nums["i"] or 0] = m["x"] or "replaced"
+    say(xs)
+
+    // 7. Field assignment
+    pr.second = m["k2"] or "none"
+    say(pr)
+
+    // 8. Binary operator with branching RHS
+    say("p" + str(1) + ": " + str(nums["i"] or 0))
+    say("q" + str(2) + ": " + str(nums["missing"] or 9))
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "\
+ab:none
+cd:hit1
+true:true
+[\"ab\", \"none\", \"hit2\"]
+{\"a\": \"none\", \"hit1\": \"v2\"}
+Pair { first: \"ab\", second: \"none\" }
+[\"pushed\", \"hit1\"]
+pushed
+[\"pushed\", \"replaced\"]
+Pair { first: \"ab\", second: \"hit2\" }
+p1: 1
+q2: 9
+"
+    );
+}
