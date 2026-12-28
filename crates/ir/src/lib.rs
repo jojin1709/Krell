@@ -192,6 +192,19 @@ pub enum Instr {
     FloatToInt {
         err_slot: usize,
     },
+    FileExists,
+    ReadFile {
+        err_slot: usize,
+    },
+    WriteFile {
+        err_slot: usize,
+    },
+    AppendFile {
+        err_slot: usize,
+    },
+    InputLine {
+        err_slot: usize,
+    },
     /// Pop `len` (key, val) pairs and push a new map handle.
     NewMap {
         len: usize,
@@ -1212,6 +1225,11 @@ impl Lowerer {
                     self.emit(Instr::MathPow);
                     return Ok((None, Some(ValType::Float)));
                 }
+                if name == "file_exists" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.emit(Instr::FileExists);
+                    return Ok((None, Some(ValType::Bool)));
+                }
                 if name == "to_float" && args.len() == 1 {
                     self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
                     self.emit(Instr::IntToFloat);
@@ -1416,6 +1434,32 @@ impl Lowerer {
             let err_slot = self.fresh_slot(ValType::Int);
             self.emit(Instr::StrParseInt { err_slot });
             return Ok((err_slot, ValType::Int));
+        }
+        if name == "read_file" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::ReadFile { err_slot });
+            return Ok((err_slot, ValType::Str));
+        }
+        if name == "write_file" && args.len() == 2 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::WriteFile { err_slot });
+            return Ok((err_slot, ValType::Void));
+        }
+        if name == "append_file" && args.len() == 2 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::AppendFile { err_slot });
+            return Ok((err_slot, ValType::Void));
+        }
+        if name == "input" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::InputLine { err_slot });
+            return Ok((err_slot, ValType::Str));
         }
         if name == "to_int" && args.len() == 1 {
             self.lower_expr_expect(&args[0], Some(&ValType::Float))?;

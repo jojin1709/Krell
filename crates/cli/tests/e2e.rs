@@ -1187,3 +1187,93 @@ NaN
 "
     );
 }
+
+#[test]
+fn e2e_m4_3_file_io_input_and_malayalam() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp_dir = std::env::temp_dir().join(format!("kestrel_m4_3_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let data_path = tmp_dir.join("notes.txt");
+    let data_escaped = data_path.to_str().unwrap().replace('\\', "\\\\");
+    let missing_escaped = tmp_dir
+        .join("nope.txt")
+        .to_str()
+        .unwrap()
+        .replace('\\', "\\\\");
+    let src_path = tmp_dir.join("io_test.ks");
+    let exe_path = tmp_dir.join("io_test.exe");
+
+    let src = format!(
+        r#"
+fun main() -> ! {{
+    let p = "{data_escaped}"
+    say(file_exists(p))
+    try write_file(p, "നമസ്കാരം\n")
+    try append_file(p, "മലയാളം")
+    say(file_exists(p))
+    let saved = try read_file(p)
+    say(saved)
+    say(len(saved))
+    say(read_file("{missing_escaped}") or "missing-ok")
+
+    let line = try input("Name: ")
+    say("Hi " + line)
+    say(input("EOF: ") or "eof-ok")
+}}
+"#
+    );
+    fs::write(&src_path, src).unwrap();
+
+    let build = Command::new(kestrel_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "-o",
+            exe_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build io_test");
+    assert_eq!(
+        build.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let mut child = Command::new(&exe_path)
+        .env("KESTREL_CHECK_LEAKS", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn io_test");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all("ജോജിൻ\n".as_bytes())
+        .unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("wait io_test");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        stdout,
+        "\
+false
+true
+നമസ്കാരം
+മലയാളം
+15
+missing-ok
+Name: Hi ജോജിൻ
+EOF: eof-ok
+"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}

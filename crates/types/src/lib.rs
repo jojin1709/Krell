@@ -1538,6 +1538,65 @@ impl Checker {
                     }
                     return Ok(Type::Float);
                 }
+                if name == "read_file" || name == "input" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 1 argument, found {}", args.len()),
+                            format!("Call it like `{name}(text)`."),
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'{name}' expects a string, found {}", ty.display_name()),
+                            format!("Pass a string to `{name}(...)`."),
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "write_file" || name == "append_file" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 2 arguments, found {}", args.len()),
+                            format!("Call it like `{name}(path, content)`."),
+                        ));
+                    }
+                    for arg in args {
+                        let ty = self.check_expr(arg)?;
+                        if ty != Type::String {
+                            return Err(diag(
+                                arg.span,
+                                format!("'{name}' expects strings, found {}", ty.display_name()),
+                                format!("Call it like `{name}(path, content)`."),
+                            ));
+                        }
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::None)));
+                }
+                if name == "file_exists" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'file_exists' expects 1 argument, found {}", args.len()),
+                            "Call it like `file_exists(path)`.",
+                        ));
+                    }
+                    let ty = self.check_expr(&args[0])?;
+                    if ty != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'file_exists' expects a string, found {}",
+                                ty.display_name()
+                            ),
+                            "Pass a path string to `file_exists(...)`.",
+                        ));
+                    }
+                    return Ok(Type::Bool);
+                }
                 if name == "to_float" {
                     if args.len() != 1 {
                         return Err(diag(

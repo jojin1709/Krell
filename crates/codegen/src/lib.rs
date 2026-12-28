@@ -72,6 +72,11 @@ struct RtFuncs {
     math_pow: FuncId,
     int_to_float: FuncId,
     float_to_int: FuncId,
+    file_exists: FuncId,
+    read_file: FuncId,
+    write_file: FuncId,
+    append_file: FuncId,
+    input_line: FuncId,
     map_new: FuncId,
     map_set_init: FuncId,
     map_set: FuncId,
@@ -478,6 +483,11 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
             &[types::F64, ptr],
             Some(i64t),
         )?,
+        file_exists: mk(module, "kestrel_rt_file_exists", &[i64t], Some(i64t))?,
+        read_file: mk(module, "kestrel_rt_read_file", &[i64t, ptr], Some(i64t))?,
+        write_file: mk(module, "kestrel_rt_write_file", &[i64t, i64t, ptr], None)?,
+        append_file: mk(module, "kestrel_rt_append_file", &[i64t, i64t, ptr], None)?,
+        input_line: mk(module, "kestrel_rt_input_line", &[i64t, ptr], Some(i64t))?,
         array_get: mk(
             module,
             "kestrel_rt_array_get",
@@ -1615,6 +1625,81 @@ fn define_function(
                 builder.def_var(vars[*err_slot], err_val);
                 stack.push(val);
                 tstack.push(Ty::Int);
+            }
+            Instr::FileExists => {
+                let (p, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.file_exists, builder.func);
+                let call = builder.ins().call(f, &[p]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Bool);
+            }
+            Instr::ReadFile { err_slot } => {
+                let (p, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.read_file, builder.func);
+                let call = builder.ins().call(f, &[p, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Str);
+            }
+            Instr::WriteFile { err_slot } => {
+                let (content, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (p, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.write_file, builder.func);
+                builder.ins().call(f, &[p, content, err_ptr]);
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+            }
+            Instr::AppendFile { err_slot } => {
+                let (content, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (p, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.append_file, builder.func);
+                builder.ins().call(f, &[p, content, err_ptr]);
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+            }
+            Instr::InputLine { err_slot } => {
+                let (prompt, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.input_line, builder.func);
+                let call = builder.ins().call(f, &[prompt, err_ptr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Str);
             }
             Instr::ArrayPush => {
                 let (val, vty) = pop_typed(&mut stack, &mut tstack, &mut builder);

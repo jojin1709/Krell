@@ -1577,6 +1577,161 @@ pub unsafe extern "C" fn kestrel_rt_float_to_int(v: f64, err_out: *mut i64) -> i
     v as i64
 }
 
+// ---------- File I/O & keyboard input ----------
+
+#[no_mangle]
+pub extern "C" fn kestrel_rt_file_exists(path_h: i64) -> i64 {
+    let exists = with_store(|s| {
+        let ex = s
+            .get_str_ref(path_h)
+            .map(|p| std::path::Path::new(p).exists())
+            .unwrap_or(false);
+        s.release(path_h);
+        ex
+    });
+    if exists {
+        1
+    } else {
+        0
+    }
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_read_file(path_h: i64, err_out: *mut i64) -> i64 {
+    let path = with_store(|s| {
+        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        s.release(path_h);
+        p
+    });
+    match std::fs::read_to_string(&path) {
+        Ok(content) => {
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+            with_store(|s| s.insert(HeapObj::Str(content)))
+        }
+        Err(e) => {
+            if !err_out.is_null() {
+                let eh = with_store(|s| {
+                    s.insert(HeapObj::Str(format!("cannot read file '{path}': {e}")))
+                });
+                unsafe { *err_out = eh };
+            }
+            0
+        }
+    }
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_write_file(path_h: i64, content_h: i64, err_out: *mut i64) {
+    let (path, content) = with_store(|s| {
+        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let c = s.get_str_ref(content_h).unwrap_or("").to_string();
+        s.release(path_h);
+        s.release(content_h);
+        (p, c)
+    });
+    match std::fs::write(&path, content.as_bytes()) {
+        Ok(()) => {
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+        }
+        Err(e) => {
+            if !err_out.is_null() {
+                let eh = with_store(|s| {
+                    s.insert(HeapObj::Str(format!("cannot write file '{path}': {e}")))
+                });
+                unsafe { *err_out = eh };
+            }
+        }
+    }
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_append_file(path_h: i64, content_h: i64, err_out: *mut i64) {
+    use std::io::Write;
+    let (path, content) = with_store(|s| {
+        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let c = s.get_str_ref(content_h).unwrap_or("").to_string();
+        s.release(path_h);
+        s.release(content_h);
+        (p, c)
+    });
+    let res = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| f.write_all(content.as_bytes()));
+    match res {
+        Ok(()) => {
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+        }
+        Err(e) => {
+            if !err_out.is_null() {
+                let eh = with_store(|s| {
+                    s.insert(HeapObj::Str(format!("cannot append to file '{path}': {e}")))
+                });
+                unsafe { *err_out = eh };
+            }
+        }
+    }
+}
+
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_input_line(prompt_h: i64, err_out: *mut i64) -> i64 {
+    use std::io::Write;
+    let prompt = with_store(|s| {
+        let p = s.get_str_ref(prompt_h).unwrap_or("").to_string();
+        s.release(prompt_h);
+        p
+    });
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) => {
+            if !err_out.is_null() {
+                let eh = with_store(|s| {
+                    s.insert(HeapObj::Str("unexpected end of input (EOF)".to_string()))
+                });
+                unsafe { *err_out = eh };
+            }
+            0
+        }
+        Ok(_) => {
+            if line.ends_with('\n') {
+                line.pop();
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+            }
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+            with_store(|s| s.insert(HeapObj::Str(line)))
+        }
+        Err(e) => {
+            if !err_out.is_null() {
+                let eh =
+                    with_store(|s| s.insert(HeapObj::Str(format!("failed to read input: {e}"))));
+                unsafe { *err_out = eh };
+            }
+            0
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn kestrel_rt_say_float(v: f64) {
     println!("{}", format_float(v));
