@@ -158,11 +158,14 @@ Full design lives in `spec/grammar.md` (Section 10). No compiler code yet.
 - [x] Stage 7.1: `args()`, `env(name) -> string !`, `time_ms() -> int`, `sleep(ms)`, `list_dir(path) -> [string] !`, `make_dir(path) -> !`, `delete_file(path) -> !` (pure Rust `std`, enforcing `@allow(fs.read / fs.write)`).
 - [x] Stage 7.2: `http_get(url) -> string !` and `http_post(url, body) -> string !` over `std::net::TcpStream` (`http://` only, zero new dependencies), actively enforcing `@allow(net: true / false)`.
 
+### Milestone 8 — Tooling & DX (in progress)
+- [x] `kestrel fmt [--check] <file>`: deterministic source formatter (4-space indent, LF newlines, comment/string-safe, idempotent; unit + E2E tests).
+- [ ] LSP server (autocomplete, go-to-definition, inline errors).
+
 ### Later (only on request)
 
-Multi-threading, LSP/formatter,
-Linux/macOS builds, web, AI agents, mobile, self-hosting; website/playground UI (Apple-style,
-flat, spacious).
+Multi-threading, HTTPS/TLS networking, Linux/macOS builds, web, AI agents, mobile,
+self-hosting; website/playground UI (Apple-style, flat, spacious).
 
 ## Progress log
 

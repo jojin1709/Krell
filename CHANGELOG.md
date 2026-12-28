@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Milestone 6 — Memory & Visibility:**
+  - `pub fun` / `pub struct` module visibility (backwards-compatible when a module uses no `pub` declarations).
+  - Iterative `collect_cycles() -> int` root-counting + mark-sweep cycle collector in `runtime`.
+- **Milestone 7 — Standard Library & Networking (zero new dependencies):**
+  - OS/CLI/directory builtins: `args()`, `env(name) -> string !`, `time_ms() -> int`, `sleep(ms)`, `list_dir(path) -> [string] !`, `make_dir(path) -> !`, and `delete_file(path) -> !` (enforcing `@allow(fs.read / fs.write)`).
+  - Dependency-free HTTP/1.1 over `std::net::TcpStream`: `http_get(url) -> string !` and `http_post(url, body) -> string !` (`http://` only), actively enforcing `@allow(net: true / false)`.
+- **Milestone 8 — Tooling:**
+  - `kestrel fmt [--check] <file>` deterministic source formatter (4-space indentation, LF newlines, comment/string-safe, idempotent).
+  - 113 tests passing across all 7 crates (Windows MSVC CI 3/3 green).
+
 ---
 
 ## [0.2.0] — 2026-12-28

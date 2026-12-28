@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20x86__64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x86_64">
-  <img src="https://img.shields.io/badge/Status-Milestone%205%20Complete-238636?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-Milestone%208%20%28fmt%29-238636?style=flat-square" alt="Status">
   <a href="https://github.com/jojin1709/kestrel/actions/workflows/ci.yml"><img src="https://github.com/jojin1709/kestrel/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
   <br>
@@ -164,6 +164,7 @@ cargo run -p cli -- run examples/config.ks
 | `kestrel check [--json] <file>` | Lex, parse, load imports, and type-check a file without emitting an executable. |
 | `kestrel build [-o <path>] <file>` | Compile to native object code, link `<name>.exe` (or `<path>`), and copy `kestrel_runtime.dll` next to it (when using the bundled toolchain). |
 | `kestrel run <file>` | Build and execute the resulting native executable (`KESTREL_CHECK_LEAKS=1` checks zero live heap objects; `KESTREL_REPORT_PEAK_MEM=1` prints peak working set MB). |
+| `kestrel fmt [--check] <file>` | Format a `.ks` source file in place (4-space indent, LF newlines, idempotent) or check formatting in CI. |
 | `kestrel version` / `--version` | Print the Kestrel version (`kestrel 0.2.0`). |
 
 ---
@@ -189,6 +190,7 @@ cargo run -p cli -- run examples/config.ks
 | **Milestone 5** | Resource Contracts (`@limit(memory: ..., steps: ...)`) with tracked live heap bytes, call/loop step budgets, zero loop overhead when unused, and tighten-only nesting; plus `@allow(fs.read: ..., fs.write: ..., net: ...)` with normalized `..` path-traversal rejection. | **Done** |
 | **Milestone 6** | Module visibility (`pub fun` / `pub struct`, backwards-compatible) and iterative `collect_cycles() -> int` root-counting + mark-sweep cycle collector. | **Done** |
 | **Milestone 7** | OS/CLI/directory stdlib (`args`, `env`, `time_ms`, `sleep`, `list_dir`, `make_dir`, `delete_file`) and dependency-free HTTP/1.1 (`http_get`, `http_post`, `http://` only) actively enforcing `@allow(net: ...)`. | **Done** |
+| **Milestone 8** | Developer tooling: `kestrel fmt [--check] <file>` deterministic source formatter (LSP planned next). | **In Progress** |
 
 ---
 
