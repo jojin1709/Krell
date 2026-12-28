@@ -14,7 +14,8 @@
 //! The checker never panics; all problems are reported as `Diagnostic` with span and hint.
 
 use parser::{
-    BinOp, Expr, ExprKind, Function, Program, Span, Stmt, StmtKind, StructDef, TypeName, UnaryOp,
+    AnnValue, Annotation, BinOp, Expr, ExprKind, Function, Program, Span, Stmt, StmtKind,
+    StructDef, TypeName, UnaryOp,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -335,7 +336,102 @@ impl Checker {
         false
     }
 
+    fn check_annotations(
+        &self,
+        annotations: &[Annotation],
+        func_name: &str,
+    ) -> Result<(), Diagnostic> {
+        let mut seen_limit = false;
+        for ann in annotations {
+            if ann.name != "limit" {
+                return Err(diag(
+                    ann.span,
+                    format!("unknown annotation '@{}'", ann.name),
+                    "Only `@limit(memory: ..., steps: ...)` is supported right now.",
+                ));
+            }
+            if seen_limit {
+                return Err(diag(
+                    ann.span,
+                    format!("duplicate '@limit' annotation on function '{}'", func_name),
+                    "Combine `memory` and `steps` into a single `@limit(...)` annotation.",
+                ));
+            }
+            seen_limit = true;
+            if ann.args.is_empty() {
+                return Err(diag(
+                    ann.span,
+                    "'@limit()' must specify at least one of 'memory' or 'steps'",
+                    "Example: `@limit(memory: 64MB, steps: 1_000_000)`.",
+                ));
+            }
+            let mut seen_mem = false;
+            let mut seen_steps = false;
+            for (kname, kspan, val, vspan) in &ann.args {
+                match kname.as_str() {
+                    "memory" => {
+                        if seen_mem {
+                            return Err(diag(
+                                *kspan,
+                                "duplicate 'memory' argument in '@limit'",
+                                "Specify `memory` only once.",
+                            ));
+                        }
+                        seen_mem = true;
+                        match val {
+                            AnnValue::Size(n) if *n > 0 => {}
+                            AnnValue::Int(n) if *n > 0 => {}
+                            _ => {
+                                return Err(diag(
+                                    *vspan,
+                                    "'memory' limit must be a positive size or integer constant",
+                                    "Use a positive value like `64MB`, `512KB`, or `4096B`.",
+                                ));
+                            }
+                        }
+                    }
+                    "steps" => {
+                        if seen_steps {
+                            return Err(diag(
+                                *kspan,
+                                "duplicate 'steps' argument in '@limit'",
+                                "Specify `steps` only once.",
+                            ));
+                        }
+                        seen_steps = true;
+                        match val {
+                            AnnValue::Int(n) if *n > 0 => {}
+                            AnnValue::Size(_) => {
+                                return Err(diag(
+                                    *vspan,
+                                    "'steps' limit must be a plain positive integer, not a byte size",
+                                    "Remove the unit suffix, e.g. `steps: 1_000_000`.",
+                                ));
+                            }
+                            _ => {
+                                return Err(diag(
+                                    *vspan,
+                                    "'steps' limit must be a positive integer constant",
+                                    "Use a positive value like `steps: 100_000`.",
+                                ));
+                            }
+                        }
+                    }
+                    other => {
+                        return Err(diag(
+                            *kspan,
+                            format!("unknown '@limit' argument '{}'", other),
+                            "Only `memory` and `steps` are allowed inside `@limit(...)`.",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_function(&mut self, f: &Function) -> Result<(), Diagnostic> {
+        self.check_annotations(&f.annotations, &f.name)?;
         self.scopes.clear();
         self.scopes.push(HashMap::new());
         self.loop_depth = 0;

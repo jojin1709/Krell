@@ -96,6 +96,9 @@ struct RtFuncs {
     run_entry: FuncId,
     call_enter: FuncId,
     call_exit: FuncId,
+    limit_push: FuncId,
+    limit_pop: FuncId,
+    step_check: FuncId,
     map_new: FuncId,
     map_set_init: FuncId,
     map_set: FuncId,
@@ -554,6 +557,14 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         run_entry: mk(module, "kestrel_rt_run_entry", &[ptr], None)?,
         call_enter: mk(module, "kestrel_rt_call_enter", &[ptr, i64t, i64t], None)?,
         call_exit: mk(module, "kestrel_rt_call_exit", &[], None)?,
+        limit_push: mk(
+            module,
+            "kestrel_rt_limit_push",
+            &[ptr, i64t, i64t, i64t, i64t, i64t],
+            None,
+        )?,
+        limit_pop: mk(module, "kestrel_rt_limit_pop", &[], None)?,
+        step_check: mk(module, "kestrel_rt_step_check", &[ptr, i64t, i64t], None)?,
         array_get: mk(
             module,
             "kestrel_rt_array_get",
@@ -917,6 +928,37 @@ fn define_function(
         let enter_fn = module.declare_func_in_func(rt.call_enter, builder.func);
         builder.ins().call(enter_fn, &[fptr, flen, lval]);
     }
+    if let Some(lim) = f.limit {
+        let mut dd = DataDescription::new();
+        dd.define(f.name.as_bytes().to_vec().into_boxed_slice());
+        let sym = format!("__kestrel_fn_name_{}", f.name);
+        let name_id = module
+            .declare_data(&sym, Linkage::Local, false, false)
+            .map_err(|e| format!("declare fn name data {sym}: {e}"))?;
+        module
+            .define_data(name_id, &dd)
+            .map_err(|e| format!("define fn name data {sym}: {e}"))?;
+        let local = module.declare_data_in_func(name_id, builder.func);
+        let nptr = builder.ins().symbol_value(ptr_type, local);
+        let nlen = builder.ins().iconst(types::I64, f.name.len() as i64);
+        let has_mem = builder
+            .ins()
+            .iconst(types::I64, i64::from(lim.max_memory.is_some()));
+        let max_mem = builder
+            .ins()
+            .iconst(types::I64, lim.max_memory.unwrap_or(0) as i64);
+        let has_steps = builder
+            .ins()
+            .iconst(types::I64, i64::from(lim.max_steps.is_some()));
+        let max_steps = builder
+            .ins()
+            .iconst(types::I64, lim.max_steps.unwrap_or(0) as i64);
+        let push_fn = module.declare_func_in_func(rt.limit_push, builder.func);
+        builder.ins().call(
+            push_fn,
+            &[nptr, nlen, has_mem, max_mem, has_steps, max_steps],
+        );
+    }
 
     let mut stack: Vec<cranelift_codegen::ir::Value> = Vec::new();
     let mut tstack: Vec<Ty> = Vec::new();
@@ -1211,6 +1253,10 @@ fn define_function(
                         .ins()
                         .store(MachMemFlags::new(), err_handle, err_out, 0);
                 }
+                if f.limit.is_some() {
+                    let pop_fn = module.declare_func_in_func(rt.limit_pop, builder.func);
+                    builder.ins().call(pop_fn, &[]);
+                }
                 let exit_fn = module.declare_func_in_func(rt.call_exit, builder.func);
                 builder.ins().call(exit_fn, &[]);
                 if ret == Ty::Void {
@@ -1260,6 +1306,10 @@ fn define_function(
                     builder
                         .ins()
                         .store(MachMemFlags::new(), err_handle, err_out, 0);
+                }
+                if f.limit.is_some() {
+                    let pop_fn = module.declare_func_in_func(rt.limit_pop, builder.func);
+                    builder.ins().call(pop_fn, &[]);
                 }
                 let exit_fn = module.declare_func_in_func(rt.call_exit, builder.func);
                 builder.ins().call(exit_fn, &[]);
@@ -2168,6 +2218,15 @@ fn define_function(
                 stack.push(builder.inst_results(call)[0]);
                 tstack.push(Ty::Heap);
             }
+            Instr::StepCheck => {
+                let line = f.lines.get(i).copied().unwrap_or(1) as i64;
+                let local = module.declare_data_in_func(src_file_id, builder.func);
+                let fptr = builder.ins().symbol_value(ptr_type, local);
+                let flen = builder.ins().iconst(types::I64, src_file_len);
+                let lval = builder.ins().iconst(types::I64, line);
+                let step_fn = module.declare_func_in_func(rt.step_check, builder.func);
+                builder.ins().call(step_fn, &[fptr, flen, lval]);
+            }
             Instr::Return => {
                 let (v, _vty) = pop_typed(&mut stack, &mut tstack, &mut builder);
                 // Release all heap locals. The return value already owns its own ref.
@@ -2177,6 +2236,10 @@ fn define_function(
                         let callee = module.declare_func_in_func(rt.release, builder.func);
                         builder.ins().call(callee, &[val]);
                     }
+                }
+                if f.limit.is_some() {
+                    let pop_fn = module.declare_func_in_func(rt.limit_pop, builder.func);
+                    builder.ins().call(pop_fn, &[]);
                 }
                 let exit_fn = module.declare_func_in_func(rt.call_exit, builder.func);
                 builder.ins().call(exit_fn, &[]);
@@ -2191,6 +2254,10 @@ fn define_function(
                         builder.ins().call(callee, &[val]);
                     }
                 }
+                if f.limit.is_some() {
+                    let pop_fn = module.declare_func_in_func(rt.limit_pop, builder.func);
+                    builder.ins().call(pop_fn, &[]);
+                }
                 let exit_fn = module.declare_func_in_func(rt.call_exit, builder.func);
                 builder.ins().call(exit_fn, &[]);
                 builder.ins().return_(&[]);
@@ -2201,6 +2268,10 @@ fn define_function(
     }
 
     if !terminated {
+        if f.limit.is_some() {
+            let pop_fn = module.declare_func_in_func(rt.limit_pop, builder.func);
+            builder.ins().call(pop_fn, &[]);
+        }
         let exit_fn = module.declare_func_in_func(rt.call_exit, builder.func);
         builder.ins().call(exit_fn, &[]);
         if ret != Ty::Void {
@@ -2420,12 +2491,14 @@ mod tests {
             source_file: "verify.ks".to_string(),
             string_table: vec!["box".to_string()],
             structs,
+            has_limits: false,
             functions: vec![FunctionInstr {
                 name: "main".to_string(),
                 params: vec![],
                 param_types: vec![],
                 ret: ValType::Void,
                 is_fallible: false,
+                limit: None,
                 instrs,
                 lines,
                 nlocals: 2,
@@ -2452,12 +2525,14 @@ mod tests {
             source_file: "rem.ks".to_string(),
             string_table: vec![],
             structs: vec![],
+            has_limits: false,
             functions: vec![FunctionInstr {
                 name: "main".to_string(),
                 params: vec![],
                 param_types: vec![],
                 ret: ValType::Void,
                 is_fallible: false,
+                limit: None,
                 instrs,
                 lines: vec![1; 5],
                 nlocals: 0,

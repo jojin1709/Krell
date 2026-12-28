@@ -110,10 +110,14 @@ enum RawToken {
     Comma,
     #[token(":")]
     Colon,
+    #[token("@")]
+    At,
 
-    #[regex(r"[0-9]+\.[0-9]+", |lex| lex.slice().parse::<f64>().ok())]
+    #[regex(r"[0-9][0-9_]*(?:GB|MB|KB|B)", parse_size)]
+    Size(u64),
+    #[regex(r"[0-9][0-9_]*\.[0-9][0-9_]*", parse_float)]
     Float(f64),
-    #[regex(r"[0-9]+", |lex| lex.slice().parse::<i64>().ok())]
+    #[regex(r"[0-9][0-9_]*", parse_int)]
     Int(i64),
 
     #[regex(r#""([^"\\\n]|\\.)*""#, parse_string)]
@@ -121,6 +125,33 @@ enum RawToken {
 
     #[regex(r"[A-Za-z_][A-Za-z0-9_]*", |lex| lex.slice().to_string())]
     Ident(String),
+}
+
+fn parse_int(lex: &mut logos::Lexer<RawToken>) -> Option<i64> {
+    let cleaned: String = lex.slice().chars().filter(|&c| c != '_').collect();
+    cleaned.parse::<i64>().ok()
+}
+
+fn parse_float(lex: &mut logos::Lexer<RawToken>) -> Option<f64> {
+    let cleaned: String = lex.slice().chars().filter(|&c| c != '_').collect();
+    cleaned.parse::<f64>().ok()
+}
+
+fn parse_size(lex: &mut logos::Lexer<RawToken>) -> Option<u64> {
+    let s = lex.slice();
+    let (digits, mult) = if let Some(d) = s.strip_suffix("GB") {
+        (d, 1024u64 * 1024 * 1024)
+    } else if let Some(d) = s.strip_suffix("MB") {
+        (d, 1024u64 * 1024)
+    } else if let Some(d) = s.strip_suffix("KB") {
+        (d, 1024u64)
+    } else {
+        let d = s.strip_suffix('B')?;
+        (d, 1u64)
+    };
+    let cleaned: String = digits.chars().filter(|&c| c != '_').collect();
+    let n = cleaned.parse::<u64>().ok()?;
+    n.checked_mul(mult)
 }
 
 fn parse_string(lex: &mut logos::Lexer<RawToken>) -> Option<String> {
@@ -149,6 +180,7 @@ fn parse_string(lex: &mut logos::Lexer<RawToken>) -> Option<String> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     Int(i64),
+    Size(u64),
     Float(f64),
     Str(String),
     Ident(String),
@@ -201,6 +233,7 @@ pub enum TokenKind {
     Dot,
     Comma,
     Colon,
+    At,
     Eof,
 }
 
@@ -281,6 +314,8 @@ fn to_kind(raw: RawToken) -> TokenKind {
         RawToken::Dot => TokenKind::Dot,
         RawToken::Comma => TokenKind::Comma,
         RawToken::Colon => TokenKind::Colon,
+        RawToken::At => TokenKind::At,
+        RawToken::Size(v) => TokenKind::Size(v),
         RawToken::Float(v) => TokenKind::Float(v),
         RawToken::Int(v) => TokenKind::Int(v),
         RawToken::Str(s) => TokenKind::Str(s),
@@ -477,9 +512,40 @@ mod tests {
 
     #[test]
     fn bad_character_is_error() {
-        let err = lex("let x = @").unwrap_err();
+        let err = lex("let x = ~").unwrap_err();
         assert_eq!(err.line, 1);
         assert!(err.message.contains("unexpected character"));
+    }
+
+    #[test]
+    fn m5_lexes_annotations_underscores_and_sizes() {
+        assert_eq!(
+            kinds("@limit(memory: 64MB, steps: 1_000_000)"),
+            vec![
+                TokenKind::At,
+                TokenKind::Ident("limit".to_string()),
+                TokenKind::LParen,
+                TokenKind::Ident("memory".to_string()),
+                TokenKind::Colon,
+                TokenKind::Size(64 * 1024 * 1024),
+                TokenKind::Comma,
+                TokenKind::Ident("steps".to_string()),
+                TokenKind::Colon,
+                TokenKind::Int(1_000_000),
+                TokenKind::RParen,
+                TokenKind::Eof,
+            ]
+        );
+        assert_eq!(
+            kinds("16B 2KB 4MB 1GB"),
+            vec![
+                TokenKind::Size(16),
+                TokenKind::Size(2048),
+                TokenKind::Size(4 * 1024 * 1024),
+                TokenKind::Size(1024 * 1024 * 1024),
+                TokenKind::Eof,
+            ]
+        );
     }
 
     #[test]

@@ -129,19 +129,19 @@ Work order: **1. Error handling → 2. Maps → 3. Modules/imports** (finish and
 
 Full design lives in `spec/grammar.md` (Section 10). No compiler code yet.
 
-#### Stage 5.1 — `@limit(memory: ..., steps: ...)`
+#### Stage 5.1 — `@limit(memory: ..., steps: ...)` (done)
 - Runtime-enforced memory (tracked live `Store` bytes) and step (function calls + loop back-edges) budgets with compile-time syntax/key/constant validation.
 - Nested limits are **tighten-only** (inner cannot raise outer budget) and share accounting.
 - Zero extra loop/call instructions when a program has no `@limit` annotations.
 - Clear error reporting with file, line, function name, and exceeded limit (exit code `1`).
 - Explicitly documents what **cannot** be proved statically (termination, exact OS RSS, wall-clock preemption inside Rust stdlib calls).
-- [ ] `lexer`: `@`, underscore integer literals, `B`/`KB`/`MB`/`GB` size literals.
-- [ ] `parser`: `Annotation` AST on functions.
-- [ ] `types`: validate `@limit` keys, positive constant bounds, function-only placement.
-- [ ] `ir`: `LimitContract` on functions + step-check markers (only when `has_limits`).
-- [ ] `runtime`: contract stack, live byte tracking, step decrement, friendly error + exit `1`.
-- [ ] `codegen`: contract push/pop and conditional step checks.
-- [ ] `cli` & E2E tests: step limit, memory limit, nested tighten-only, helper inheritance, zero-leak verification.
+- [x] `lexer`: `@`, underscore integer literals, `B`/`KB`/`MB`/`GB` size literals.
+- [x] `parser`: `Annotation` AST on functions.
+- [x] `types`: validate `@limit` keys, positive constant bounds, function-only placement.
+- [x] `ir`: `LimitContract` on functions + step-check markers (only when `has_limits`).
+- [x] `runtime`: contract stack, live byte tracking, step decrement, friendly error + exit `1`.
+- [x] `codegen`: contract push/pop and conditional step checks.
+- [x] `cli` & E2E tests: step limit, memory limit, nested tighten-only, helper inheritance, zero-leak verification.
 
 #### Stage 5.2+ — File & Network Permissions (later proposal)
 - Capability annotations such as `@allow(fs.read: "data/", net: false)` with tighten-only nesting and path traversal checks.

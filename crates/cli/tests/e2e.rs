@@ -1412,3 +1412,120 @@ fun main() {
         "expected friendly call-depth error, got: {err}"
     );
 }
+
+#[test]
+fn e2e_m5_resource_contracts_steps_memory_and_nesting() {
+    // 1. Within step & memory budget: succeeds with zero leaks.
+    let ok_src = r#"
+@limit(memory: 64KB, steps: 1_000)
+fun sum_up(n: int) -> int {
+    var total = 0
+    var i = 0
+    while (i < n) {
+        total = total + i
+        i = i + 1
+    }
+    return total
+}
+fun main() {
+    say(sum_up(10))
+}
+"#;
+    let (out, err, code, _) = run_ks(ok_src);
+    assert_eq!(code, 0, "ok_src stderr: {err}");
+    assert_eq!(out.trim(), "45");
+
+    // 2. Step limit exceeded in a loop: friendly error, exit code 1.
+    let step_fail = r#"
+@limit(steps: 25)
+fun spin() {
+    var i = 0
+    while (true) {
+        i = i + 1
+    }
+}
+fun main() {
+    spin()
+}
+"#;
+    let (_, err, code, _) = run_ks(step_fail);
+    assert_eq!(code, 1, "expected exit code 1, stderr: {err}");
+    assert!(
+        err.contains("step limit exceeded") && err.contains("spin"),
+        "unexpected step error: {err}"
+    );
+
+    // 3. Memory limit exceeded by growing an array: friendly error, exit code 1.
+    let mem_fail = r#"
+@limit(memory: 1KB)
+fun eat_mem() {
+    var xs: [int] = []
+    var i = 0
+    while (i < 10_000) {
+        push(xs, i)
+        i = i + 1
+    }
+}
+fun main() {
+    eat_mem()
+}
+"#;
+    let (_, err, code, _) = run_ks(mem_fail);
+    assert_eq!(code, 1, "expected exit code 1, stderr: {err}");
+    assert!(
+        err.contains("memory limit exceeded") && err.contains("eat_mem"),
+        "unexpected memory error: {err}"
+    );
+
+    // 4. Nested tighten-only: inner cannot raise outer's step limit, and helper inherits budget.
+    let nested_fail = r#"
+fun helper_loop(n: int) {
+    var i = 0
+    while (i < n) {
+        i = i + 1
+    }
+}
+@limit(steps: 50_000)
+fun inner_loose() {
+    helper_loop(100)
+}
+@limit(steps: 20)
+fun outer_tight() {
+    inner_loose()
+}
+fun main() {
+    outer_tight()
+}
+"#;
+    let (_, err, code, _) = run_ks(nested_fail);
+    assert_eq!(code, 1, "expected exit code 1, stderr: {err}");
+    assert!(
+        err.contains("step limit exceeded") && err.contains("outer_tight"),
+        "expected outer_tight to enforce tighter limit, got: {err}"
+    );
+}
+
+#[test]
+fn e2e_m5_resource_contract_compile_errors() {
+    let cases = [
+        ("@limit()\nfun main() {}\n", "at least one"),
+        ("@limit(steps: 0)\nfun main() {}\n", "positive"),
+        ("@limit(steps: 64MB)\nfun main() {}\n", "not a byte size"),
+        (
+            "@limit(unknown: 1)\nfun main() {}\n",
+            "unknown '@limit' argument",
+        ),
+        (
+            "@limit(steps: 10)\nstruct A { x: int }\nfun main() {}\n",
+            "only allowed on functions",
+        ),
+    ];
+    for (src, expected) in cases {
+        let (_, err, code, _) = run_ks(src);
+        assert_eq!(code, 1, "expected compile error for:\n{src}\nstderr: {err}");
+        assert!(
+            err.contains(expected),
+            "expected '{expected}' in stderr for:\n{src}\ngot:\n{err}"
+        );
+    }
+}

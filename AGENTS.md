@@ -43,6 +43,8 @@
 - 2026-12-27: Milestone 2 (`codegen`): registered struct metadata in `kestrel_entry`, embedded `__kestrel_src_file`, lowered all struct/array instructions (`MachMemFlags::new()` bitcast for `float` fields/elements), checked int `/` & `%` (`rhs == 0` and `i64::MIN / -1`), checked float `/` (`rhs == 0.0`), added `kestrel_rt_live_count` & `kestrel_rt_panic_overflow`, passed source file via `ir::lower_with_file`, and checked `KESTREL_CHECK_LEAKS=1` in the CLI shim. Added 3 E2E tests (structs/nested arrays/aliasing/self-assign, `for-in` + early return, OOB/div-zero/mod-zero/overflow errors with file, line, exit 1). All checks pass (67 tests total, zero live heap objects at exit).
 - 2026-12-27: Milestone 2 complete: added `examples/structs.ks` and `examples/arrays.ks` with E2E tests, verified `check`/`check --json`/`build`/`run` Milestone 2 diagnostics, verified fresh clone `cargo test --all` works without manually building runtime first, and updated `README.md` and `docs/PLAN.md`.
 - 2026-12-27: Review tasks 1 & 2 fixed: rejected float `%` (`types`/`codegen`), passed declared return type for `return []` (`ir`), rejected duplicate function/parameter names and missing return paths (`types`), and gated `-lmingwex`/`-lmsvcrt` on `cfg!(target_env = "gnu")` (`cli`). Added failing-first tests (75 tests total). All checks pass.
+- 2026-12-28: `v0.1.1` pre-release published (`ec6881a`, 128 MB user stack, 100k call depth guard, 8 MB compiler thread for MSVC debug builds). CI 3/3 green; downloaded zip SHA-256 verified.
+- 2026-12-28: Milestone 5 Stage 5.1 (`@limit(memory: ..., steps: ...)`) implemented across `lexer`, `parser`, `types`, `ir`, `runtime`, `codegen`, and E2E tests (103 tests passing, `fmt`/`clippy` clean).
 
 ## Notes / deviations
 

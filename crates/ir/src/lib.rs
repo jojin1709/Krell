@@ -9,8 +9,8 @@
 //! struct layout metadata, source filename, and per-instruction line numbers.
 
 use parser::{
-    BinOp, Expr, ExprKind, Function as AstFunction, Program as AstProgram, Stmt, StmtKind,
-    TypeName, UnaryOp,
+    AnnValue, BinOp, Expr, ExprKind, Function as AstFunction, Program as AstProgram, Stmt,
+    StmtKind, TypeName, UnaryOp,
 };
 use std::collections::HashMap;
 
@@ -276,12 +276,21 @@ pub enum Instr {
     MapLen,
     /// Pop map handle, push a new `[K]` array of keys in insertion order, release map handle.
     MapKeys,
+    /// Increment/check the active `@limit(steps: ...)` counter on loop back-edges.
+    /// Emitted only when the program contains at least one `@limit` annotation.
+    StepCheck,
     /// Return from the current function. If the function returns a value,
     /// the value must already be on the stack (and will be consumed by codegen).
     /// Codegen releases all heap locals before returning.
     Return,
     /// Return with no value. Codegen releases all heap locals before returning.
     ReturnVoid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitContract {
+    pub max_memory: Option<u64>,
+    pub max_steps: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -291,6 +300,7 @@ pub struct FunctionInstr {
     pub param_types: Vec<ValType>,
     pub ret: ValType,
     pub is_fallible: bool,
+    pub limit: Option<LimitContract>,
     pub instrs: Vec<Instr>,
     /// 1-based source line corresponding to each instruction in `instrs`.
     pub lines: Vec<usize>,
@@ -303,6 +313,7 @@ pub struct Program {
     pub source_file: String,
     pub string_table: Vec<String>,
     pub structs: Vec<StructLayout>,
+    pub has_limits: bool,
     pub functions: Vec<FunctionInstr>,
 }
 
@@ -332,6 +343,7 @@ struct Lowerer {
     lines: Vec<usize>,
     cur_line: usize,
     local_types: Vec<ValType>,
+    has_limits: bool,
 }
 
 impl Lowerer {
@@ -355,6 +367,7 @@ impl Lowerer {
             lines: Vec::new(),
             cur_line: 1,
             local_types: Vec::new(),
+            has_limits: false,
         }
     }
 
@@ -510,6 +523,11 @@ impl Lowerer {
         self.func_ret.insert("len".to_string(), ValType::Int);
         self.func_ret.insert("push".to_string(), ValType::Void);
 
+        self.has_limits = program
+            .functions
+            .iter()
+            .any(|f| f.annotations.iter().any(|a| a.name == "limit"));
+
         let mut functions = Vec::new();
         for f in &program.functions {
             let func = self.lower_function(f)?;
@@ -519,6 +537,7 @@ impl Lowerer {
             source_file: self.source_file,
             string_table: self.string_table,
             structs: self.structs,
+            has_limits: self.has_limits,
             functions,
         })
     }
@@ -596,12 +615,30 @@ impl Lowerer {
             self.scope_heap_slots.pop();
         }
 
+        let limit = f.annotations.iter().find(|a| a.name == "limit").map(|ann| {
+            let mut max_memory = None;
+            let mut max_steps = None;
+            for (k, _, v, _) in &ann.args {
+                match (k.as_str(), v) {
+                    ("memory", AnnValue::Size(n)) => max_memory = Some(*n),
+                    ("memory", AnnValue::Int(n)) if *n > 0 => max_memory = Some(*n as u64),
+                    ("steps", AnnValue::Int(n)) if *n > 0 => max_steps = Some(*n as u64),
+                    _ => {}
+                }
+            }
+            LimitContract {
+                max_memory,
+                max_steps,
+            }
+        });
+
         Ok(FunctionInstr {
             name: f.name.clone(),
             params,
             param_types,
             ret,
             is_fallible: f.is_fallible,
+            limit,
             instrs: self.instrs.clone(),
             lines: self.lines.clone(),
             nlocals: self.next_slot,
@@ -726,6 +763,9 @@ impl Lowerer {
                 self.lower_expr_expect(cond, None)?;
                 let jump_out = self.current();
                 self.emit(Instr::JumpIfFalse(usize::MAX));
+                if self.has_limits {
+                    self.emit(Instr::StepCheck);
+                }
                 let scope_depth = self.scope_heap_slots.len();
                 self.loop_stack.push(LoopCtx {
                     scope_depth,
@@ -789,6 +829,9 @@ impl Lowerer {
                 self.emit(Instr::BinOp(BinOp::Lt));
                 let jump_out = self.current();
                 self.emit(Instr::JumpIfFalse(usize::MAX));
+                if self.has_limits {
+                    self.emit(Instr::StepCheck);
+                }
 
                 let scope_depth = self.scope_heap_slots.len();
                 self.loop_stack.push(LoopCtx {

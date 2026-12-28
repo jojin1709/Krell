@@ -64,9 +64,53 @@ enum HeapObj {
     Json(serde_json::Value),
 }
 
+struct ContractFrame {
+    id: u64,
+    func_name: String,
+    max_memory: Option<u64>,
+    mem_used: u64,
+    max_steps: Option<u64>,
+    steps_remaining: Option<u64>,
+}
+
 struct Entry {
     obj: HeapObj,
     refs: i64,
+    /// Tracked byte size of this object for `@limit(memory: ...)`.
+    tracked_bytes: u64,
+    /// Highest active contract frame ID when allocated (`0` if untracked).
+    /// Because frame IDs strictly increase, a live frame was active at
+    /// allocation iff `frame.id <= alloc_frame_id`.
+    alloc_frame_id: u64,
+}
+
+fn estimate_json_bytes(v: &serde_json::Value) -> u64 {
+    match v {
+        serde_json::Value::Null => 8,
+        serde_json::Value::Bool(_) => 8,
+        serde_json::Value::Number(_) => 16,
+        serde_json::Value::String(s) => 24 + s.len() as u64,
+        serde_json::Value::Array(items) => 24 + items.iter().map(estimate_json_bytes).sum::<u64>(),
+        serde_json::Value::Object(map) => {
+            32 + map
+                .iter()
+                .map(|(k, val)| 24 + k.len() as u64 + estimate_json_bytes(val))
+                .sum::<u64>()
+        }
+    }
+}
+
+fn estimate_obj_bytes(obj: &HeapObj) -> u64 {
+    match obj {
+        HeapObj::Str(s) => 32 + s.len() as u64,
+        HeapObj::Array { items, .. } => 32 + (items.capacity().max(items.len()) as u64) * 8,
+        HeapObj::Struct { fields, .. } => 32 + (fields.len() as u64) * 8,
+        HeapObj::Map { entries, index, .. } => {
+            48 + (entries.capacity().max(entries.len()) as u64) * 16
+                + (index.capacity().max(index.len()) as u64) * 24
+        }
+        HeapObj::Json(v) => 32 + estimate_json_bytes(v),
+    }
 }
 
 struct Store {
@@ -75,6 +119,8 @@ struct Store {
     struct_metas: Vec<StructMeta>,
     free: Vec<i64>,
     live: i64,
+    contracts: Vec<ContractFrame>,
+    next_contract_id: u64,
 }
 
 impl Store {
@@ -84,7 +130,119 @@ impl Store {
             struct_metas: Vec::new(),
             free: Vec::new(),
             live: 0,
+            contracts: Vec::new(),
+            next_contract_id: 1,
         }
+    }
+
+    #[inline]
+    fn charge_mem(&mut self, bytes: u64, file: &str, line: i64) -> Option<String> {
+        if self.contracts.is_empty() || bytes == 0 {
+            return None;
+        }
+        for frame in &mut self.contracts {
+            frame.mem_used = frame.mem_used.saturating_add(bytes);
+            if let Some(limit) = frame.max_memory {
+                if frame.mem_used > limit {
+                    return Some(format!(
+                        "runtime error at {file}:{line}\n  memory limit exceeded in '{}' (limit: {})",
+                        frame.func_name,
+                        format_bytes(limit)
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn charge_extra_for_entry(&mut self, id: i64, extra: u64) {
+        if self.contracts.is_empty() || extra == 0 {
+            return;
+        }
+        let Some(idx) = Self::slot_index(id) else {
+            return;
+        };
+        let alloc_id = if let Some(Some(entry)) = self.objects.get_mut(idx) {
+            if entry.alloc_frame_id == 0 {
+                entry.alloc_frame_id = self.contracts.last().map(|f| f.id).unwrap_or(0);
+            }
+            entry.tracked_bytes = entry.tracked_bytes.saturating_add(extra);
+            entry.alloc_frame_id
+        } else {
+            return;
+        };
+        for frame in &mut self.contracts {
+            if frame.id <= alloc_id {
+                frame.mem_used = frame.mem_used.saturating_add(extra);
+                if let Some(limit) = frame.max_memory {
+                    if frame.mem_used > limit {
+                        eprintln!(
+                            "runtime error: memory limit exceeded in '{}' (limit: {})",
+                            frame.func_name,
+                            format_bytes(limit)
+                        );
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn release_mem(&mut self, bytes: u64, alloc_frame_id: u64) {
+        if alloc_frame_id == 0 || bytes == 0 || self.contracts.is_empty() {
+            return;
+        }
+        for frame in &mut self.contracts {
+            if frame.id <= alloc_frame_id {
+                frame.mem_used = frame.mem_used.saturating_sub(bytes);
+            }
+        }
+    }
+
+    #[inline]
+    fn charge_step(&mut self, file: &str, line: i64) -> Option<String> {
+        if self.contracts.is_empty() {
+            return None;
+        }
+        for frame in &mut self.contracts {
+            if let Some(rem) = frame.steps_remaining.as_mut() {
+                if *rem == 0 {
+                    return Some(format!(
+                        "runtime error at {file}:{line}\n  step limit exceeded in '{}' (limit: {} steps)",
+                        frame.func_name,
+                        frame.max_steps.unwrap_or(0)
+                    ));
+                }
+                *rem -= 1;
+                if *rem == 0 {
+                    return Some(format!(
+                        "runtime error at {file}:{line}\n  step limit exceeded in '{}' (limit: {} steps)",
+                        frame.func_name,
+                        frame.max_steps.unwrap_or(0)
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    fn push_limit(&mut self, func_name: String, max_memory: Option<u64>, max_steps: Option<u64>) {
+        let id = self.next_contract_id;
+        self.next_contract_id = self.next_contract_id.saturating_add(1);
+        self.contracts.push(ContractFrame {
+            id,
+            func_name,
+            max_memory,
+            mem_used: 0,
+            max_steps,
+            steps_remaining: max_steps,
+        });
+    }
+
+    fn pop_limit(&mut self) {
+        self.contracts.pop();
     }
 
     #[inline]
@@ -109,7 +267,23 @@ impl Store {
     }
 
     fn insert(&mut self, obj: HeapObj) -> i64 {
-        let entry = Entry { obj, refs: 1 };
+        let (tracked_bytes, alloc_frame_id) = if self.contracts.is_empty() {
+            (0, 0)
+        } else {
+            let b = estimate_obj_bytes(&obj);
+            let fid = self.contracts.last().map(|f| f.id).unwrap_or(0);
+            if let Some(err) = self.charge_mem(b, "<runtime>", 0) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            (b, fid)
+        };
+        let entry = Entry {
+            obj,
+            refs: 1,
+            tracked_bytes,
+            alloc_frame_id,
+        };
         self.live += 1;
         if let Some(id) = self.free.pop() {
             if let Some(slot) = self.objects.get_mut(id as usize) {
@@ -163,6 +337,7 @@ impl Store {
             if should_remove {
                 if let Some(entry) = self.objects[idx].take() {
                     self.live -= 1;
+                    self.release_mem(entry.tracked_bytes, entry.alloc_frame_id);
                     self.free.push(id);
                     match entry.obj {
                         HeapObj::Str(_) => {}
@@ -534,8 +709,9 @@ thread_local! {
 const MAX_CALL_DEPTH: usize = 100_000;
 const USER_STACK_SIZE: usize = 128 * 1024 * 1024; // 128 MB virtual reserve (committed lazily)
 
-/// Increment the call depth counter. Exits with code 1 and a friendly message
-/// if recursion exceeds `MAX_CALL_DEPTH`.
+/// Increment the call depth counter and check active `@limit(steps: ...)` budgets.
+/// Exits with code 1 and a friendly message if recursion exceeds `MAX_CALL_DEPTH`
+/// or a step limit is exceeded.
 ///
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
@@ -551,6 +727,86 @@ pub unsafe extern "C" fn kestrel_rt_call_enter(file_ptr: i64, file_len: i64, lin
         eprintln!(
             "runtime error at {file}:{line}: maximum call depth ({MAX_CALL_DEPTH}) exceeded (possible infinite recursion)"
         );
+        std::process::exit(1);
+    }
+    let step_err = with_store(|s| {
+        if s.contracts.is_empty() {
+            None
+        } else {
+            let file = unsafe { read_utf8(file_ptr, file_len) };
+            s.charge_step(&file, line)
+        }
+    });
+    if let Some(msg) = step_err {
+        eprintln!("{msg}");
+        std::process::exit(1);
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * KB;
+    const GB: u64 = 1024 * MB;
+    if bytes.is_multiple_of(GB) {
+        format!("{} GB", bytes / GB)
+    } else if bytes.is_multiple_of(MB) {
+        format!("{} MB", bytes / MB)
+    } else if bytes.is_multiple_of(KB) {
+        format!("{} KB", bytes / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Push a `@limit(...)` resource contract frame for the current function.
+///
+/// # Safety
+/// `func_ptr` must point to `func_len` valid UTF-8 bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_limit_push(
+    func_ptr: i64,
+    func_len: i64,
+    has_mem: i64,
+    max_mem: i64,
+    has_steps: i64,
+    max_steps: i64,
+) {
+    let name = unsafe { read_utf8(func_ptr, func_len) };
+    let mem = if has_mem != 0 {
+        Some(max_mem as u64)
+    } else {
+        None
+    };
+    let steps = if has_steps != 0 {
+        Some(max_steps as u64)
+    } else {
+        None
+    };
+    with_store(|s| s.push_limit(name, mem, steps));
+}
+
+/// Pop the top `@limit(...)` resource contract frame.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_limit_pop() {
+    with_store(|s| s.pop_limit());
+}
+
+/// Decrement active `@limit(steps: ...)` counters on a loop back-edge.
+///
+/// # Safety
+/// `file_ptr` must point to `file_len` valid bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_step_check(file_ptr: i64, file_len: i64, line: i64) {
+    let step_err = with_store(|s| {
+        if s.contracts.is_empty() {
+            None
+        } else {
+            let file = unsafe { read_utf8(file_ptr, file_len) };
+            s.charge_step(&file, line)
+        }
+    });
+    if let Some(msg) = step_err {
+        eprintln!("{msg}");
         std::process::exit(1);
     }
 }
@@ -852,10 +1108,33 @@ pub extern "C" fn kestrel_rt_array_push_init(h: i64, val: i64) {
 #[no_mangle]
 pub extern "C" fn kestrel_rt_array_push(h: i64, val: i64) {
     with_store(|s| {
-        if let Some(entry) = s.get_mut(h) {
-            if let HeapObj::Array { items, .. } = &mut entry.obj {
-                items.push(val);
+        let grew = if !s.contracts.is_empty() {
+            if let Some(entry) = s.get_mut(h) {
+                if let HeapObj::Array { items, .. } = &mut entry.obj {
+                    let old_cap = items.capacity();
+                    items.push(val);
+                    let new_cap = items.capacity();
+                    if new_cap > old_cap {
+                        (new_cap - old_cap) as u64 * 8
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                }
+            } else {
+                0
             }
+        } else {
+            if let Some(entry) = s.get_mut(h) {
+                if let HeapObj::Array { items, .. } = &mut entry.obj {
+                    items.push(val);
+                }
+            }
+            0
+        };
+        if grew > 0 {
+            s.charge_extra_for_entry(h, grew);
         }
         s.release(h);
     });
@@ -2489,5 +2768,30 @@ mod tests {
 
         kestrel_rt_release(m);
         assert_eq!(kestrel_rt_live_count(), 0);
+    }
+
+    #[test]
+    fn m5_contract_steps_memory_and_tighten_only_nesting() {
+        let mut st = Store::new();
+        st.push_limit("outer".to_string(), Some(1024), Some(10));
+        assert!(st.charge_step("a.ks", 1).is_none()); // outer: 9
+        st.push_limit("inner".to_string(), Some(2048), Some(100)); // cannot loosen outer!
+        for _ in 0..8 {
+            assert!(st.charge_step("a.ks", 2).is_none()); // outer: 1, inner: 92
+        }
+        let err = st.charge_step("a.ks", 3).expect("outer should hit 0");
+        assert!(err.contains("outer"));
+        assert!(err.contains("step limit exceeded"));
+        st.pop_limit();
+        st.pop_limit();
+
+        // Memory tracking frees on release.
+        st.push_limit("mem_fn".to_string(), Some(200), None);
+        let s1 = st.insert(HeapObj::Str("hello world".to_string()));
+        assert!(st.contracts[0].mem_used > 0);
+        st.release(s1);
+        assert_eq!(st.contracts[0].mem_used, 0);
+        st.pop_limit();
+        assert_eq!(st.live_count(), 0);
     }
 }

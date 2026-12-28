@@ -187,9 +187,23 @@ pub enum StmtKind {
 }
 
 #[derive(Debug, Clone)]
+pub enum AnnValue {
+    Int(i64),
+    Size(u64),
+}
+
+#[derive(Debug, Clone)]
+pub struct Annotation {
+    pub name: String,
+    pub span: Span,
+    pub args: Vec<(String, Span, AnnValue, Span)>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Function {
     pub name: String,
     pub name_span: Span,
+    pub annotations: Vec<Annotation>,
     pub params: Vec<(String, TypeName, Span)>,
     pub ret: Option<TypeName>,
     pub is_fallible: bool,
@@ -222,6 +236,7 @@ pub struct Diagnostic {
 fn kind_name(kind: &TokenKind) -> &'static str {
     match kind {
         TokenKind::Int(_) => "integer",
+        TokenKind::Size(_) => "size literal",
         TokenKind::Float(_) => "float",
         TokenKind::Str(_) => "string",
         TokenKind::Ident(_) => "identifier",
@@ -274,6 +289,7 @@ fn kind_name(kind: &TokenKind) -> &'static str {
         TokenKind::Dot => "'.'",
         TokenKind::Comma => "','",
         TokenKind::Colon => "':'",
+        TokenKind::At => "'@'",
         TokenKind::Eof => "end of file",
     }
 }
@@ -446,6 +462,28 @@ impl<'a> Parser<'a> {
                 imports.push(self.parse_import_decl()?);
             } else if self.at(&TokenKind::KwStruct) {
                 structs.push(self.parse_struct_def()?);
+            } else if self.at(&TokenKind::At) {
+                let mut annotations = Vec::new();
+                while self.at(&TokenKind::At) {
+                    annotations.push(self.parse_annotation()?);
+                }
+                if self.at(&TokenKind::KwStruct) {
+                    return Err(self.err_at_span(
+                        annotations[0].span,
+                        "annotations are only allowed on functions",
+                        "Move the annotation directly above a 'fun' declaration.",
+                    ));
+                }
+                if !self.at(&TokenKind::KwFun) {
+                    return Err(self.err_at_span(
+                        self.peek_span(),
+                        "expected 'fun' after annotation",
+                        "Place '@limit(...)' directly above a function definition.",
+                    ));
+                }
+                let mut f = self.parse_function()?;
+                f.annotations = annotations;
+                functions.push(f);
             } else if self.at(&TokenKind::KwFun) {
                 functions.push(self.parse_function()?);
             } else {
@@ -523,6 +561,75 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_annotation(&mut self) -> Result<Annotation, Diagnostic> {
+        let sp = self.peek_span();
+        self.expect(&TokenKind::At)?;
+        let (name, name_span) = self.expect_ident()?;
+        self.expect(&TokenKind::LParen)?;
+        let mut args = Vec::new();
+        while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+            let (kname, kspan) = self.expect_ident()?;
+            self.expect(&TokenKind::Colon)?;
+            let vspan = self.peek_span();
+            let val = match self.peek().cloned() {
+                Some(Token {
+                    kind: TokenKind::Int(n),
+                    ..
+                }) => {
+                    self.advance();
+                    AnnValue::Int(n)
+                }
+                Some(Token {
+                    kind: TokenKind::Size(n),
+                    ..
+                }) => {
+                    self.advance();
+                    AnnValue::Size(n)
+                }
+                Some(Token {
+                    kind: TokenKind::Minus,
+                    ..
+                }) => {
+                    self.advance();
+                    match self.peek().cloned() {
+                        Some(Token {
+                            kind: TokenKind::Int(n),
+                            ..
+                        }) => {
+                            self.advance();
+                            AnnValue::Int(-n)
+                        }
+                        _ => {
+                            return Err(self.err_at_span(
+                                vspan,
+                                "expected a constant integer or size literal in annotation",
+                                "Use a positive number like `steps: 1_000_000` or `memory: 64MB`.",
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    return Err(self.err_at_span(
+                        vspan,
+                        "expected a constant integer or size literal in annotation",
+                        "Use a positive number like `steps: 1_000_000` or `memory: 64MB`.",
+                    ));
+                }
+            };
+            args.push((kname, kspan, val, vspan));
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen)?;
+        let _ = name_span;
+        Ok(Annotation {
+            name,
+            span: sp,
+            args,
+        })
+    }
+
     fn parse_function(&mut self) -> Result<Function, Diagnostic> {
         self.expect(&TokenKind::KwFun)?;
         let (name, name_span) = self.expect_ident()?;
@@ -557,6 +664,7 @@ impl<'a> Parser<'a> {
         Ok(Function {
             name,
             name_span,
+            annotations: Vec::new(),
             params,
             ret,
             is_fallible,
