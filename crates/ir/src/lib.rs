@@ -230,6 +230,12 @@ pub enum Instr {
     DeleteFile {
         err_slot: usize,
     },
+    HttpGet {
+        err_slot: usize,
+    },
+    HttpPost {
+        err_slot: usize,
+    },
     JsonFromStr,
     JsonFromInt,
     JsonFromFloat,
@@ -1690,6 +1696,19 @@ impl Lowerer {
             let err_slot = self.fresh_slot(ValType::Int);
             self.emit(Instr::DeleteFile { err_slot });
             return Ok((err_slot, ValType::Void));
+        }
+        if name == "http_get" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::HttpGet { err_slot });
+            return Ok((err_slot, ValType::Str));
+        }
+        if name == "http_post" && args.len() == 2 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::HttpPost { err_slot });
+            return Ok((err_slot, ValType::Str));
         }
         if name == "write_file" && args.len() == 2 {
             self.lower_expr_expect(&args[0], Some(&ValType::Str))?;

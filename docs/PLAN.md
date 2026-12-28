@@ -154,9 +154,9 @@ Full design lives in `spec/grammar.md` (Section 10). No compiler code yet.
 - [x] `pub fun` / `pub struct` module visibility (`lexer`, `parser`, `cli/src/modules.rs`; backwards-compatible when a module uses no `pub`).
 - [x] Iterative `collect_cycles() -> int` root-counting + mark-sweep cycle collector (`runtime`, `types`, `ir`, `codegen`, `cli/src/modules.rs`), verified freeing unreachable `struct Node { children: [Node] }` cycles with `KESTREL_CHECK_LEAKS=1`.
 
-### Milestone 7 — Standard Library & Networking
+### Milestone 7 — Standard Library & Networking (done)
 - [x] Stage 7.1: `args()`, `env(name) -> string !`, `time_ms() -> int`, `sleep(ms)`, `list_dir(path) -> [string] !`, `make_dir(path) -> !`, `delete_file(path) -> !` (pure Rust `std`, enforcing `@allow(fs.read / fs.write)`).
-- [ ] Stage 7.2: HTTP networking (`http_get`, `http_post` enforcing `@allow(net: ...)`).
+- [x] Stage 7.2: `http_get(url) -> string !` and `http_post(url, body) -> string !` over `std::net::TcpStream` (`http://` only, zero new dependencies), actively enforcing `@allow(net: true / false)`.
 
 ### Later (only on request)
 

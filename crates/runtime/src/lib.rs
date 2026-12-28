@@ -123,7 +123,7 @@ struct PermFrame {
     func_name: String,
     fs_read: FsPermRule,
     fs_write: FsPermRule,
-    _net: bool,
+    net: bool,
 }
 
 fn normalize_path_str(p: &str) -> Vec<String> {
@@ -187,6 +187,21 @@ impl Store {
             next_contract_id: 1,
             perms: Vec::new(),
         }
+    }
+
+    fn check_net_perm(&self, url: &str) -> Result<(), String> {
+        if self.perms.is_empty() {
+            return Ok(());
+        }
+        for frame in &self.perms {
+            if !frame.net {
+                return Err(format!(
+                    "permission denied: net access to '{url}' is not allowed in '{}'",
+                    frame.func_name
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn check_fs_perm(&self, path: &str, write: bool) -> Result<(), String> {
@@ -1013,7 +1028,7 @@ pub unsafe extern "C" fn kestrel_rt_perm_push(
             func_name,
             fs_read,
             fs_write,
-            _net: net_allow != 0,
+            net: net_allow != 0,
         });
     });
 }
@@ -1271,6 +1286,135 @@ pub unsafe extern "C" fn kestrel_rt_delete_file(path_h: i64, err_out: *mut i64) 
                 });
                 unsafe { *err_out = eh };
             }
+        }
+    }
+}
+
+fn http_request(method: &str, url: &str, body: Option<&str>) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let Some(rest) = url.strip_prefix("http://") else {
+        return Err(format!(
+            "unsupported URL '{url}' (only http:// is supported without external TLS libraries)"
+        ));
+    };
+    let (host_port, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if host_port.is_empty() {
+        return Err(format!("invalid URL '{url}': missing host"));
+    }
+    let (host, addr) = if host_port.contains(':') {
+        (host_port, host_port.to_string())
+    } else {
+        (host_port, format!("{host_port}:80"))
+    };
+
+    let mut stream =
+        TcpStream::connect(&addr).map_err(|e| format!("cannot connect to '{addr}': {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+    let req = if let Some(b) = body {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{b}",
+            b.len()
+        )
+    } else {
+        format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+    };
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("HTTP send failed: {e}"))?;
+
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("HTTP read failed: {e}"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let body_text = if let Some(idx) = text.find("\r\n\r\n") {
+        &text[idx + 4..]
+    } else if let Some(idx) = text.find("\n\n") {
+        &text[idx + 2..]
+    } else {
+        &text[..]
+    };
+    Ok(body_text.to_string())
+}
+
+/// Performs an HTTP/1.1 GET request (`http://` only), enforcing `@allow(net: ...)`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_http_get(url_h: i64, err_out: *mut i64) -> i64 {
+    let (url, denied) = with_store(|s| {
+        let u = s.get_str_ref(url_h).unwrap_or("").to_string();
+        let d = s.check_net_perm(&u).err();
+        s.release(url_h);
+        (u, d)
+    });
+    if let Some(msg) = denied {
+        if !err_out.is_null() {
+            let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+            unsafe { *err_out = eh };
+        }
+        return 0;
+    }
+    match http_request("GET", &url, None) {
+        Ok(resp) => {
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+            with_store(|s| s.insert(HeapObj::Str(resp)))
+        }
+        Err(msg) => {
+            if !err_out.is_null() {
+                let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+                unsafe { *err_out = eh };
+            }
+            0
+        }
+    }
+}
+
+/// Performs an HTTP/1.1 POST request (`http://` only), enforcing `@allow(net: ...)`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn kestrel_rt_http_post(url_h: i64, body_h: i64, err_out: *mut i64) -> i64 {
+    let (url, body, denied) = with_store(|s| {
+        let u = s.get_str_ref(url_h).unwrap_or("").to_string();
+        let b = s.get_str_ref(body_h).unwrap_or("").to_string();
+        let d = s.check_net_perm(&u).err();
+        s.release(url_h);
+        s.release(body_h);
+        (u, b, d)
+    });
+    if let Some(msg) = denied {
+        if !err_out.is_null() {
+            let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+            unsafe { *err_out = eh };
+        }
+        return 0;
+    }
+    match http_request("POST", &url, Some(&body)) {
+        Ok(resp) => {
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+            with_store(|s| s.insert(HeapObj::Str(resp)))
+        }
+        Err(msg) => {
+            if !err_out.is_null() {
+                let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+                unsafe { *err_out = eh };
+            }
+            0
         }
     }
 }
@@ -3269,7 +3413,7 @@ mod tests {
             func_name: "outer".to_string(),
             fs_read: FsPermRule::Prefix("data/".to_string()),
             fs_write: FsPermRule::Deny,
-            _net: false,
+            net: false,
         });
         assert!(st.check_fs_perm("data/ok.txt", false).is_ok());
         assert!(st.check_fs_perm("data/../secret.txt", false).is_err());
@@ -3280,7 +3424,7 @@ mod tests {
             func_name: "inner".to_string(),
             fs_read: FsPermRule::AllowAll,
             fs_write: FsPermRule::AllowAll,
-            _net: true,
+            net: true,
         });
         assert!(st.check_fs_perm("data/ok.txt", true).is_err());
         assert!(st.check_fs_perm("other/secret.txt", false).is_err());

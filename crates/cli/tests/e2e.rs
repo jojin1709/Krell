@@ -1753,3 +1753,59 @@ fun main() -> ! {{
         "true\nunset\ntrue\n[\"a.txt\", \"b.txt\"]\ndenied-delete\n[\"b.txt\"]\n"
     );
 }
+
+#[test]
+fn e2e_m7_http_get_post_and_net_permission() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind localhost");
+    let port = listener.local_addr().unwrap().port();
+    let srv = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let resp_body = if req.starts_with("POST ") {
+                req.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
+            } else {
+                "hello-http".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                resp_body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes());
+        }
+    });
+
+    let src = format!(
+        r#"
+@allow(net: false)
+fun blocked(url: string) -> string ! {{
+    return try http_get(url)
+}}
+
+@allow(net: true)
+fun allowed(url: string) -> ! {{
+    let g = try http_get(url)
+    say(g)
+    let p = try http_post(url, "ping")
+    say(p)
+}}
+
+fun main() -> ! {{
+    let url = "http://127.0.0.1:{port}/test"
+    let b = blocked(url) or "denied-net"
+    say(b)
+    try allowed(url)
+}}
+"#
+    );
+
+    let (out, err, code, _) = run_ks(&src);
+    let _ = srv.join();
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "denied-net\nhello-http\nping\n");
+}

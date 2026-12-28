@@ -21,6 +21,8 @@ const BUILTINS: &[&str] = &[
     "list_dir",
     "make_dir",
     "delete_file",
+    "http_get",
+    "http_post",
 ];
 
 struct LoadedMod {

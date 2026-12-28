@@ -1880,6 +1880,91 @@ impl Checker {
                         Type::String,
                     )))));
                 }
+                if name == "http_get" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'http_get' expects 1 argument, found {}", args.len()),
+                            "Call it like `http_get(\"http://example.com\")`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    if t != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'http_get' expects a string URL, found {}",
+                                t.display_name()
+                            ),
+                            "Pass an `http://...` URL string.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "http_post" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'http_post' expects 2 arguments, found {}", args.len()),
+                            "Call it like `http_post(\"http://example.com\", \"body\")`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    if t0 != Type::String || t1 != Type::String {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_post' expects (string, string), found ({}, {})",
+                                t0.display_name(),
+                                t1.display_name()
+                            ),
+                            "Pass a URL string and a body string.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "http_get" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'http_get' expects 1 argument, found {}", args.len()),
+                            "Call it like `http_get(\"http://example.com\")`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    if t != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'http_get' expects a string URL, found {}", t.display_name()),
+                            "Pass an `http://...` URL string.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "http_post" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'http_post' expects 2 arguments, found {}", args.len()),
+                            "Call it like `http_post(\"http://example.com\", \"body\")`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    if t0 != Type::String || t1 != Type::String {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_post' expects (string, string), found ({}, {})",
+                                t0.display_name(),
+                                t1.display_name()
+                            ),
+                            "Pass a URL string and a body string.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
                 if name == "make_dir" || name == "delete_file" {
                     if args.len() != 1 {
                         return Err(diag(
