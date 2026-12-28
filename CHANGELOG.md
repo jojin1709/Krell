@@ -8,6 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.1.1] — 2026-12-28
+
+### Changed
+- Run user programs on a dedicated thread with a **128 MB virtual stack** (`kestrel_rt_run_entry` in `runtime`) so deep recursion works safely for both small and large stack frames.
+- Raised `MAX_CALL_DEPTH` from `1,024` to **`100,000`** calls. Calls deeper than `100,000` still exit cleanly with code `1` and a friendly runtime error message.
+- Removed duplicate entry shim code from `crates/cli/src/main.rs` so dev builds and standalone `lld-link.exe` builds share the exact same runtime entry path.
+- Added end-to-end tests for 100,000 recursive calls with both small and large (16 live locals) stack frames, plus the `> 100,000` friendly error.
+
+---
+
 ## [0.1.0] — 2026-12-28
 
 First standalone Windows `x86_64` release candidate (no Rust, MinGW, or Visual Studio Build Tools required).

@@ -93,7 +93,7 @@ struct RtFuncs {
     json_as_bool: FuncId,
     json_set: FuncId,
     json_push: FuncId,
-    finish: FuncId,
+    run_entry: FuncId,
     call_enter: FuncId,
     call_exit: FuncId,
     map_new: FuncId,
@@ -551,7 +551,7 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
             None,
         )?,
         json_push: mk(module, "kestrel_rt_json_push", &[i64t, i64t, ptr], None)?,
-        finish: mk(module, "kestrel_rt_finish", &[], None)?,
+        run_entry: mk(module, "kestrel_rt_run_entry", &[ptr], None)?,
         call_enter: mk(module, "kestrel_rt_call_enter", &[ptr, i64t, i64t], None)?,
         call_exit: mk(module, "kestrel_rt_call_exit", &[], None)?,
         array_get: mk(
@@ -744,10 +744,11 @@ fn define_crt_entry(
     builder.switch_to_block(block);
     builder.seal_block(block);
 
+    let ptr_type = module.target_config().pointer_type();
     let entry_fn = module.declare_func_in_func(entry_id, builder.func);
-    builder.ins().call(entry_fn, &[]);
-    let finish_fn = module.declare_func_in_func(rt.finish, builder.func);
-    builder.ins().call(finish_fn, &[]);
+    let entry_ptr = builder.ins().func_addr(ptr_type, entry_fn);
+    let run_fn = module.declare_func_in_func(rt.run_entry, builder.func);
+    builder.ins().call(run_fn, &[entry_ptr]);
     builder.ins().return_(&[]);
     builder.finalize(frontend_config);
 

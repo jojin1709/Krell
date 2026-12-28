@@ -531,7 +531,8 @@ thread_local! {
     static CALL_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-const MAX_CALL_DEPTH: usize = 1024;
+const MAX_CALL_DEPTH: usize = 100_000;
+const USER_STACK_SIZE: usize = 128 * 1024 * 1024; // 128 MB virtual reserve (committed lazily)
 
 /// Increment the call depth counter. Exits with code 1 and a friendly message
 /// if recursion exceeds `MAX_CALL_DEPTH`.
@@ -646,6 +647,36 @@ pub extern "C" fn kestrel_rt_finish() -> ! {
         }
     }
     std::process::exit(0);
+}
+
+/// Run the user program entry point on a dedicated thread with a large stack
+/// (`USER_STACK_SIZE` = 128 MB virtual reserve) so deep recursion (100,000+ calls,
+/// including large stack frames) succeeds safely, then report peak memory / leaks
+/// from that same thread and exit cleanly.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_run_entry(entry: extern "C" fn()) -> ! {
+    let entry_addr = entry as usize;
+    let handle = std::thread::Builder::new()
+        .name("kestrel-main".to_string())
+        .stack_size(USER_STACK_SIZE)
+        .spawn(move || {
+            let f: extern "C" fn() = unsafe { std::mem::transmute(entry_addr) };
+            f();
+            kestrel_rt_finish();
+        });
+    match handle {
+        Ok(h) => match h.join() {
+            Ok(()) => std::process::exit(0),
+            Err(_) => {
+                eprintln!("runtime error: main thread exited unexpectedly");
+                std::process::exit(1);
+            }
+        },
+        Err(e) => {
+            eprintln!("runtime error: failed to start main thread: {e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 #[no_mangle]

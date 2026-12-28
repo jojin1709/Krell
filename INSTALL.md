@@ -1,4 +1,4 @@
-# Installing Kestrel (v0.1.0) on Windows
+# Installing Kestrel (v0.1.1) on Windows
 
 You do **not** need Rust, Visual Studio, MinGW, or any extra installer to use Kestrel.
 
@@ -23,7 +23,7 @@ Open PowerShell or Command Prompt in that folder and run:
 You should see:
 
 ```text
-kestrel 0.1.0
+kestrel 0.1.1
 ```
 
 ## 3. Run your first program
@@ -57,5 +57,5 @@ If you want to run `kestrel` from any folder:
 - **Single-threaded runtime** (no threads or async yet).
 - **Reference cycles are not collected:** acyclic data is freed immediately with zero leaks, and `say()` prints `<cycle>` safely, but a cycle of structs/arrays stays alive until the program exits.
 - **`sqrt()` on negative floats returns `NaN`** (standard IEEE 754).
-- **Recursion depth is capped at `1024` calls** (exits cleanly with code `1` and a friendly message).
+- **Recursion depth is capped at `100,000` calls** on a 128 MB user stack (exits cleanly with code `1` and a friendly message).
 - **No package manager, debugger, or language server (LSP) yet.**

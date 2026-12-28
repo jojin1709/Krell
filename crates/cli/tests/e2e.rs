@@ -1350,8 +1350,62 @@ true
 
 #[test]
 fn e2e_deep_recursion_friendly_error() {
-    let src = "fun boom(n: int) -> int {\n    return boom(n + 1) + 1\n}\nfun main() {\n    say(boom(0))\n}\n";
-    let (_, err, code, _) = run_ks(src);
+    // 1. Small stack frame: 100,000 nested calls succeed (minus 1 for main -> 99,999).
+    let small_ok = r#"
+fun down(n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    return down(n - 1) + 1
+}
+fun main() {
+    say(down(99998))
+}
+"#;
+    let (out, err, code, _) = run_ks(small_ok);
+    assert_eq!(code, 0, "small frame 100k stderr: {err}");
+    assert_eq!(out.trim(), "99998");
+
+    // 2. Large stack frame (16 live locals across the recursive call): 99,998 nested calls succeed.
+    let large_ok = r#"
+fun down_big(n: int) -> int {
+    let a1 = n + 1
+    let a2 = n + 2
+    let a3 = n + 3
+    let a4 = n + 4
+    let a5 = n + 5
+    let a6 = n + 6
+    let a7 = n + 7
+    let a8 = n + 8
+    let a9 = n + 9
+    let a10 = n + 10
+    let a11 = n + 11
+    let a12 = n + 12
+    let a13 = n + 13
+    let a14 = n + 14
+    let a15 = n + 15
+    let a16 = n + 16
+    if n == 0 {
+        return 0
+    }
+    let r = down_big(n - 1)
+    if a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 >= 0 {
+        return r + 1
+    }
+    return r
+}
+fun main() {
+    say(down_big(99998))
+}
+"#;
+    let (out, err, code, _) = run_ks(large_ok);
+    assert_eq!(code, 0, "large frame 100k stderr: {err}");
+    assert_eq!(out.trim(), "99998");
+
+    // 3. Too deep (> 100,000 calls): friendly runtime error, exit code 1, never a crash.
+    let too_deep =
+        "fun boom(n: int) -> int {\n    return boom(n + 1) + 1\n}\nfun main() {\n    say(boom(0))\n}\n";
+    let (_, err, code, _) = run_ks(too_deep);
     assert_eq!(code, 1, "expected exit code 1, stderr: {err}");
     assert!(
         err.contains("maximum call depth"),
