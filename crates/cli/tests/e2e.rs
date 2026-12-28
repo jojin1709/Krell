@@ -1612,3 +1612,93 @@ fn e2e_m5_permission_compile_errors() {
         );
     }
 }
+
+#[test]
+fn e2e_m6_pub_visibility_and_collect_cycles() {
+    // 1. pub visibility: public items work, private items error clearly.
+    let dir = std::env::temp_dir().join(format!("kestrel_m6_pub_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let lib_file = dir.join("secret_lib.ks");
+    let ok_main = dir.join("main_ok.ks");
+    let bad_main = dir.join("main_bad.ks");
+
+    fs::write(
+        &lib_file,
+        r#"
+fun internal_double(x: int) -> int {
+    return x * 2
+}
+pub fun public_calc(x: int) -> int {
+    return internal_double(x) + 1
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        &ok_main,
+        r#"
+import "secret_lib.ks"
+fun main() {
+    say(secret_lib.public_calc(5))
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        &bad_main,
+        r#"
+import "secret_lib.ks"
+fun main() {
+    say(secret_lib.internal_double(5))
+}
+"#,
+    )
+    .unwrap();
+
+    let out_ok = Command::new(kestrel_bin())
+        .env("KESTREL_CHECK_LEAKS", "1")
+        .args(["run", ok_main.to_str().unwrap()])
+        .output()
+        .expect("run ok_main");
+    assert_eq!(
+        out_ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out_ok.stdout).trim(), "11");
+
+    let out_bad = Command::new(kestrel_bin())
+        .args(["check", bad_main.to_str().unwrap()])
+        .output()
+        .expect("check bad_main");
+    assert_eq!(out_bad.status.code(), Some(1));
+    let bad_err = String::from_utf8_lossy(&out_bad.stderr);
+    assert!(
+        bad_err.contains("is private"),
+        "expected private error, got: {bad_err}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    // 2. collect_cycles() frees unreachable struct/array cycle so KESTREL_CHECK_LEAKS=1 passes!
+    let cyc_src = r#"
+struct Node {
+    children: [Node],
+}
+fun make_cycle() {
+    let a = Node { children: [] }
+    let b = Node { children: [] }
+    push(a.children, b)
+    push(b.children, a)
+}
+fun main() {
+    make_cycle()
+    let freed = collect_cycles()
+    say(freed)
+}
+"#;
+    let (out, err, code, _) = run_ks(cyc_src);
+    assert_eq!(code, 0, "collect_cycles stderr: {err}");
+    assert_eq!(out.trim(), "4"); // 2 Node structs + 2 children arrays
+}

@@ -214,6 +214,7 @@ pub enum Instr {
     },
     JsonObject,
     JsonArray,
+    CollectCycles,
     JsonFromStr,
     JsonFromInt,
     JsonFromFloat,
@@ -1326,6 +1327,10 @@ impl Lowerer {
                     self.lower_expr_expect(&args[1], Some(&ValType::Float))?;
                     self.emit(Instr::MathPow);
                     return Ok((None, Some(ValType::Float)));
+                }
+                if name == "collect_cycles" && args.is_empty() {
+                    self.emit(Instr::CollectCycles);
+                    return Ok((None, Some(ValType::Int)));
                 }
                 if name == "json_object" && args.is_empty() {
                     self.emit(Instr::JsonObject);

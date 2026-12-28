@@ -6,12 +6,23 @@ use parser::{Expr, ExprKind, Function, Program, Stmt, StmtKind, StructDef, TypeN
 
 use crate::Diag;
 
-const BUILTINS: &[&str] = &["say", "len", "push", "has", "remove", "keys"];
+const BUILTINS: &[&str] = &[
+    "say",
+    "len",
+    "push",
+    "has",
+    "remove",
+    "keys",
+    "collect_cycles",
+];
 
 struct LoadedMod {
     id: usize,
     struct_names: HashSet<String>,
     func_names: HashSet<String>,
+    pub_structs: HashSet<String>,
+    pub_funcs: HashSet<String>,
+    uses_pub: bool,
     structs: Vec<StructDef>,
     functions: Vec<Function>,
 }
@@ -220,6 +231,19 @@ impl Loader {
             .filter(|f| f.name != "main")
             .map(|f| f.name.clone())
             .collect();
+        let pub_structs: HashSet<String> = ast
+            .structs
+            .iter()
+            .filter(|s| s.is_pub)
+            .map(|s| s.name.clone())
+            .collect();
+        let pub_funcs: HashSet<String> = ast
+            .functions
+            .iter()
+            .filter(|f| f.name != "main" && f.is_pub)
+            .map(|f| f.name.clone())
+            .collect();
+        let uses_pub = !pub_structs.is_empty() || !pub_funcs.is_empty();
 
         // Drop `main()` from imported modules so only entry file's `main()` runs.
         ast.functions.retain(|f| f.name != "main");
@@ -246,6 +270,9 @@ impl Loader {
             id: mod_id,
             struct_names: local_structs,
             func_names: local_funcs,
+            pub_structs,
+            pub_funcs,
+            uses_pub,
             structs: ast.structs,
             functions: ast.functions,
         });
@@ -301,6 +328,15 @@ impl Loader {
                         col: span.col,
                         message: format!("module '{}' has no struct '{}'", alias, member),
                         help: "Check the struct name in the imported file.".to_string(),
+                    });
+                }
+                if tmod.uses_pub && !tmod.pub_structs.contains(member.as_str()) {
+                    return Err(Diag {
+                        file: file.to_string(),
+                        line: span.line,
+                        col: span.col,
+                        message: format!("struct '{}' in module '{}' is private", member, alias),
+                        help: format!("Mark it with `pub struct {}` to export it.", member),
                     });
                 }
                 *ty = TypeName::Named(mangle(target_id, member));
@@ -463,6 +499,18 @@ impl Loader {
                             help: "Check the struct name in the imported file.".to_string(),
                         });
                     }
+                    if tmod.uses_pub && !tmod.pub_structs.contains(member) {
+                        return Err(Diag {
+                            file: file.to_string(),
+                            line: e.span.line,
+                            col: e.span.col,
+                            message: format!(
+                                "struct '{}' in module '{}' is private",
+                                member, alias
+                            ),
+                            help: format!("Mark it with `pub struct {}` to export it.", member),
+                        });
+                    }
                     *name = mangle(target_id, member);
                 } else if let Some(mid) = self_mod {
                     if local_structs.contains(name.as_str()) {
@@ -506,6 +554,21 @@ impl Loader {
                                         ),
                                         help: "Check the function name in the imported file."
                                             .to_string(),
+                                    });
+                                }
+                                if tmod.uses_pub && !tmod.pub_funcs.contains(name.as_str()) {
+                                    return Err(Diag {
+                                        file: file.to_string(),
+                                        line: sp.line,
+                                        col: sp.col,
+                                        message: format!(
+                                            "function '{}' in module '{}' is private",
+                                            name, alias
+                                        ),
+                                        help: format!(
+                                            "Mark it with `pub fun {}` to export it.",
+                                            name
+                                        ),
                                     });
                                 }
                                 let mangled = mangle(target_id, name);

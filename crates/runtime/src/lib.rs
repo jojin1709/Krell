@@ -462,6 +462,114 @@ impl Store {
         }
     }
 
+    /// Push all direct heap-typed child handles of `obj` onto `out`.
+    fn push_heap_children(&self, obj: &HeapObj, out: &mut Vec<i64>) {
+        match obj {
+            HeapObj::Str(_) | HeapObj::Json(_) => {}
+            HeapObj::Array { elem_kind, items } => {
+                if *elem_kind == ValKind::Heap {
+                    for &child in items {
+                        if child > 0 {
+                            out.push(child);
+                        }
+                    }
+                }
+            }
+            HeapObj::Struct { struct_id, fields } => {
+                if let Some(meta) = self.struct_metas.get(*struct_id) {
+                    for (i, &child) in fields.iter().enumerate() {
+                        if meta.field_kinds.get(i) == Some(&ValKind::Heap) && child > 0 {
+                            out.push(child);
+                        }
+                    }
+                }
+            }
+            HeapObj::Map {
+                key_kind,
+                val_kind,
+                entries,
+                ..
+            } => {
+                for (k, v) in entries.iter().flatten() {
+                    if *key_kind == ValKind::Heap && *k > 0 {
+                        out.push(*k);
+                    }
+                    if *val_kind == ValKind::Heap && *v > 0 {
+                        out.push(*v);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reclaim all unreachable reference cycles iteratively using root-counting
+    /// + mark-sweep. Returns the number of objects freed.
+    fn collect_cycles(&mut self) -> i64 {
+        let len = self.objects.len();
+        if self.live == 0 || len <= 1 {
+            return 0;
+        }
+        // 1. Copy current refcounts into `ext_refs`.
+        let mut ext_refs: Vec<i64> = vec![0; len];
+        let mut live_ids: Vec<i64> = Vec::new();
+        for (idx, slot) in self.objects.iter().enumerate().skip(1) {
+            if let Some(entry) = slot {
+                ext_refs[idx] = entry.refs;
+                live_ids.push(idx as i64);
+            }
+        }
+        // 2. Subtract internal edges between live heap objects.
+        let mut children = Vec::new();
+        for &id in &live_ids {
+            if let Some(Some(entry)) = self.objects.get(id as usize) {
+                children.clear();
+                self.push_heap_children(&entry.obj, &mut children);
+                for &c in &children {
+                    if let Some(rc) = ext_refs.get_mut(c as usize) {
+                        *rc -= 1;
+                    }
+                }
+            }
+        }
+        // 3. Seed work stack with externally rooted objects (`ext_refs > 0`).
+        let mut alive = vec![false; len];
+        let mut stack: Vec<i64> = Vec::new();
+        for &id in &live_ids {
+            if ext_refs[id as usize] > 0 {
+                alive[id as usize] = true;
+                stack.push(id);
+            }
+        }
+        // 4. Iteratively mark everything reachable from external roots.
+        while let Some(id) = stack.pop() {
+            if let Some(Some(entry)) = self.objects.get(id as usize) {
+                children.clear();
+                self.push_heap_children(&entry.obj, &mut children);
+                for &c in &children {
+                    let ci = c as usize;
+                    if ci > 0 && ci < len && !alive[ci] && self.objects[ci].is_some() {
+                        alive[ci] = true;
+                        stack.push(c);
+                    }
+                }
+            }
+        }
+        // 5. Free every unmarked live object (guaranteed unreachable cycle).
+        let mut freed = 0i64;
+        for &id in &live_ids {
+            let idx = id as usize;
+            if !alive[idx] {
+                if let Some(entry) = self.objects[idx].take() {
+                    self.live -= 1;
+                    self.release_mem(entry.tracked_bytes, entry.alloc_frame_id);
+                    self.free.push(id);
+                    freed += 1;
+                }
+            }
+        }
+        freed
+    }
+
     fn register_struct(&mut self, id: usize, name: String, nfields: usize) {
         if self.struct_metas.len() <= id {
             self.struct_metas.resize_with(id + 1, || StructMeta {
@@ -964,6 +1072,12 @@ pub extern "C" fn kestrel_rt_release(h: i64) {
 #[no_mangle]
 pub extern "C" fn kestrel_rt_live_count() -> i64 {
     with_store(|s| s.live_count() as i64)
+}
+
+/// Reclaim unreachable reference cycles and return the number of objects freed.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_collect_cycles() -> i64 {
+    with_store(|s| s.collect_cycles())
 }
 
 #[cfg(windows)]
@@ -2978,5 +3092,42 @@ mod tests {
         assert!(st.check_fs_perm("data/ok.txt", false).is_ok());
         st.perms.pop();
         st.perms.pop();
+    }
+
+    #[test]
+    fn m6_collect_cycles_frees_unreachable_cycles_only() {
+        let mut st = Store::new();
+        // Rooted object must survive.
+        let keep = st.insert(HeapObj::Str("alive".to_string()));
+
+        // Deliberate 2-node array cycle: a -> b -> a, then drop external refs.
+        let a = st.insert(HeapObj::Array {
+            elem_kind: ValKind::Heap,
+            items: Vec::new(),
+        });
+        let b = st.insert(HeapObj::Array {
+            elem_kind: ValKind::Heap,
+            items: Vec::new(),
+        });
+        st.retain(b);
+        if let Some(HeapObj::Array { items, .. }) = st.get_mut(a).map(|e| &mut e.obj) {
+            items.push(b);
+        }
+        st.retain(a);
+        if let Some(HeapObj::Array { items, .. }) = st.get_mut(b).map(|e| &mut e.obj) {
+            items.push(a);
+        }
+        // Drop both external refs; cycle keeps internal refcounts == 1.
+        st.release(a);
+        st.release(b);
+        assert_eq!(st.live_count(), 3); // keep + a + b
+
+        let freed = st.collect_cycles();
+        assert_eq!(freed, 2);
+        assert_eq!(st.live_count(), 1);
+        assert_eq!(st.get_str(keep).as_deref(), Some("alive"));
+
+        st.release(keep);
+        assert_eq!(st.live_count(), 0);
     }
 }

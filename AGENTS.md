@@ -45,7 +45,9 @@
 - 2026-12-27: Review tasks 1 & 2 fixed: rejected float `%` (`types`/`codegen`), passed declared return type for `return []` (`ir`), rejected duplicate function/parameter names and missing return paths (`types`), and gated `-lmingwex`/`-lmsvcrt` on `cfg!(target_env = "gnu")` (`cli`). Added failing-first tests (75 tests total). All checks pass.
 - 2026-12-28: `v0.1.1` pre-release published (`ec6881a`, 128 MB user stack, 100k call depth guard, 8 MB compiler thread for MSVC debug builds). CI 3/3 green; downloaded zip SHA-256 verified.
 - 2026-12-28: Milestone 5 Stage 5.1 (`@limit(memory: ..., steps: ...)`) implemented across `lexer`, `parser`, `types`, `ir`, `runtime`, `codegen`, and E2E tests (103 tests passing, `fmt`/`clippy` clean). CI 3/3 green (`52331755457`).
-- 2026-12-28: Milestone 5 Stage 5.2 (`@allow(fs.read: ..., fs.write: ..., net: ...)`) implemented across `parser`, `types`, `ir`, `runtime`, `codegen`, and E2E tests with tighten-only nesting and `..` path traversal rejection (106 tests passing, `fmt`/`clippy` clean).
+- 2026-12-28: Milestone 5 Stage 5.2 (`@allow(fs.read: ..., fs.write: ..., net: ...)`) implemented across `parser`, `types`, `ir`, `runtime`, `codegen`, and E2E tests with tighten-only nesting and `..` path traversal rejection (106 tests passing, `fmt`/`clippy` clean). CI 3/3 green (`52334462857`).
+- 2026-12-28: `v0.2.0` pre-release published (`840abb2`, Milestone 5 `@limit` + `@allow`), CI 3/3 green (`52336661445`), repo made PUBLIC, GitHub Pages & About updated, downloaded zip SHA-256 verified.
+- 2026-12-28: Milestone 6 implemented: `pub fun` / `pub struct` module visibility (`lexer`/`parser`/`modules.rs`, backwards-compatible) and iterative `collect_cycles() -> int` root-counting + mark-sweep cycle collector (`runtime`/`types`/`ir`/`codegen`). 108 tests passing, `fmt`/`clippy` clean.
 
 ## Notes / deviations
 

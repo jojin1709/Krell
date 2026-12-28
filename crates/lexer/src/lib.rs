@@ -12,6 +12,8 @@ use logos::Logos;
 enum RawToken {
     #[token("fun")]
     KwFun,
+    #[token("pub")]
+    KwPub,
     #[token("let")]
     KwLet,
     #[token("var")]
@@ -185,6 +187,7 @@ pub enum TokenKind {
     Str(String),
     Ident(String),
     KwFun,
+    KwPub,
     KwLet,
     KwVar,
     KwIf,
@@ -266,6 +269,7 @@ fn line_col(input: &str, offset: usize) -> (usize, usize) {
 fn to_kind(raw: RawToken) -> TokenKind {
     match raw {
         RawToken::KwFun => TokenKind::KwFun,
+        RawToken::KwPub => TokenKind::KwPub,
         RawToken::KwLet => TokenKind::KwLet,
         RawToken::KwVar => TokenKind::KwVar,
         RawToken::KwIf => TokenKind::KwIf,

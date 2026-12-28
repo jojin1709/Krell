@@ -1788,6 +1788,16 @@ impl Checker {
                     }
                     return Ok(Type::Fallible(Box::new(Type::None)));
                 }
+                if name == "collect_cycles" {
+                    if !args.is_empty() {
+                        return Err(diag(
+                            e.span,
+                            format!("'collect_cycles' expects 0 arguments, found {}", args.len()),
+                            "Call it like `collect_cycles()`.",
+                        ));
+                    }
+                    return Ok(Type::Int);
+                }
                 if name == "json_object" || name == "json_array" {
                     if !args.is_empty() {
                         return Err(diag(

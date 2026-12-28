@@ -150,10 +150,14 @@ Full design lives in `spec/grammar.md` (Section 10). No compiler code yet.
 - Unannotated functions remain unrestricted so all Milestone 1–4 programs keep working.
 - [x] `parser`, `types`, `ir`, `runtime`, `codegen`, and E2E tests (106 total).
 
+### Milestone 6 — Memory & Visibility (done)
+- [x] `pub fun` / `pub struct` module visibility (`lexer`, `parser`, `cli/src/modules.rs`; backwards-compatible when a module uses no `pub`).
+- [x] Iterative `collect_cycles() -> int` root-counting + mark-sweep cycle collector (`runtime`, `types`, `ir`, `codegen`, `cli/src/modules.rs`), verified freeing unreachable `struct Node { children: [Node] }` cycles with `KESTREL_CHECK_LEAKS=1`.
+
 ### Later (only on request)
 
-Visibility modifiers (`pub`), cycle collection / weak refs, networking,
-web, AI agents, mobile, self-hosting; website/playground UI (Apple-style,
+Multi-threading, networking stdlib APIs (enforcing `@allow(net: ...)`), LSP/formatter,
+Linux/macOS builds, web, AI agents, mobile, self-hosting; website/playground UI (Apple-style,
 flat, spacious).
 
 ## Progress log

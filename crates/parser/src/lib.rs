@@ -47,6 +47,7 @@ pub struct StructField {
 pub struct StructDef {
     pub name: String,
     pub name_span: Span,
+    pub is_pub: bool,
     pub fields: Vec<StructField>,
 }
 
@@ -205,6 +206,7 @@ pub struct Annotation {
 pub struct Function {
     pub name: String,
     pub name_span: Span,
+    pub is_pub: bool,
     pub annotations: Vec<Annotation>,
     pub params: Vec<(String, TypeName, Span)>,
     pub ret: Option<TypeName>,
@@ -243,6 +245,7 @@ fn kind_name(kind: &TokenKind) -> &'static str {
         TokenKind::Str(_) => "string",
         TokenKind::Ident(_) => "identifier",
         TokenKind::KwFun => "keyword 'fun'",
+        TokenKind::KwPub => "keyword 'pub'",
         TokenKind::KwLet => "keyword 'let'",
         TokenKind::KwVar => "keyword 'var'",
         TokenKind::KwIf => "keyword 'if'",
@@ -462,6 +465,24 @@ impl<'a> Parser<'a> {
                     );
                 }
                 imports.push(self.parse_import_decl()?);
+            } else if self.at(&TokenKind::KwPub) {
+                let pub_sp = self.peek_span();
+                self.advance();
+                if self.at(&TokenKind::KwStruct) {
+                    let mut sd = self.parse_struct_def()?;
+                    sd.is_pub = true;
+                    structs.push(sd);
+                } else if self.at(&TokenKind::KwFun) {
+                    let mut f = self.parse_function()?;
+                    f.is_pub = true;
+                    functions.push(f);
+                } else {
+                    return Err(self.err_at_span(
+                        pub_sp,
+                        "expected 'fun' or 'struct' after 'pub'",
+                        "Use `pub fun ...` or `pub struct ...` to export a declaration.",
+                    ));
+                }
             } else if self.at(&TokenKind::KwStruct) {
                 structs.push(self.parse_struct_def()?);
             } else if self.at(&TokenKind::At) {
@@ -469,6 +490,7 @@ impl<'a> Parser<'a> {
                 while self.at(&TokenKind::At) {
                     annotations.push(self.parse_annotation()?);
                 }
+                let is_pub = self.eat(&TokenKind::KwPub);
                 if self.at(&TokenKind::KwStruct) {
                     return Err(self.err_at_span(
                         annotations[0].span,
@@ -484,6 +506,7 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 let mut f = self.parse_function()?;
+                f.is_pub = is_pub;
                 f.annotations = annotations;
                 functions.push(f);
             } else if self.at(&TokenKind::KwFun) {
@@ -559,6 +582,7 @@ impl<'a> Parser<'a> {
         Ok(StructDef {
             name,
             name_span,
+            is_pub: false,
             fields,
         })
     }
@@ -692,6 +716,7 @@ impl<'a> Parser<'a> {
         Ok(Function {
             name,
             name_span,
+            is_pub: false,
             annotations: Vec::new(),
             params,
             ret,

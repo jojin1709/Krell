@@ -78,6 +78,7 @@ struct RtFuncs {
     append_file: FuncId,
     input_line: FuncId,
     json_object: FuncId,
+    collect_cycles: FuncId,
     json_array: FuncId,
     json_from_str: FuncId,
     json_from_int: FuncId,
@@ -516,6 +517,7 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         append_file: mk(module, "kestrel_rt_append_file", &[i64t, i64t, ptr], None)?,
         input_line: mk(module, "kestrel_rt_input_line", &[i64t, ptr], Some(i64t))?,
         json_object: mk(module, "kestrel_rt_json_object", &[], Some(i64t))?,
+        collect_cycles: mk(module, "kestrel_rt_collect_cycles", &[], Some(i64t))?,
         json_array: mk(module, "kestrel_rt_json_array", &[], Some(i64t))?,
         json_from_str: mk(module, "kestrel_rt_json_from_str", &[i64t], Some(i64t))?,
         json_from_int: mk(module, "kestrel_rt_json_from_int", &[i64t], Some(i64t))?,
@@ -1948,6 +1950,12 @@ fn define_function(
                 builder.def_var(vars[*err_slot], err_val);
                 stack.push(val);
                 tstack.push(Ty::Str);
+            }
+            Instr::CollectCycles => {
+                let f = module.declare_func_in_func(rt.collect_cycles, builder.func);
+                let call = builder.ins().call(f, &[]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
             }
             Instr::JsonObject => {
                 let f = module.declare_func_in_func(rt.json_object, builder.func);
