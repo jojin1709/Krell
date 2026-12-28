@@ -143,3 +143,5 @@ jobs:
           $brokenOut = & "_broken/kestrel.exe" build examples/hello.ks 2>&1
           if ($LASTEXITCODE -eq 0) { throw "Expected broken release build to fail without falling back to rustc" }
           Write-Host "Verified no rustc fallback: $brokenOut"
+          $global:LASTEXITCODE = 0
+          exit 0
