@@ -2107,6 +2107,117 @@ impl Checker {
                         Type::String,
                     )))));
                 }
+                if name == "http_serve" {
+                    if args.len() != 3 {
+                        return Err(diag(
+                            e.span,
+                            format!("'http_serve' expects 3 arguments, found {}", args.len()),
+                            "Call it like `http_serve(\"127.0.0.1:8080\", \"Hello\", 0)`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    let t2 = self.check_expr_expect(&args[2], Some(&Type::Int))?;
+                    if t0 != Type::String || t1 != Type::String || t2 != Type::Int {
+                        return Err(diag(
+                            e.span,
+                            "'http_serve' expects (string, string, int)",
+                            "Pass address string, response body string, and max_requests int.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::None)));
+                }
+                if name == "tcp_listen" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'tcp_listen' expects 1 argument, found {}", args.len()),
+                            "Call it like `tcp_listen(\"127.0.0.1:8080\")`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    if t != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            "'tcp_listen' expects a string address",
+                            "Pass e.g. \"127.0.0.1:8080\".",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Int)));
+                }
+                if name == "tcp_accept" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'tcp_accept' expects 1 argument, found {}", args.len()),
+                            "Call it like `tcp_accept(listener)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            "'tcp_accept' expects an int listener handle",
+                            "Pass the handle returned by `tcp_listen`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Int)));
+                }
+                if name == "tcp_read" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'tcp_read' expects 1 argument, found {}", args.len()),
+                            "Call it like `tcp_read(stream)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            "'tcp_read' expects an int stream handle",
+                            "Pass the handle returned by `tcp_accept`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "tcp_write" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'tcp_write' expects 2 arguments, found {}", args.len()),
+                            "Call it like `tcp_write(stream, \"hi\")`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    if t0 != Type::Int || t1 != Type::String {
+                        return Err(diag(
+                            e.span,
+                            "'tcp_write' expects (int, string)",
+                            "Pass stream handle and string data.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::None)));
+                }
+                if name == "tcp_close" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'tcp_close' expects 1 argument, found {}", args.len()),
+                            "Call it like `tcp_close(handle)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            "'tcp_close' expects an int handle",
+                            "Pass a listener or stream handle.",
+                        ));
+                    }
+                    return Ok(Type::None);
+                }
                 if name == "http_get" {
                     if args.len() != 1 {
                         return Err(diag(
@@ -2150,6 +2261,117 @@ impl Checker {
                         ));
                     }
                     return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "http_serve" {
+                    if args.len() != 3 {
+                        return Err(diag(
+                            e.span,
+                            format!("'http_serve' expects 3 arguments, found {}", args.len()),
+                            "Call it like `http_serve(\"127.0.0.1:8080\", \"Hello\", 0)`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    let t2 = self.check_expr_expect(&args[2], Some(&Type::Int))?;
+                    if t0 != Type::String || t1 != Type::String || t2 != Type::Int {
+                        return Err(diag(
+                            e.span,
+                            "'http_serve' expects (string, string, int)",
+                            "Pass address string, response body string, and max_requests int.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::None)));
+                }
+                if name == "tcp_listen" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'tcp_listen' expects 1 argument, found {}", args.len()),
+                            "Call it like `tcp_listen(\"127.0.0.1:8080\")`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    if t != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            "'tcp_listen' expects a string address",
+                            "Pass e.g. \"127.0.0.1:8080\".",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Int)));
+                }
+                if name == "tcp_accept" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'tcp_accept' expects 1 argument, found {}", args.len()),
+                            "Call it like `tcp_accept(listener)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            "'tcp_accept' expects an int listener handle",
+                            "Pass the handle returned by `tcp_listen`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Int)));
+                }
+                if name == "tcp_read" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'tcp_read' expects 1 argument, found {}", args.len()),
+                            "Call it like `tcp_read(stream)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            "'tcp_read' expects an int stream handle",
+                            "Pass the handle returned by `tcp_accept`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "tcp_write" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'tcp_write' expects 2 arguments, found {}", args.len()),
+                            "Call it like `tcp_write(stream, \"hi\")`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    if t0 != Type::Int || t1 != Type::String {
+                        return Err(diag(
+                            e.span,
+                            "'tcp_write' expects (int, string)",
+                            "Pass stream handle and string data.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::None)));
+                }
+                if name == "tcp_close" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'tcp_close' expects 1 argument, found {}", args.len()),
+                            "Call it like `tcp_close(handle)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            "'tcp_close' expects an int handle",
+                            "Pass a listener or stream handle.",
+                        ));
+                    }
+                    return Ok(Type::None);
                 }
                 if name == "http_get" {
                     if args.len() != 1 {

@@ -2015,3 +2015,44 @@ fun main() {
     assert!(out.contains("two"), "stdout: {out}");
     assert!(out.contains("matched-str"), "stdout: {out}");
 }
+
+#[test]
+fn e2e_http_serve_and_net_permission() {
+    // Pick a free ephemeral port and immediately drop the probe listener.
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe");
+        l.local_addr().unwrap().port()
+    };
+    let src = format!(
+        r#"
+@allow(net: false)
+fun blocked() -> ! {{
+    try http_serve("127.0.0.1:{port}", "nope", 1)
+}}
+
+@allow(net: true)
+fun server() {{
+    http_serve("127.0.0.1:{port}", "hello-from-krell-server", 1) catch err {{
+        say("srv-err:" + err)
+    }}
+}}
+
+@allow(net: true)
+fun main() -> ! {{
+    let err_msg = "ok"
+    blocked() catch e {{
+        say("blocked-ok")
+    }}
+    let t = spawn(server)
+    sleep(150)
+    let resp = try http_get("http://127.0.0.1:{port}/")
+    say(resp)
+    join(t)
+}}
+"#
+    );
+    let (out, err, code, _) = run_ks(&src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("blocked-ok"), "stdout: {out}");
+    assert!(out.contains("hello-from-krell-server"), "stdout: {out}");
+}

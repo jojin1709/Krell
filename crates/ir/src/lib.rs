@@ -240,6 +240,22 @@ pub enum Instr {
     HttpPost {
         err_slot: usize,
     },
+    HttpServe {
+        err_slot: usize,
+    },
+    TcpListen {
+        err_slot: usize,
+    },
+    TcpAccept {
+        err_slot: usize,
+    },
+    TcpRead {
+        err_slot: usize,
+    },
+    TcpWrite {
+        err_slot: usize,
+    },
+    TcpClose,
     JsonFromStr,
     JsonFromInt,
     JsonFromFloat,
@@ -1525,6 +1541,11 @@ impl Lowerer {
                     self.emit(Instr::IntToFloat);
                     return Ok((None, Some(ValType::Float)));
                 }
+                if name == "tcp_close" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+                    self.emit(Instr::TcpClose);
+                    return Ok((None, Some(ValType::Void)));
+                }
                 if name == "str" && args.len() == 1 {
                     let (_k, arg_ty) = self.lower_expr_expect(&args[0], None)?;
                     match arg_ty {
@@ -1827,6 +1848,39 @@ impl Lowerer {
             let err_slot = self.fresh_slot(ValType::Int);
             self.emit(Instr::HttpPost { err_slot });
             return Ok((err_slot, ValType::Str));
+        }
+        if name == "http_serve" && args.len() == 3 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+            self.lower_expr_expect(&args[2], Some(&ValType::Int))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::HttpServe { err_slot });
+            return Ok((err_slot, ValType::Void));
+        }
+        if name == "tcp_listen" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::TcpListen { err_slot });
+            return Ok((err_slot, ValType::Int));
+        }
+        if name == "tcp_accept" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::TcpAccept { err_slot });
+            return Ok((err_slot, ValType::Int));
+        }
+        if name == "tcp_read" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::TcpRead { err_slot });
+            return Ok((err_slot, ValType::Str));
+        }
+        if name == "tcp_write" && args.len() == 2 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::TcpWrite { err_slot });
+            return Ok((err_slot, ValType::Void));
         }
         if name == "write_file" && args.len() == 2 {
             self.lower_expr_expect(&args[0], Some(&ValType::Str))?;

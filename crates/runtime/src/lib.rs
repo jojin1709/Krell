@@ -1627,6 +1627,230 @@ fn http_request(method: &str, url: &str, body: Option<&str>) -> Result<String, S
     Ok(body_text.to_string())
 }
 
+enum NetHandle {
+    Listener(std::net::TcpListener),
+    Stream(std::net::TcpStream),
+}
+
+struct NetTable {
+    next_id: i64,
+    handles: HashMap<i64, NetHandle>,
+}
+
+fn with_net<R>(f: impl FnOnce(&mut NetTable) -> R) -> R {
+    static TABLE: OnceLock<Mutex<NetTable>> = OnceLock::new();
+    let lock = TABLE.get_or_init(|| {
+        Mutex::new(NetTable {
+            next_id: 1,
+            handles: HashMap::new(),
+        })
+    });
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard)
+}
+
+unsafe fn set_err(err_out: *mut i64, msg: String) {
+    if !err_out.is_null() {
+        let eh = with_store(|s| s.insert(HeapObj::Str(msg)));
+        unsafe { *err_out = eh };
+    }
+}
+
+/// Bind a TCP listener on `addr` (e.g. `"127.0.0.1:8080"`), enforcing `@allow(net: ...)`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_tcp_listen(addr_h: i64, err_out: *mut i64) -> i64 {
+    let (addr, denied) = with_store(|s| {
+        let a = s.get_str_ref(addr_h).unwrap_or("").to_string();
+        let d = s.check_net_perm(&format!("tcp://{a}")).err();
+        s.release(addr_h);
+        (a, d)
+    });
+    if let Some(msg) = denied {
+        set_err(err_out, msg);
+        return 0;
+    }
+    match std::net::TcpListener::bind(&addr) {
+        Ok(listener) => {
+            clear_err(err_out);
+            with_net(|t| {
+                let id = t.next_id;
+                t.next_id += 1;
+                t.handles.insert(id, NetHandle::Listener(listener));
+                id
+            })
+        }
+        Err(e) => {
+            set_err(err_out, format!("tcp_listen '{addr}' failed: {e}"));
+            0
+        }
+    }
+}
+
+/// Accept a single incoming TCP connection on `listener_id`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_tcp_accept(listener_id: i64, err_out: *mut i64) -> i64 {
+    let listener = with_net(|t| match t.handles.get(&listener_id) {
+        Some(NetHandle::Listener(l)) => l.try_clone().ok(),
+        _ => None,
+    });
+    let Some(listener) = listener else {
+        set_err(
+            err_out,
+            format!("tcp_accept: invalid listener handle {listener_id}"),
+        );
+        return 0;
+    };
+    match listener.accept() {
+        Ok((stream, _)) => {
+            clear_err(err_out);
+            with_net(|t| {
+                let id = t.next_id;
+                t.next_id += 1;
+                t.handles.insert(id, NetHandle::Stream(stream));
+                id
+            })
+        }
+        Err(e) => {
+            set_err(err_out, format!("tcp_accept failed: {e}"));
+            0
+        }
+    }
+}
+
+/// Read up to 64 KB of UTF-8 text from a TCP stream handle.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_tcp_read(stream_id: i64, err_out: *mut i64) -> i64 {
+    let stream = with_net(|t| match t.handles.get(&stream_id) {
+        Some(NetHandle::Stream(s)) => s.try_clone().ok(),
+        _ => None,
+    });
+    let Some(mut stream) = stream else {
+        set_err(
+            err_out,
+            format!("tcp_read: invalid stream handle {stream_id}"),
+        );
+        return 0;
+    };
+    let mut buf = vec![0u8; 65536];
+    match std::io::Read::read(&mut stream, &mut buf) {
+        Ok(n) => {
+            clear_err(err_out);
+            let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            with_store(|s| s.insert(HeapObj::Str(text)))
+        }
+        Err(e) => {
+            set_err(err_out, format!("tcp_read failed: {e}"));
+            0
+        }
+    }
+}
+
+/// Write a UTF-8 string to a TCP stream handle and flush.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_tcp_write(stream_id: i64, data_h: i64, err_out: *mut i64) {
+    let data = with_store(|s| {
+        let d = s.get_str_ref(data_h).unwrap_or("").to_string();
+        s.release(data_h);
+        d
+    });
+    let stream = with_net(|t| match t.handles.get(&stream_id) {
+        Some(NetHandle::Stream(s)) => s.try_clone().ok(),
+        _ => None,
+    });
+    let Some(mut stream) = stream else {
+        set_err(
+            err_out,
+            format!("tcp_write: invalid stream handle {stream_id}"),
+        );
+        return;
+    };
+    if let Err(e) = std::io::Write::write_all(&mut stream, data.as_bytes())
+        .and_then(|_| std::io::Write::flush(&mut stream))
+    {
+        set_err(err_out, format!("tcp_write failed: {e}"));
+    } else {
+        clear_err(err_out);
+    }
+}
+
+/// Close a TCP listener or stream handle.
+#[no_mangle]
+pub extern "C" fn krell_rt_tcp_close(handle_id: i64) {
+    with_net(|t| {
+        t.handles.remove(&handle_id);
+    });
+}
+
+/// Serve a simple HTTP/1.1 `200 OK text/plain` response on `addr`.
+/// `max_requests == 0` runs forever; `> 0` handles that many requests and returns.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_http_serve(
+    addr_h: i64,
+    body_h: i64,
+    max_requests: i64,
+    err_out: *mut i64,
+) {
+    let (addr, body, denied) = with_store(|s| {
+        let a = s.get_str_ref(addr_h).unwrap_or("").to_string();
+        let b = s.get_str_ref(body_h).unwrap_or("").to_string();
+        let d = s.check_net_perm(&format!("http://{a}")).err();
+        s.release(addr_h);
+        s.release(body_h);
+        (a, b, d)
+    });
+    if let Some(msg) = denied {
+        set_err(err_out, msg);
+        return;
+    }
+    let listener = match std::net::TcpListener::bind(&addr) {
+        Ok(l) => l,
+        Err(e) => {
+            set_err(err_out, format!("http_serve '{addr}' failed: {e}"));
+            return;
+        }
+    };
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut handled = 0i64;
+    loop {
+        match listener.accept() {
+            Ok((mut sock, _)) => {
+                let mut req_buf = [0u8; 4096];
+                let _ = std::io::Read::read(&mut sock, &mut req_buf);
+                let _ = std::io::Write::write_all(&mut sock, resp.as_bytes());
+                let _ = std::io::Write::flush(&mut sock);
+                let _ = sock.shutdown(std::net::Shutdown::Write);
+                handled += 1;
+                if max_requests > 0 && handled >= max_requests {
+                    break;
+                }
+            }
+            Err(e) => {
+                set_err(err_out, format!("http_serve accept failed: {e}"));
+                return;
+            }
+        }
+    }
+    clear_err(err_out);
+}
+
 /// Performs an HTTP/1.1 GET request (`http://` only), enforcing `@allow(net: ...)`.
 ///
 /// # Safety
