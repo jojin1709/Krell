@@ -4,7 +4,7 @@ use std::process::Command;
 use std::time::Instant;
 
 fn krell_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_cli"))
+    PathBuf::from(env!("CARGO_BIN_EXE_krell"))
 }
 
 fn run_ks(src: &str) -> (String, String, i32, std::time::Duration) {

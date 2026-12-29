@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20x86__64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x86_64">
-  <img src="https://img.shields.io/badge/Status-v0.5.0%20Pre--release-238636?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-v0.6.0%20Latest-238636?style=flat-square" alt="Status">
   <a href="https://github.com/jojin1709/krell/actions/workflows/ci.yml"><img src="https://github.com/jojin1709/krell/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
   <br>
@@ -125,7 +125,7 @@ Nested `@limit` and `@allow` scopes are **tighten-only** (inner functions cannot
 
 ### Use Krell (no Rust, MinGW, or Visual Studio needed)
 
-Download **`krell-windows-x86_64.zip`** (and optional `.sha256` checksum) from the **[`v0.5.0` pre-release](https://github.com/jojin1709/krell/releases/tag/v0.5.0)** and unzip it — nothing else to install:
+Download **`krell-windows-x86_64.zip`** (and optional `.sha256` checksum) from the **[`v0.6.0` release](https://github.com/jojin1709/Krell/releases/tag/v0.6.0)** and unzip it — nothing else to install:
 
 ```powershell
 .\krell.exe --version
@@ -175,11 +175,11 @@ cargo run -p cli -- run examples/config.krl
 | `krell test [path]` | Discover and run `*_test.krl` files with `KRELL_CHECK_LEAKS=1`, reporting pass/fail timings. |
 | `krell fmt [--check] <file>` | Format a `.krl` source file in place (4-space indent, LF newlines, idempotent) or check formatting in CI. |
 | `krell lsp` | Run the stdio Language Server Protocol server (diagnostics, hover, definition, completion, formatting). |
-| `krell version` / `--version` | Print the Krell version (`krell 0.5.2`). |
+| `krell version` / `--version` | Print the Krell version (`krell 0.6.0`). |
 
 ### VS Code Extension
 
-Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** (or download `krell-lang-0.5.1.vsix` from [`editors/vscode/`](editors/vscode)):
+Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** (or download `krell-lang-0.6.0.vsix` from [`editors/vscode/`](editors/vscode)):
 
 ```powershell
 code --install-extension jojin1709.krell-lang

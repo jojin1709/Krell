@@ -62,7 +62,7 @@ jobs:
       - name: Run unit & compile tests (native codegen targets Windows x86_64 COFF)
         run: |
           cargo test --workspace --exclude krell-cli
-          cargo test -p krell-cli --bin cli
+          cargo test -p krell-cli --bin krell
 
   package-windows:
     runs-on: windows-latest
@@ -93,7 +93,7 @@ jobs:
       - name: Assemble v0.1.0 release zip and SHA-256 checksum
         shell: pwsh
         run: |
-          Copy-Item target/release/cli.exe dist/krell/krell.exe -Force
+          Copy-Item target/release/krell.exe dist/krell/krell.exe -Force
           Copy-Item target/release/krell_runtime.dll dist/krell/lib/krell_runtime.dll -Force
           Copy-Item target/release/krell_runtime.dll.lib dist/krell/lib/krell_runtime.dll.lib -Force
           Copy-Item -Recurse LICENSES dist/krell/LICENSES
@@ -187,7 +187,7 @@ jobs:
           $ver1 = & $krell --version
           $ver2 = & $krell version
           Write-Host "Version flags: '$ver1' / '$ver2'"
-          if ($ver1 -ne "krell 0.5.2" -or $ver2 -ne "krell 0.5.2") {
+          if ($ver1 -ne "krell 0.6.0" -or $ver2 -ne "krell 0.6.0") {
             throw "Unexpected version output: '$ver1' / '$ver2'"
           }
 

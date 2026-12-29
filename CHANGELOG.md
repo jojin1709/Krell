@@ -8,6 +8,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.6.0] — 2026-12-29
+
+### Added
+- **Enums & Exhaustive `match`:** `enum` declarations (including `pub enum`), `Enum.Variant` tags (zero-heap native `i64`), `match` statements on enums, `int`, `string`, and `bool` with exhaustiveness checking and wildcard `_`.
+- **f-String Interpolation:** Python-style `f"hi {name}, {n + 1}, {{braces}}"` strings (backwards-compatible with plain JSON strings) plus `str(string)` identity.
+- **Built-in Test Runner (`krell test [path]`):** discovers and executes `*_test.krl` files with `KRELL_CHECK_LEAKS=1`, per-test timing, and pass/fail summary.
+- **Project Manifest (`krell.toml`):** `[package]` config (`name`, `version`, `entry`); `krell new` scaffolds `krell.toml`, and `krell run`/`build`/`check` default to `entry` when omitted.
+- **Networking & HTTP Server:** `http_serve(addr, body, max_requests) -> !` plus TCP socket builtins (`tcp_listen`, `tcp_accept`, `tcp_read`, `tcp_write`, `tcp_close`), actively enforcing `@allow(net: ...)`.
+- **`krell lsp` v2 & VS Code Extension `0.6.0`:** added `hover`, `definition`, `completion`, and `formatting` providers wired into `jojin1709.krell-lang`.
+- **Interactive Browser Playground:** pure HTML/CSS/JS preview at `https://jojin1709.github.io/Krell/playground.html`.
+- **Cross-Platform CI:** added `ubuntu-latest` and `macos-latest` jobs alongside Windows MSVC (5/5 jobs green).
+
+### Changed
+- Renamed the CLI binary from `cli.exe` to **`krell.exe`** so `cargo install krell-cli` installs `krell` directly.
+- Updated all 7 crates on crates.io (`krell-lexer`, `krell-parser`, `krell-types`, `krell-ir`, `krell-codegen`, `krell-runtime`, `krell-cli`) with README, keywords, and categories.
+
+---
+
 ## [0.5.0] — 2026-12-29
 
 Project rename from **Kestrel** to **Krell** (no new language features). Earlier entries below are preserved as history.
