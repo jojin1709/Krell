@@ -169,6 +169,16 @@ cargo run -p cli -- run examples/config.ks
 | `kestrel lsp` | Run the minimal stdio Language Server Protocol server. |
 | `kestrel version` / `--version` | Print the Kestrel version (`kestrel 0.4.0`). |
 
+### VS Code Extension
+
+A packaged VS Code extension is available in [`editors/vscode/`](editors/vscode) (`kestrel-lang-0.4.0.vsix`) with syntax highlighting, snippets, live `kestrel lsp` errors, **Kestrel: Run File**, and **Kestrel: Format File**:
+
+```powershell
+code --install-extension editors\vscode\kestrel-lang-0.4.0.vsix
+```
+
+Set `kestrel.path` in VS Code Settings if `kestrel.exe` is not on your `PATH`. See [`editors/vscode/README.md`](editors/vscode/README.md).
+
 ---
 
 ## Known Limitations
