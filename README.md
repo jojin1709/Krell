@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
-  <img src="https://img.shields.io/badge/Platform-Windows%20x86__64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x86_64">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D6?style=flat-square" alt="Windows, Linux, macOS">
   <img src="https://img.shields.io/badge/Status-v0.6.0%20Latest-238636?style=flat-square" alt="Status">
   <a href="https://github.com/jojin1709/krell/actions/workflows/ci.yml"><img src="https://github.com/jojin1709/krell/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
@@ -196,7 +196,7 @@ Includes syntax highlighting, snippets, live errors, hover, go-to-definition, co
 - **Direct struct self-containment**: `struct A { next: A }` (or mutual direct cycles `A -> B -> A`) is a compile error. Use array indirection (`[Node]`).
 - **`@allow` / `@limit` are safety limits, not a secure sandbox**: They guard against runaway budgets and accidental file/network access within a thread tree, but do not provide OS-level isolation (for example, filesystem checks have a check-then-open TOCTOU race). See [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md).
 - **`sqrt()` on negatives**: Returns `NaN` (standard IEEE 754 behavior).
-- **Platform & TLS**: currently targets Windows `x86_64` with multi-threaded `OnceLock<Mutex<Store>>`. HTTPS/TLS uses Windows SChannel (`native-tls`) on MSVC/release builds; `windows-gnu` source builds fall back to plain `http://`.
+- **Platform & TLS**: Full native E2E tests pass on **Windows `x86_64`**, **Linux `x86_64`**, and **macOS `arm64`** (`OnceLock<Mutex<Store>>`). Standalone prebuilt zip currently ships for Windows `x86_64`; on Linux/macOS install via `cargo install krell-cli` or build from source. HTTPS/TLS uses `native-tls` (SChannel on Windows MSVC, OpenSSL on Linux, Security.framework on macOS); `windows-gnu` source builds fall back to plain `http://`.
 
 ---
 

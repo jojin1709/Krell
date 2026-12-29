@@ -106,7 +106,7 @@
         <div class="hero-badges reveal" aria-label="Core technologies and status">
           <span class="tech-badge badge-float-1">Pure Rust</span>
           <span class="tech-badge badge-float-2">Cranelift 0.139</span>
-          <span class="tech-badge badge-float-3">Windows x86_64</span>
+          <span class="tech-badge badge-float-3">Windows · Linux · macOS</span>
           <span class="tech-badge badge-float-4">Explicit Refcounting</span>
           <span class="tech-badge badge-float-5">MIT / Apache-2.0</span>
         </div>
@@ -560,8 +560,8 @@
               <li><span>crates.io packages (<code>cargo install krell-cli</code>)</span><span class="status-pill status-done">Published</span></li>
               <li><span>Browser Playground (<a href="playground.html">Try it live</a>)</span><span class="status-pill status-done">Live</span></li>
               <li><span>Standalone Windows zip (<code>v0.6.0</code> latest)</span><span class="status-pill status-done">Released</span></li>
-              <li><span>Web &amp; AI features</span><span class="status-pill status-planned">Planned</span></li>
-              <li><span>Linux / macOS &amp; debugger</span><span class="status-pill status-planned">Planned</span></li>
+              <li><span>Native Windows, Linux &amp; macOS codegen (5/5 CI green)</span><span class="status-pill status-done">Done</span></li>
+              <li><span>Debugger &amp; WASM playground</span><span class="status-pill status-planned">Planned</span></li>
             </ul>
           </div>
 
@@ -570,7 +570,7 @@
             <ul class="limits-list">
               <li><strong>Latest release:</strong> download <code>krell-windows-x86_64.zip</code> from <a href="https://github.com/jojin1709/Krell/releases/tag/v0.6.0" target="_blank" rel="noopener noreferrer">v0.6.0</a> (Windows <code>x86_64</code>, no Rust/MinGW/VS needed).</li>
               <li><strong>Safety limits, not a secure sandbox:</strong> <code>@allow</code> and <code>@limit</code> are inherited per thread tree (shared remaining budget) as guardrails against accidental bugs, not OS-level isolation (file checks have a check-then-open TOCTOU race).</li>
-              <li><strong>Windows <code>x86_64</code> only:</strong> HTTPS/TLS uses Windows SChannel (<code>native-tls</code>) in MSVC/release builds; <code>windows-gnu</code> source builds fall back to plain <code>http://</code>.</li>
+              <li><strong>Cross-platform native &amp; TLS:</strong> full native E2E tests pass on Windows <code>x86_64</code>, Linux <code>x86_64</code>, and macOS <code>arm64</code>. Standalone zip ships for Windows; Linux/macOS use <code>cargo install krell-cli</code>. HTTPS/TLS uses <code>native-tls</code> (SChannel/OpenSSL/Security.framework); <code>windows-gnu</code> falls back to plain <code>http://</code>.</li>
               <li><strong>Reference cycles:</strong> pure reference counting frees acyclic data immediately; call <code>collect_cycles()</code> to reclaim unreachable cycles. <code>say()</code> prints <code>&lt;cycle&gt;</code> safely.</li>
               <li><strong>Recursion limit:</strong> user programs run on a 128 MB stack; calls deeper than <code>100,000</code> frames exit cleanly with code <code>1</code> and a friendly runtime error.</li>
               <li><strong><code>sqrt()</code> on negatives:</strong> returns <code>NaN</code> (IEEE 754).</li>
@@ -590,8 +590,8 @@
             <h2 class="section-title">Run Krell in<br />under a minute.</h2>
             <p class="section-desc">
               Requires a stable Rust toolchain (<code>cargo</code> / <code>rustc</code>)
-              on Windows <code>x86_64</code> (MSVC or GNU; GitHub Actions CI runs on
-              <code>windows-latest</code> MSVC).
+              on Windows <code>x86_64</code>, Linux <code>x86_64</code>, or macOS <code>arm64</code>
+              (all 3 tested natively in GitHub Actions CI).
             </p>
             <div class="honest-note">
               <strong>Download available:</strong> grab the standalone Windows zip from the
