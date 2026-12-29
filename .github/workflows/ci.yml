@@ -59,6 +59,9 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Smoke test hello.krl
+        run: cargo run -p krell-cli -- run examples/hello.krl
+
       - name: Run full test suite (Linux & macOS native)
         run: cargo test --all
 
