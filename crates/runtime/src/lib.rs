@@ -1354,6 +1354,393 @@ pub extern "C" fn krell_rt_args() -> i64 {
     })
 }
 
+fn csv_parse_rows(text: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut chars = text.chars().peekable();
+    let mut in_quotes = false;
+    let mut saw_any = false;
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else {
+            match ch {
+                '"' if field.is_empty() => {
+                    in_quotes = true;
+                    saw_any = true;
+                }
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                    saw_any = true;
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                    saw_any = false;
+                }
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                    saw_any = false;
+                }
+                other => {
+                    field.push(other);
+                    saw_any = true;
+                }
+            }
+        }
+    }
+    if saw_any || !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+/// Parse RFC-4180-style CSV text into `[[string]]`.
+#[no_mangle]
+pub extern "C" fn krell_rt_csv_parse(text_h: i64) -> i64 {
+    let text = with_store(|s| {
+        let t = s.get_str_ref(text_h).unwrap_or("").to_string();
+        s.release(text_h);
+        t
+    });
+    let rows = csv_parse_rows(&text);
+    with_store(|s| {
+        let row_handles: Vec<i64> = rows
+            .into_iter()
+            .map(|row| {
+                let col_handles: Vec<i64> =
+                    row.into_iter().map(|c| s.insert(HeapObj::Str(c))).collect();
+                s.insert(HeapObj::Array {
+                    elem_kind: ValKind::Heap,
+                    items: col_handles,
+                })
+            })
+            .collect();
+        s.insert(HeapObj::Array {
+            elem_kind: ValKind::Heap,
+            items: row_handles,
+        })
+    })
+}
+
+#[derive(Clone)]
+enum RxAtom {
+    Any,
+    Lit(char),
+    Digit,
+    Word,
+    Space,
+    Class {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
+}
+
+#[derive(Clone)]
+enum RxQuant {
+    One,
+    ZeroOrMore,
+    OneOrMore,
+    Optional,
+}
+
+#[derive(Clone)]
+struct RxToken {
+    atom: RxAtom,
+    quant: RxQuant,
+}
+
+fn rx_compile(pat: &str) -> (bool, bool, Vec<RxToken>) {
+    let chars: Vec<char> = pat.chars().collect();
+    let mut i = 0;
+    let anchored_start = if chars.get(i) == Some(&'^') {
+        i += 1;
+        true
+    } else {
+        false
+    };
+    let mut anchored_end = false;
+    let mut end = chars.len();
+    if end > i && chars[end - 1] == '$' {
+        // Count preceding backslashes to avoid treating `\$` as anchor.
+        let mut bs = 0;
+        let mut j = end - 1;
+        while j > i && chars[j - 1] == '\\' {
+            bs += 1;
+            j -= 1;
+        }
+        if bs % 2 == 0 {
+            anchored_end = true;
+            end -= 1;
+        }
+    }
+    let mut tokens = Vec::new();
+    while i < end {
+        let atom = match chars[i] {
+            '.' => {
+                i += 1;
+                RxAtom::Any
+            }
+            '\\' => {
+                i += 1;
+                let c = chars.get(i).copied().unwrap_or('\\');
+                if i < end {
+                    i += 1;
+                }
+                match c {
+                    'd' => RxAtom::Digit,
+                    'w' => RxAtom::Word,
+                    's' => RxAtom::Space,
+                    other => RxAtom::Lit(other),
+                }
+            }
+            '[' => {
+                i += 1;
+                let negated = if i < end && chars[i] == '^' {
+                    i += 1;
+                    true
+                } else {
+                    false
+                };
+                let mut ranges = Vec::new();
+                while i < end && chars[i] != ']' {
+                    let lo = if chars[i] == '\\' && i + 1 < end {
+                        i += 1;
+                        let c = chars[i];
+                        i += 1;
+                        c
+                    } else {
+                        let c = chars[i];
+                        i += 1;
+                        c
+                    };
+                    if i + 1 < end && chars[i] == '-' && chars[i + 1] != ']' {
+                        i += 1;
+                        let hi = chars[i];
+                        i += 1;
+                        ranges.push((lo, hi));
+                    } else {
+                        ranges.push((lo, lo));
+                    }
+                }
+                if i < end && chars[i] == ']' {
+                    i += 1;
+                }
+                RxAtom::Class { negated, ranges }
+            }
+            c => {
+                i += 1;
+                RxAtom::Lit(c)
+            }
+        };
+        let quant = if i < end {
+            match chars[i] {
+                '*' => {
+                    i += 1;
+                    RxQuant::ZeroOrMore
+                }
+                '+' => {
+                    i += 1;
+                    RxQuant::OneOrMore
+                }
+                '?' => {
+                    i += 1;
+                    RxQuant::Optional
+                }
+                _ => RxQuant::One,
+            }
+        } else {
+            RxQuant::One
+        };
+        tokens.push(RxToken { atom, quant });
+    }
+    (anchored_start, anchored_end, tokens)
+}
+
+fn rx_atom_matches(atom: &RxAtom, ch: char) -> bool {
+    match atom {
+        RxAtom::Any => ch != '\n',
+        RxAtom::Lit(c) => ch == *c,
+        RxAtom::Digit => ch.is_ascii_digit(),
+        RxAtom::Word => ch.is_ascii_alphanumeric() || ch == '_',
+        RxAtom::Space => ch.is_whitespace(),
+        RxAtom::Class { negated, ranges } => {
+            let hit = ranges.iter().any(|(lo, hi)| ch >= *lo && ch <= *hi);
+            if *negated {
+                !hit
+            } else {
+                hit
+            }
+        }
+    }
+}
+
+fn rx_match_from(
+    tokens: &[RxToken],
+    text: &[char],
+    ti: usize,
+    anchored_end: bool,
+    budget: &mut usize,
+) -> Option<usize> {
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    let Some(tok) = tokens.first() else {
+        return if !anchored_end || ti == text.len() {
+            Some(ti)
+        } else {
+            None
+        };
+    };
+    let rest = &tokens[1..];
+    match tok.quant {
+        RxQuant::One => {
+            if ti < text.len() && rx_atom_matches(&tok.atom, text[ti]) {
+                rx_match_from(rest, text, ti + 1, anchored_end, budget)
+            } else {
+                None
+            }
+        }
+        RxQuant::Optional => {
+            if ti < text.len() && rx_atom_matches(&tok.atom, text[ti]) {
+                if let Some(end) = rx_match_from(rest, text, ti + 1, anchored_end, budget) {
+                    return Some(end);
+                }
+            }
+            rx_match_from(rest, text, ti, anchored_end, budget)
+        }
+        RxQuant::ZeroOrMore => {
+            let mut max = ti;
+            while max < text.len() && rx_atom_matches(&tok.atom, text[max]) {
+                max += 1;
+            }
+            for k in (ti..=max).rev() {
+                if let Some(end) = rx_match_from(rest, text, k, anchored_end, budget) {
+                    return Some(end);
+                }
+            }
+            None
+        }
+        RxQuant::OneOrMore => {
+            let mut max = ti;
+            while max < text.len() && rx_atom_matches(&tok.atom, text[max]) {
+                max += 1;
+            }
+            if max == ti {
+                return None;
+            }
+            for k in (ti + 1..=max).rev() {
+                if let Some(end) = rx_match_from(rest, text, k, anchored_end, budget) {
+                    return Some(end);
+                }
+            }
+            None
+        }
+    }
+}
+
+fn rx_is_match(pattern: &str, text: &str) -> bool {
+    let (anc_s, anc_e, tokens) = rx_compile(pattern);
+    let chars: Vec<char> = text.chars().collect();
+    let max_start = if anc_s { 0 } else { chars.len() };
+    let mut budget = 100_000usize;
+    for start in 0..=max_start {
+        if rx_match_from(&tokens, &chars, start, anc_e, &mut budget).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+fn rx_replace_all(pattern: &str, text: &str, replacement: &str) -> String {
+    let (anc_s, anc_e, tokens) = rx_compile(pattern);
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    let mut budget = 100_000usize;
+    while i <= chars.len() {
+        if i > 0 && anc_s {
+            for &c in &chars[i..] {
+                out.push(c);
+            }
+            break;
+        }
+        if let Some(end) = rx_match_from(&tokens, &chars, i, anc_e, &mut budget) {
+            out.push_str(replacement);
+            if end == i {
+                if i < chars.len() {
+                    out.push(chars[i]);
+                }
+                i += 1;
+            } else {
+                i = end;
+            }
+            if anc_s {
+                for &c in &chars[i..] {
+                    out.push(c);
+                }
+                break;
+            }
+        } else {
+            if i < chars.len() {
+                out.push(chars[i]);
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Test whether `pattern` matches anywhere in `text` (supports `. ^ $ * + ? [...] \d \w \s`).
+#[no_mangle]
+pub extern "C" fn krell_rt_regex_match(pat_h: i64, text_h: i64) -> i64 {
+    let (pat, text) = with_store(|s| {
+        let p = s.get_str_ref(pat_h).unwrap_or("").to_string();
+        let t = s.get_str_ref(text_h).unwrap_or("").to_string();
+        s.release(pat_h);
+        s.release(text_h);
+        (p, t)
+    });
+    if rx_is_match(&pat, &text) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Replace all matches of `pattern` in `text` with `replacement`.
+#[no_mangle]
+pub extern "C" fn krell_rt_regex_replace(pat_h: i64, text_h: i64, repl_h: i64) -> i64 {
+    let (pat, text, repl) = with_store(|s| {
+        let p = s.get_str_ref(pat_h).unwrap_or("").to_string();
+        let t = s.get_str_ref(text_h).unwrap_or("").to_string();
+        let r = s.get_str_ref(repl_h).unwrap_or("").to_string();
+        s.release(pat_h);
+        s.release(text_h);
+        s.release(repl_h);
+        (p, t, r)
+    });
+    let out = rx_replace_all(&pat, &text, &repl);
+    with_store(|s| s.insert(HeapObj::Str(out)))
+}
+
 /// Reads an environment variable by name, writing a friendly error to `err_out` if unset.
 ///
 /// # Safety

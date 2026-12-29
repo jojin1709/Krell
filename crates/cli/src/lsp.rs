@@ -86,6 +86,12 @@ const BUILTINS: &[(&str, &str)] = &[
     ("tcp_read", "tcp_read(stream) -> string !"),
     ("tcp_write", "tcp_write(stream, data) -> !"),
     ("tcp_close", "tcp_close(handle)"),
+    ("csv_parse", "csv_parse(text) -> [[string]]"),
+    ("regex_match", "regex_match(pattern, text) -> bool"),
+    (
+        "regex_replace",
+        "regex_replace(pattern, text, replacement) -> string",
+    ),
     ("spawn", "spawn(worker) -> int"),
     ("join", "join(handle) -> !"),
     ("collect_cycles", "collect_cycles() -> int"),

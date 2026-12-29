@@ -2107,6 +2107,63 @@ impl Checker {
                         Type::String,
                     )))));
                 }
+                if name == "csv_parse" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'csv_parse' expects 1 argument, found {}", args.len()),
+                            "Call it like `csv_parse(text)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    if t != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            "'csv_parse' expects a string",
+                            "Pass CSV text as a string.",
+                        ));
+                    }
+                    return Ok(Type::Array(Box::new(Type::Array(Box::new(Type::String)))));
+                }
+                if name == "regex_match" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'regex_match' expects 2 arguments, found {}", args.len()),
+                            "Call it like `regex_match(\"\\\\d+\", \"abc123\")`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    if t0 != Type::String || t1 != Type::String {
+                        return Err(diag(
+                            e.span,
+                            "'regex_match' expects (string, string)",
+                            "Pass a pattern string and input string.",
+                        ));
+                    }
+                    return Ok(Type::Bool);
+                }
+                if name == "regex_replace" {
+                    if args.len() != 3 {
+                        return Err(diag(
+                            e.span,
+                            format!("'regex_replace' expects 3 arguments, found {}", args.len()),
+                            "Call it like `regex_replace(\"\\\\d+\", \"a1b2\", \"#\")`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    let t2 = self.check_expr_expect(&args[2], Some(&Type::String))?;
+                    if t0 != Type::String || t1 != Type::String || t2 != Type::String {
+                        return Err(diag(
+                            e.span,
+                            "'regex_replace' expects (string, string, string)",
+                            "Pass pattern, text, and replacement strings.",
+                        ));
+                    }
+                    return Ok(Type::String);
+                }
                 if name == "http_serve" {
                     if args.len() != 3 {
                         return Err(diag(
@@ -2261,6 +2318,63 @@ impl Checker {
                         ));
                     }
                     return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "csv_parse" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'csv_parse' expects 1 argument, found {}", args.len()),
+                            "Call it like `csv_parse(text)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    if t != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            "'csv_parse' expects a string",
+                            "Pass CSV text as a string.",
+                        ));
+                    }
+                    return Ok(Type::Array(Box::new(Type::Array(Box::new(Type::String)))));
+                }
+                if name == "regex_match" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'regex_match' expects 2 arguments, found {}", args.len()),
+                            "Call it like `regex_match(\"\\\\d+\", \"abc123\")`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    if t0 != Type::String || t1 != Type::String {
+                        return Err(diag(
+                            e.span,
+                            "'regex_match' expects (string, string)",
+                            "Pass a pattern string and input string.",
+                        ));
+                    }
+                    return Ok(Type::Bool);
+                }
+                if name == "regex_replace" {
+                    if args.len() != 3 {
+                        return Err(diag(
+                            e.span,
+                            format!("'regex_replace' expects 3 arguments, found {}", args.len()),
+                            "Call it like `regex_replace(\"\\\\d+\", \"a1b2\", \"#\")`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    let t2 = self.check_expr_expect(&args[2], Some(&Type::String))?;
+                    if t0 != Type::String || t1 != Type::String || t2 != Type::String {
+                        return Err(diag(
+                            e.span,
+                            "'regex_replace' expects (string, string, string)",
+                            "Pass pattern, text, and replacement strings.",
+                        ));
+                    }
+                    return Ok(Type::String);
                 }
                 if name == "http_serve" {
                     if args.len() != 3 {

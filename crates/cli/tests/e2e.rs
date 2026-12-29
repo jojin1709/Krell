@@ -2073,3 +2073,65 @@ fn e2e_int_add_sub_mul_overflow() {
         );
     }
 }
+
+#[test]
+fn e2e_csv_parse_and_regex() {
+    let src = r##"
+fun main() {
+    let rows = csv_parse("name,note\nAda,\"hi, world\"\nBob,\"a\"\"b\"")
+    say(len(rows))
+    say(rows[1][0] + ":" + rows[1][1])
+    say(rows[2][1])
+    say(regex_match("^abc\\d+$", "abc123"))
+    say(regex_match("^abc\\d+$", "abcXYZ"))
+    say(regex_replace("\\d+", "a12b34c", "#"))
+}
+"##;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("3"), "stdout: {out}");
+    assert!(out.contains("Ada:hi, world"), "stdout: {out}");
+    assert!(out.contains("a\"b"), "stdout: {out}");
+    assert!(out.contains("true"), "stdout: {out}");
+    assert!(out.contains("false"), "stdout: {out}");
+    assert!(out.contains("a#b#c"), "stdout: {out}");
+}
+
+#[test]
+fn e2e_manifest_path_dependency_import() {
+    let base = std::env::temp_dir().join(format!("krell_dep_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let dep = base.join("greeter");
+    let app = base.join("app");
+    fs::create_dir_all(&dep).unwrap();
+    fs::create_dir_all(&app).unwrap();
+    fs::write(
+        dep.join("lib.krl"),
+        "pub fun hello(name: string) -> string {\n    return \"hi \" + name\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("krell.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.krl\"\n\n[dependencies]\ngreeter = { path = \"../greeter\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("main.krl"),
+        "import \"greeter\"\nfun main() {\n    say(greeter.hello(\"Krell\"))\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(krell_bin())
+        .current_dir(&app)
+        .env("KRELL_CHECK_LEAKS", "1")
+        .arg("run")
+        .output()
+        .expect("run krell with manifest dep");
+    let _ = fs::remove_dir_all(&base);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("hi Krell"), "stdout: {stdout}");
+}

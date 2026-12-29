@@ -96,6 +96,9 @@ struct RtFuncs {
     rt_tcp_read: FuncId,
     rt_tcp_write: FuncId,
     rt_tcp_close: FuncId,
+    rt_csv_parse: FuncId,
+    rt_regex_match: FuncId,
+    rt_regex_replace: FuncId,
     json_array: FuncId,
     json_from_str: FuncId,
     json_from_int: FuncId,
@@ -557,6 +560,14 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         rt_tcp_read: mk(module, "krell_rt_tcp_read", &[i64t, ptr], Some(i64t))?,
         rt_tcp_write: mk(module, "krell_rt_tcp_write", &[i64t, i64t, ptr], None)?,
         rt_tcp_close: mk(module, "krell_rt_tcp_close", &[i64t], None)?,
+        rt_csv_parse: mk(module, "krell_rt_csv_parse", &[i64t], Some(i64t))?,
+        rt_regex_match: mk(module, "krell_rt_regex_match", &[i64t, i64t], Some(i64t))?,
+        rt_regex_replace: mk(
+            module,
+            "krell_rt_regex_replace",
+            &[i64t, i64t, i64t],
+            Some(i64t),
+        )?,
         json_array: mk(module, "krell_rt_json_array", &[], Some(i64t))?,
         json_from_str: mk(module, "krell_rt_json_from_str", &[i64t], Some(i64t))?,
         json_from_int: mk(module, "krell_rt_json_from_int", &[i64t], Some(i64t))?,
@@ -2202,6 +2213,33 @@ fn define_function(
                 let (hid, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
                 let f = module.declare_func_in_func(rt.rt_tcp_close, builder.func);
                 builder.ins().call(f, &[hid]);
+            }
+            Instr::CsvParse => {
+                let (text_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.rt_csv_parse, builder.func);
+                let call = builder.ins().call(f, &[text_h]);
+                let val = builder.inst_results(call)[0];
+                stack.push(val);
+                tstack.push(Ty::Heap);
+            }
+            Instr::RegexMatch => {
+                let (text_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (pat_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.rt_regex_match, builder.func);
+                let call = builder.ins().call(f, &[pat_h, text_h]);
+                let val = builder.inst_results(call)[0];
+                stack.push(val);
+                tstack.push(Ty::Bool);
+            }
+            Instr::RegexReplace => {
+                let (repl_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (text_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (pat_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.rt_regex_replace, builder.func);
+                let call = builder.ins().call(f, &[pat_h, text_h, repl_h]);
+                let val = builder.inst_results(call)[0];
+                stack.push(val);
+                tstack.push(Ty::Str);
             }
             Instr::HttpGet { err_slot } => {
                 let (url_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);

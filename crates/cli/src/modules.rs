@@ -138,7 +138,12 @@ impl Loader {
                 });
             }
 
-            let candidate = base_dir.join(&imp.path);
+            let mut candidate = base_dir.join(&imp.path);
+            if !candidate.exists() {
+                if let Some(dep) = crate::manifest::resolve_dependency_entry(&imp.path, base_dir) {
+                    candidate = dep;
+                }
+            }
             let canon = fs::canonicalize(&candidate).map_err(|_| Diag {
                 file: importing_str.clone(),
                 line: imp.path_span.line,

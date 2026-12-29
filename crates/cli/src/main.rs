@@ -672,7 +672,12 @@ fn cmd_run(path: &str) -> ExitCode {
         }
     };
 
-    let status = match Command::new(&exe).status() {
+    let exe_to_run = if exe.components().count() == 1 {
+        Path::new(".").join(&exe)
+    } else {
+        exe.clone()
+    };
+    let status = match Command::new(&exe_to_run).status() {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Couldn't run {}: {e}", exe.display());

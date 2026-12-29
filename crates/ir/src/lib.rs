@@ -256,6 +256,9 @@ pub enum Instr {
         err_slot: usize,
     },
     TcpClose,
+    CsvParse,
+    RegexMatch,
+    RegexReplace,
     JsonFromStr,
     JsonFromInt,
     JsonFromFloat,
@@ -1545,6 +1548,29 @@ impl Lowerer {
                     self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
                     self.emit(Instr::TcpClose);
                     return Ok((None, Some(ValType::Void)));
+                }
+                if name == "csv_parse" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.emit(Instr::CsvParse);
+                    return Ok((
+                        None,
+                        Some(ValType::Array(Box::new(ValType::Array(Box::new(
+                            ValType::Str,
+                        ))))),
+                    ));
+                }
+                if name == "regex_match" && args.len() == 2 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+                    self.emit(Instr::RegexMatch);
+                    return Ok((None, Some(ValType::Bool)));
+                }
+                if name == "regex_replace" && args.len() == 3 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+                    self.lower_expr_expect(&args[2], Some(&ValType::Str))?;
+                    self.emit(Instr::RegexReplace);
+                    return Ok((None, Some(ValType::Str)));
                 }
                 if name == "str" && args.len() == 1 {
                     let (_k, arg_ty) = self.lower_expr_expect(&args[0], None)?;
