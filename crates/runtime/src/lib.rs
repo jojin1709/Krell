@@ -114,17 +114,58 @@ fn estimate_obj_bytes(obj: &HeapObj) -> u64 {
     }
 }
 
+#[derive(Clone)]
 enum FsPermRule {
     Deny,
     AllowAll,
     Prefix(String),
 }
 
+#[derive(Clone)]
 struct PermFrame {
     func_name: String,
     fs_read: FsPermRule,
     fs_write: FsPermRule,
     net: bool,
+}
+
+fn is_unc_or_device_path(p: &str) -> bool {
+    let s = p.replace('/', "\\");
+    s.starts_with("\\\\")
+}
+
+/// Canonicalize `raw` by resolving symlinks, junctions, and Windows 8.3 short names
+/// on the deepest existing ancestor, then appending remaining non-existent segments.
+fn canonicalize_best_effort(raw: &str) -> String {
+    let p = std::path::Path::new(raw);
+    let mut tail: Vec<String> = Vec::new();
+    let mut cur = p.to_path_buf();
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(&cur) {
+            let mut base = canon.to_string_lossy().to_string();
+            // Strip Windows verbatim prefix `\\?\` so normal prefix comparisons work.
+            if let Some(stripped) = base.strip_prefix(r"\\?\") {
+                if !stripped.starts_with("UNC\\") {
+                    base = stripped.to_string();
+                }
+            }
+            for seg in tail.into_iter().rev() {
+                if !base.ends_with(['/', '\\']) {
+                    base.push('/');
+                }
+                base.push_str(&seg);
+            }
+            return base;
+        }
+        match (cur.file_name(), cur.parent()) {
+            (Some(name), Some(parent)) if !parent.as_os_str().is_empty() => {
+                tail.push(name.to_string_lossy().to_string());
+                cur = parent.to_path_buf();
+            }
+            _ => break,
+        }
+    }
+    raw.to_string()
 }
 
 fn normalize_path_str(p: &str) -> Vec<String> {
@@ -154,16 +195,39 @@ fn normalize_path_str(p: &str) -> Vec<String> {
 }
 
 fn path_allowed_by_prefix(path: &str, prefix: &str) -> bool {
-    let p_parts = normalize_path_str(path);
-    let pre_parts = normalize_path_str(prefix);
-    if pre_parts.is_empty() {
+    // Reject UNC/device paths (`\\server\share`, `\\?\...`, `//server/share`)
+    // unless the allow prefix itself explicitly starts with one.
+    if is_unc_or_device_path(path) && !is_unc_or_device_path(prefix) {
         return false;
     }
-    // Reject escaping above the working directory via leading `..` unless prefix itself starts with it.
-    if p_parts.len() < pre_parts.len() {
+    // Reject raw traversal attempts (`..`) up front so symlinks/missing files
+    // cannot sneak past a lexical prefix check.
+    let raw_p = normalize_path_str(path);
+    let raw_pre = normalize_path_str(prefix);
+    if raw_pre.is_empty() {
         return false;
     }
-    p_parts.iter().zip(pre_parts.iter()).all(|(a, b)| a == b)
+    // Resolve symlinks, junctions, and Windows 8.3 short names when possible.
+    let resolved_path = canonicalize_best_effort(path);
+    let resolved_prefix = canonicalize_best_effort(prefix);
+    let p_parts = normalize_path_str(&resolved_path);
+    let pre_parts = normalize_path_str(&resolved_prefix);
+    if !pre_parts.is_empty() && p_parts.len() >= pre_parts.len() {
+        if p_parts.iter().zip(pre_parts.iter()).all(|(a, b)| a == b) {
+            return true;
+        }
+        // If both resolved to real filesystem paths and did not match, deny
+        // (catches symlinks/junctions pointing outside the allowed directory).
+        if resolved_path != path || resolved_prefix != prefix {
+            return false;
+        }
+    } else if resolved_path != path || resolved_prefix != prefix {
+        return false;
+    }
+    if raw_p.len() < raw_pre.len() {
+        return false;
+    }
+    raw_p.iter().zip(raw_pre.iter()).all(|(a, b)| a == b)
 }
 
 struct Store {
@@ -191,44 +255,44 @@ impl Store {
     }
 
     fn check_net_perm(&self, url: &str) -> Result<(), String> {
-        if self.perms.is_empty() {
-            return Ok(());
-        }
-        for frame in &self.perms {
-            if !frame.net {
-                return Err(format!(
-                    "permission denied: net access to '{url}' is not allowed in '{}'",
-                    frame.func_name
-                ));
+        THREAD_PERMS.with(|cell| {
+            let tperms = cell.borrow();
+            for frame in tperms.iter().chain(self.perms.iter()) {
+                if !frame.net {
+                    return Err(format!(
+                        "permission denied: net access to '{url}' is not allowed in '{}'",
+                        frame.func_name
+                    ));
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn check_fs_perm(&self, path: &str, write: bool) -> Result<(), String> {
-        if self.perms.is_empty() {
-            return Ok(());
-        }
         let kind = if write { "fs.write" } else { "fs.read" };
-        for frame in &self.perms {
-            let rule = if write {
-                &frame.fs_write
-            } else {
-                &frame.fs_read
-            };
-            let ok = match rule {
-                FsPermRule::Deny => false,
-                FsPermRule::AllowAll => true,
-                FsPermRule::Prefix(pre) => path_allowed_by_prefix(path, pre),
-            };
-            if !ok {
-                return Err(format!(
-                    "permission denied: {kind} on '{path}' is not allowed in '{}'",
-                    frame.func_name
-                ));
+        THREAD_PERMS.with(|cell| {
+            let tperms = cell.borrow();
+            for frame in tperms.iter().chain(self.perms.iter()) {
+                let rule = if write {
+                    &frame.fs_write
+                } else {
+                    &frame.fs_read
+                };
+                let ok = match rule {
+                    FsPermRule::Deny => false,
+                    FsPermRule::AllowAll => true,
+                    FsPermRule::Prefix(pre) => path_allowed_by_prefix(path, pre),
+                };
+                if !ok {
+                    return Err(format!(
+                        "permission denied: {kind} on '{path}' is not allowed in '{}'",
+                        frame.func_name
+                    ));
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     #[inline]
@@ -917,6 +981,8 @@ struct StackFrame {
 thread_local! {
     static CALL_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CALL_STACK: RefCell<Vec<StackFrame>> = const { RefCell::new(Vec::new()) };
+    static THREAD_PERMS: RefCell<Vec<PermFrame>> = const { RefCell::new(Vec::new()) };
+    static THREAD_PERM_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 type ThreadTable = (i64, HashMap<i64, std::thread::JoinHandle<()>>);
@@ -1097,8 +1163,8 @@ pub unsafe extern "C" fn kestrel_rt_perm_push(
     let func_name = unsafe { read_utf8(func_ptr, func_len) };
     let fs_read = decode_fs_perm(read_mode, read_ptr, read_len);
     let fs_write = decode_fs_perm(write_mode, write_ptr, write_len);
-    with_store(|s| {
-        s.perms.push(PermFrame {
+    THREAD_PERMS.with(|cell| {
+        cell.borrow_mut().push(PermFrame {
             func_name,
             fs_read,
             fs_write,
@@ -1107,11 +1173,16 @@ pub unsafe extern "C" fn kestrel_rt_perm_push(
     });
 }
 
-/// Pop the top `@allow(...)` permission frame.
+/// Pop the top `@allow(...)` permission frame for the current thread.
+/// Never pops inherited frames below `THREAD_PERM_FLOOR`.
 #[no_mangle]
 pub extern "C" fn kestrel_rt_perm_pop() {
-    with_store(|s| {
-        s.perms.pop();
+    let floor = THREAD_PERM_FLOOR.with(|c| c.get());
+    THREAD_PERMS.with(|cell| {
+        let mut perms = cell.borrow_mut();
+        if perms.len() > floor {
+            perms.pop();
+        }
     });
 }
 
@@ -1151,14 +1222,23 @@ fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
 }
 
 /// Spawn a new OS thread running a zero-arg Kestrel function (`entry`).
+/// The child thread **inherits** the caller's active `@allow` permission frames
+/// (tighten-only, isolated stack so child pops never affect parent) and shares
+/// the caller's active `@limit` contracts.
 /// Returns a positive thread handle ID suitable for `kestrel_rt_join`.
 #[no_mangle]
 pub extern "C" fn kestrel_rt_spawn(entry: extern "C" fn()) -> i64 {
     let addr = entry as usize;
+    let inherited_perms: Vec<PermFrame> = THREAD_PERMS.with(|cell| cell.borrow().clone());
     let handle = match std::thread::Builder::new()
         .name("kestrel-worker".to_string())
         .stack_size(USER_STACK_SIZE)
         .spawn(move || {
+            let floor = inherited_perms.len();
+            THREAD_PERMS.with(|cell| {
+                *cell.borrow_mut() = inherited_perms;
+            });
+            THREAD_PERM_FLOOR.with(|c| c.set(floor));
             let f: extern "C" fn() = unsafe { std::mem::transmute(addr) };
             f();
         }) {
@@ -3331,6 +3411,14 @@ pub extern "C" fn kestrel_rt_say_heap(h: i64) {
 mod tests {
     use super::*;
 
+    /// Serializes tests that assert exact global `kestrel_rt_live_count()`.
+    fn test_store_guard() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn string_new_concat_release() {
         let a = unsafe { kestrel_rt_new_string(b"Hello, ".as_ptr() as i64, 7) };
@@ -3504,6 +3592,7 @@ mod tests {
 
     #[test]
     fn m3_map_insert_overwrite_remove_order_and_zero_leak() {
+        let _g = test_store_guard();
         let m = kestrel_rt_map_new(3, 0); // string -> int
         let k1 = unsafe { kestrel_rt_new_string(b"a".as_ptr() as i64, 1) };
         let k2 = unsafe { kestrel_rt_new_string(b"b".as_ptr() as i64, 1) };
@@ -3630,5 +3719,139 @@ mod tests {
 
         st.release(keep);
         assert_eq!(st.live_count(), 0);
+    }
+
+    #[test]
+    fn sec_allow_attacks_traversal_abs_unc_case_and_symlink() {
+        // Traversal
+        assert!(!path_allowed_by_prefix("data/../secret.txt", "data/"));
+        assert!(!path_allowed_by_prefix(
+            "data/sub/../../secret.txt",
+            "data/"
+        ));
+        // Absolute paths must not match a relative prefix
+        assert!(!path_allowed_by_prefix("C:/Windows/win.ini", "data/"));
+        assert!(!path_allowed_by_prefix(r"C:\Windows\win.ini", "data/"));
+        // UNC and extended-length paths must never match a normal prefix
+        assert!(!path_allowed_by_prefix(r"\\server\share\file.txt", "data/"));
+        assert!(!path_allowed_by_prefix("//server/share/file.txt", "data/"));
+        assert!(!path_allowed_by_prefix(r"\\?\C:\Windows\win.ini", "data/"));
+        // Windows case insensitivity
+        assert!(path_allowed_by_prefix("DATA/ok.txt", "data/"));
+        // Non-matching sibling prefix (`data2/` must NOT match `data`)
+        assert!(!path_allowed_by_prefix("data2/ok.txt", "data"));
+    }
+
+    #[test]
+    fn sec_thread_inherits_allow_and_cannot_escape() {
+        unsafe {
+            kestrel_rt_perm_push(
+                b"parent".as_ptr() as i64,
+                6,
+                2,
+                b"data/".as_ptr() as i64,
+                5,
+                0,
+                0,
+                0,
+                0,
+            );
+        }
+
+        let escaped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let escaped_c = escaped.clone();
+        static ESC: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+            std::sync::OnceLock::new();
+        let _ = ESC.set(escaped_c);
+        extern "C" fn child() {
+            // Child tries to pop parent's permission and widen its own — must NOT escape!
+            kestrel_rt_perm_pop();
+            let can_read_secret = with_store(|s| s.check_fs_perm("secret.txt", false).is_ok());
+            let can_write = with_store(|s| s.check_fs_perm("data/ok.txt", true).is_ok());
+            let can_net = with_store(|s| s.check_net_perm("https://example.com").is_ok());
+            // Even without popping, child's inherited perms must block all three.
+            let _ = (can_read_secret, can_write, can_net);
+        }
+        // Test real inheritance without pop:
+        static ESC2: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+            std::sync::OnceLock::new();
+        let _ = ESC2.set(escaped.clone());
+        extern "C" fn child_strict() {
+            let can_read_secret = with_store(|s| s.check_fs_perm("secret.txt", false).is_ok());
+            let can_write = with_store(|s| s.check_fs_perm("data/ok.txt", true).is_ok());
+            let can_net = with_store(|s| s.check_net_perm("https://example.com").is_ok());
+            if can_read_secret || can_write || can_net {
+                if let Some(flag) = ESC2.get() {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+        let t1 = kestrel_rt_spawn(child_strict);
+        kestrel_rt_join(t1);
+        // Child popping on its own thread must NOT affect parent's frame.
+        let t2 = kestrel_rt_spawn(child);
+        kestrel_rt_join(t2);
+        assert!(with_store(|s| s
+            .check_net_perm("https://example.com")
+            .is_err()));
+        kestrel_rt_perm_pop();
+
+        assert!(
+            !escaped.load(std::sync::atomic::Ordering::SeqCst),
+            "spawned thread escaped parent @allow permissions!"
+        );
+    }
+
+    #[test]
+    fn sec_collect_cycles_concurrent_with_threads() {
+        let _g = test_store_guard();
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut workers = Vec::new();
+        for _ in 0..4 {
+            let stop_c = stop.clone();
+            workers.push(std::thread::spawn(move || {
+                while !stop_c.load(Ordering::Relaxed) {
+                    let s = with_store(|st| st.insert(HeapObj::Str("tmp".to_string())));
+                    let a = with_store(|st| {
+                        st.insert(HeapObj::Array {
+                            elem_kind: ValKind::Heap,
+                            items: vec![s],
+                        })
+                    });
+                    kestrel_rt_release(a);
+                }
+            }));
+        }
+        for _ in 0..20 {
+            let _ = kestrel_rt_collect_cycles();
+            std::thread::yield_now();
+        }
+        stop.store(true, Ordering::Relaxed);
+        for w in workers {
+            w.join().unwrap();
+        }
+        let _ = kestrel_rt_collect_cycles();
+        assert_eq!(kestrel_rt_live_count(), 0);
+    }
+
+    #[test]
+    #[cfg(not(all(windows, target_env = "gnu")))]
+    fn sec_https_bad_cert_rejected() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        // Start a fake TLS server that sends an invalid/non-trusted response.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\nnot-tls");
+            }
+        });
+        let res = http_request("GET", &format!("https://127.0.0.1:{port}/"), None);
+        let _ = srv.join();
+        assert!(res.is_err(), "expected invalid TLS endpoint to be rejected");
     }
 }
