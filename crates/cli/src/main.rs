@@ -497,7 +497,7 @@ fn main() {
         .arg(format!("link-arg={}", obj_path.display()))
         .arg("-C")
         .arg(format!("link-arg={}", runtime.display()));
-    for extra in linker_extra_args(cfg!(target_env = "gnu")) {
+    for extra in linker_extra_args(cfg!(all(windows, target_env = "gnu"))) {
         cmd.arg("-C").arg(extra);
     }
 
