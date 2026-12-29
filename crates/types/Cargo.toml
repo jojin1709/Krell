@@ -1,9 +1,16 @@
 [package]
-name = "types"
-version = "0.1.0"
+name = "krell-types"
+version = "0.5.0"
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
+description = "Type checker for the Krell programming language."
+repository = "https://github.com/jojin1709/Krell"
+homepage = "https://jojin1709.github.io/Krell/"
+
+[lib]
+name = "types"
+path = "src/lib.rs"
 
 [dependencies]
-parser = { path = "../parser" }
-lexer = { path = "../lexer" }
+parser = { package = "krell-parser", path = "../parser", version = "0.5.0" }
+lexer = { package = "krell-lexer", path = "../lexer", version = "0.5.0" }

@@ -395,7 +395,7 @@ fn ensure_runtime_built() -> Result<PathBuf, String> {
     }
     // Try to build it.
     let status = Command::new("cargo")
-        .args(["build", "-p", "runtime"])
+        .args(["build", "-p", "krell-runtime"])
         .status()
         .map_err(|e| format!("failed to run cargo to build runtime: {e}"))?;
     if !status.success() {

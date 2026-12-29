@@ -33,9 +33,9 @@ jobs:
           KRELL_CHECK_LEAKS: "1"
           KRELL_REPORT_PEAK_MEM: "1"
         run: |
-          cargo run -p cli -- run examples/hello.krl
-          cargo run -p cli -- run examples/structs.krl
-          cargo run -p cli -- run examples/arrays.krl
+          cargo run -p krell-cli -- run examples/hello.krl
+          cargo run -p krell-cli -- run examples/structs.krl
+          cargo run -p krell-cli -- run examples/arrays.krl
 
   unix-ci:
     timeout-minutes: 8
@@ -61,8 +61,8 @@ jobs:
 
       - name: Run unit & compile tests (native codegen targets Windows x86_64 COFF)
         run: |
-          cargo test --workspace --exclude cli
-          cargo test -p cli --bin cli
+          cargo test --workspace --exclude krell-cli
+          cargo test -p krell-cli --bin cli
 
   package-windows:
     runs-on: windows-latest
@@ -77,8 +77,8 @@ jobs:
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
-          cargo build --release -p runtime
-          cargo build --release -p cli
+          cargo build --release -p krell-runtime
+          cargo build --release -p krell-cli
 
       - name: Download pinned LLVM 19.1.7 lld-link.exe
         shell: pwsh

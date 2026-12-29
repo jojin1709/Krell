@@ -1,12 +1,19 @@
 [package]
-name = "codegen"
-version = "0.1.0"
+name = "krell-codegen"
+version = "0.5.0"
 edition = "2021"
-license = "MIT"
+license = "MIT OR Apache-2.0"
+description = "Cranelift native code generator for the Krell programming language."
+repository = "https://github.com/jojin1709/Krell"
+homepage = "https://jojin1709.github.io/Krell/"
+
+[lib]
+name = "codegen"
+path = "src/lib.rs"
 
 [dependencies]
-ir = { path = "../ir" }
-parser = { path = "../parser" }
+ir = { package = "krell-ir", path = "../ir", version = "0.5.0" }
+parser = { package = "krell-parser", path = "../parser", version = "0.5.0" }
 cranelift-codegen = "0.139"
 cranelift-frontend = "0.139"
 cranelift-module = "0.139"
