@@ -569,9 +569,15 @@ fn build_exe(
             }
             p.to_path_buf()
         }
-        None => out_dir.join(format!("{}.exe", stem)),
+        None => {
+            if cfg!(windows) {
+                out_dir.join(format!("{}.exe", stem))
+            } else {
+                out_dir.join(stem)
+            }
+        }
     };
-    let obj_path = exe_path.with_extension("obj");
+    let obj_path = exe_path.with_extension(if cfg!(windows) { "obj" } else { "o" });
 
     fs::write(&obj_path, &obj_bytes).map_err(|e| Diag {
         file: path.to_string(),

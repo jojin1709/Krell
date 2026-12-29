@@ -59,10 +59,8 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Run unit & compile tests (native codegen targets Windows x86_64 COFF)
-        run: |
-          cargo test --workspace --exclude krell-cli
-          cargo test -p krell-cli --bin krell
+      - name: Run full test suite (Linux & macOS native)
+        run: cargo test --all
 
   package-windows:
     runs-on: windows-latest

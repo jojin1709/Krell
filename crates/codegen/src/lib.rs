@@ -214,7 +214,7 @@ fn emit_data_symbol(
 pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
     let mut flag_builder = settings::builder();
     flag_builder
-        .set("is_pic", "false")
+        .set("is_pic", if cfg!(windows) { "false" } else { "true" })
         .map_err(|e| format!("settings error: {e}"))?;
     let isa_builder = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
         .map_err(|e| format!("ISA lookup error: {e}"))?;
