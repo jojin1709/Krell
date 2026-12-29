@@ -1764,9 +1764,33 @@ fn e2e_m7_http_get_post_and_net_permission() {
     let srv = std::thread::spawn(move || {
         for _ in 0..2 {
             let (mut sock, _) = listener.accept().expect("accept");
+            let mut data = Vec::new();
             let mut buf = [0u8; 4096];
-            let n = sock.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
+            loop {
+                let n = sock.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buf[..n]);
+                let s = String::from_utf8_lossy(&data);
+                if let Some(hdr_end) = s.find("\r\n\r\n") {
+                    let headers = &s[..hdr_end];
+                    let body_start = hdr_end + 4;
+                    let content_len = headers
+                        .lines()
+                        .find_map(|l| {
+                            let lower = l.to_ascii_lowercase();
+                            lower
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if data.len() >= body_start + content_len {
+                        break;
+                    }
+                }
+            }
+            let req = String::from_utf8_lossy(&data);
             let resp_body = if req.starts_with("POST ") {
                 req.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
             } else {
@@ -1777,6 +1801,8 @@ fn e2e_m7_http_get_post_and_net_permission() {
                 resp_body.len()
             );
             let _ = sock.write_all(resp.as_bytes());
+            let _ = sock.flush();
+            let _ = sock.shutdown(std::net::Shutdown::Write);
         }
     });
 
