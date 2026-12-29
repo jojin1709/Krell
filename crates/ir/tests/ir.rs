@@ -58,8 +58,8 @@ fun main() {
 "#;
     let tokens = lexer::lex(src).expect("lex");
     let ast = parser::parse(&tokens).expect("parse");
-    let p = ir::lower_with_file(&ast, "point.ks").expect("lower");
-    assert_eq!(p.source_file, "point.ks");
+    let p = ir::lower_with_file(&ast, "point.krl").expect("lower");
+    assert_eq!(p.source_file, "point.krl");
     assert_eq!(p.structs.len(), 1);
     assert_eq!(p.structs[0].name, "Point");
     assert_eq!(p.structs[0].field_names, vec!["x", "y"]);

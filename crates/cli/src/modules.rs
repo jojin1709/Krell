@@ -320,7 +320,7 @@ impl Loader {
                         line: span.line,
                         col: span.col,
                         message: format!("unknown module '{}'", alias),
-                        help: format!("Import it first with `import \"{}.ks\"`.", alias),
+                        help: format!("Import it first with `import \"{}.krl\"`.", alias),
                     });
                 };
                 let Some(tmod) = self.find_mod(target_id) else {
@@ -489,7 +489,7 @@ impl Loader {
                             line: e.span.line,
                             col: e.span.col,
                             message: format!("unknown module '{}'", alias),
-                            help: format!("Import it first with `import \"{}.ks\"`.", alias),
+                            help: format!("Import it first with `import \"{}.krl\"`.", alias),
                         });
                     };
                     let Some(tmod) = self.find_mod(target_id) else {

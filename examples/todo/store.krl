@@ -1,4 +1,4 @@
-import "models.ks"
+import "models.krl"
 
 fun add_task(b: models.Board, title: string, priority: int) -> int ! {
     if title == "" {

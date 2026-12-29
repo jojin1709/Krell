@@ -1,6 +1,6 @@
-//! Kestrel lexer.
+//! Krell lexer.
 //!
-//! Tokenizes Kestrel source using the `logos` crate for lexing and then
+//! Tokenizes Krell source using the `logos` crate for lexing and then
 //! attaches 1-based line/column spans. Lexical errors are returned as
 //! `Diagnostic` values; the lexer never panics.
 
@@ -327,7 +327,7 @@ fn to_kind(raw: RawToken) -> TokenKind {
     }
 }
 
-/// Lex a Kestrel source file into tokens. The returned vector always ends
+/// Lex a Krell source file into tokens. The returned vector always ends
 /// with an `Eof` token. On lexical errors, returns `Err` with position info.
 pub fn lex(input: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut tokens = Vec::new();

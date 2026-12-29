@@ -3,19 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kestrel — Native speed, calm syntax.</title>
+  <title>Krell — Native speed, calm syntax.</title>
   <meta
     name="description"
-    content="Kestrel is a beginner-friendly, memory-safe programming language written in pure Rust with a Cranelift backend. No VM, no garbage collector, no semicolons."
+    content="Krell is a beginner-friendly, memory-safe programming language written in pure Rust with a Cranelift backend. No VM, no garbage collector, no semicolons."
   />
-  <meta property="og:title" content="Kestrel — Native speed, calm syntax." />
+  <meta property="og:title" content="Krell — Native speed, calm syntax." />
   <meta
     property="og:description"
-    content="Compiles .ks source files straight to native Windows x86_64 executables via Cranelift. Explicit refcounting, zero-allocation error handling, Resource Contracts (@limit, @allow), structs, arrays, maps, and modules."
+    content="Compiles .krl source files straight to native Windows x86_64 executables via Cranelift. Explicit refcounting, zero-allocation error handling, Resource Contracts (@limit, @allow), structs, arrays, maps, and modules."
   />
   <meta property="og:type" content="website" />
-  <meta property="og:image" content="https://jojin1709.github.io/kestrel/assets/hero-landscape.jpg" />
-  <meta property="og:url" content="https://jojin1709.github.io/kestrel/" />
+  <meta property="og:image" content="https://jojin1709.github.io/krell/assets/hero-landscape.jpg" />
+  <meta property="og:url" content="https://jojin1709.github.io/krell/" />
   <link rel="icon" type="image/svg+xml" href="assets/emblem.svg" />
   <noscript><style>.code-panel[hidden] { display: block !important; }</style></noscript>
 
@@ -34,9 +34,9 @@
   <!-- Minimalist Navbar -->
   <header class="site-header" id="site-header">
     <div class="container nav-inner">
-      <a href="#top" class="brand" aria-label="Kestrel Home">
+      <a href="#top" class="brand" aria-label="Krell Home">
         <img class="brand-emblem" src="assets/emblem.svg" width="30" height="30" alt="" aria-hidden="true" />
-        <span class="brand-wordmark">Kestrel</span>
+        <span class="brand-wordmark">Krell</span>
       </a>
 
       <button
@@ -58,7 +58,7 @@
         <a href="#roadmap">Roadmap</a>
         <a href="#quickstart">Quick Start</a>
         <a
-          href="https://github.com/jojin1709/kestrel"
+          href="https://github.com/jojin1709/krell"
           class="nav-github"
           target="_blank"
           rel="noopener noreferrer"
@@ -78,7 +78,7 @@
       <div class="container hero-content">
         <div class="hero-status reveal">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>v0.4.0 Pre-release · fmt, lsp, HTTPS, threads &amp; stack traces · 121 tests passing</span>
+          <span>v0.5.0 Pre-release (formerly Kestrel) · fmt, lsp, HTTPS, threads &amp; stack traces · 121 tests passing</span>
         </div>
 
         <h1 class="hero-title reveal">Native speed,<br /><em>calm syntax.</em></h1>
@@ -91,7 +91,7 @@
         <div class="hero-actions reveal">
           <a href="#quickstart" class="btn btn-primary">Quick Start</a>
           <a
-            href="https://github.com/jojin1709/kestrel"
+            href="https://github.com/jojin1709/krell"
             class="btn btn-secondary"
             target="_blank"
             rel="noopener noreferrer"
@@ -130,22 +130,22 @@
           <p class="eyebrow">In practice</p>
           <h2 class="section-title">Readable on day one.<br />Native when it runs.</h2>
           <p class="section-desc">
-            Every snippet below is taken directly from Kestrel’s test suite and compiles
+            Every snippet below is taken directly from Krell’s test suite and compiles
             to a standalone Windows executable.
           </p>
         </div>
 
-        <div class="code-card reveal" role="region" aria-label="Kestrel code examples">
+        <div class="code-card reveal" role="region" aria-label="Krell code examples">
           <div class="code-card-top">
             <div class="code-tabs" role="tablist" aria-label="Example files">
-              <button class="code-tab active" role="tab" aria-selected="true" aria-controls="panel-hello" id="tab-hello" data-tab="hello">hello.ks</button>
-              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-structs" id="tab-structs" data-tab="structs">structs.ks</button>
-              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-arrays" id="tab-arrays" data-tab="arrays">arrays.ks</button>
-              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-errors" id="tab-errors" data-tab="errors">errors.ks</button>
-              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-maps" id="tab-maps" data-tab="maps">maps.ks</button>
-              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-modules" id="tab-modules" data-tab="modules">modules.ks</button>
-              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-json" id="tab-json" data-tab="json">json.ks</button>
-              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-contracts" id="tab-contracts" data-tab="contracts">contracts.ks</button>
+              <button class="code-tab active" role="tab" aria-selected="true" aria-controls="panel-hello" id="tab-hello" data-tab="hello">hello.krl</button>
+              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-structs" id="tab-structs" data-tab="structs">structs.krl</button>
+              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-arrays" id="tab-arrays" data-tab="arrays">arrays.krl</button>
+              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-errors" id="tab-errors" data-tab="errors">errors.krl</button>
+              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-maps" id="tab-maps" data-tab="maps">maps.krl</button>
+              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-modules" id="tab-modules" data-tab="modules">modules.krl</button>
+              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-json" id="tab-json" data-tab="json">json.krl</button>
+              <button class="code-tab" role="tab" aria-selected="false" aria-controls="panel-contracts" id="tab-contracts" data-tab="contracts">contracts.krl</button>
             </div>
             <button class="copy-btn" type="button" id="code-copy-btn" aria-label="Copy current code example">
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
@@ -157,7 +157,7 @@
           </div>
 
           <div class="code-panels">
-            <!-- hello.ks -->
+            <!-- hello.krl -->
             <div class="code-panel active" role="tabpanel" id="panel-hello" aria-labelledby="tab-hello">
               <pre><code><span class="tok-kw">fun</span> <span class="tok-fn">add</span>(a: <span class="tok-ty">int</span>, b: <span class="tok-ty">int</span>) -&gt; <span class="tok-ty">int</span> {
     <span class="tok-kw">return</span> a + b
@@ -175,7 +175,7 @@
               </div>
             </div>
 
-            <!-- structs.ks -->
+            <!-- structs.krl -->
             <div class="code-panel" role="tabpanel" id="panel-structs" aria-labelledby="tab-structs" hidden>
               <pre><code><span class="tok-kw">struct</span> <span class="tok-ty">Point</span> {
     x: <span class="tok-ty">int</span>,
@@ -204,7 +204,7 @@
               </div>
             </div>
 
-            <!-- arrays.ks -->
+            <!-- arrays.krl -->
             <div class="code-panel" role="tabpanel" id="panel-arrays" aria-labelledby="tab-arrays" hidden>
               <pre><code><span class="tok-kw">fun</span> <span class="tok-fn">sum_all</span>(xs: [<span class="tok-ty">int</span>]) -&gt; <span class="tok-ty">int</span> {
     <span class="tok-kw">var</span> total = <span class="tok-num">0</span>
@@ -236,7 +236,7 @@
               </div>
             </div>
 
-            <!-- errors.ks -->
+            <!-- errors.krl -->
             <div class="code-panel" role="tabpanel" id="panel-errors" aria-labelledby="tab-errors" hidden>
               <pre><code><span class="tok-kw">fun</span> <span class="tok-fn">divide</span>(a: <span class="tok-ty">int</span>, b: <span class="tok-ty">int</span>) -&gt; <span class="tok-ty">int</span> ! {
     <span class="tok-kw">if</span> (b == <span class="tok-num">0</span>) {
@@ -266,7 +266,7 @@
               </div>
             </div>
 
-            <!-- maps.ks -->
+            <!-- maps.krl -->
             <div class="code-panel" role="tabpanel" id="panel-maps" aria-labelledby="tab-maps" hidden>
               <pre><code><span class="tok-kw">fun</span> <span class="tok-fn">main</span>() {
     <span class="tok-kw">let</span> scores = { <span class="tok-str">"alice"</span>: <span class="tok-num">10</span>, <span class="tok-str">"bob"</span>: <span class="tok-num">20</span> }
@@ -292,10 +292,10 @@
               </div>
             </div>
 
-            <!-- modules.ks -->
+            <!-- modules.krl -->
             <div class="code-panel" role="tabpanel" id="panel-modules" aria-labelledby="tab-modules" hidden>
-              <pre><code><span class="tok-kw">import</span> <span class="tok-str">"math.ks"</span>
-<span class="tok-kw">import</span> <span class="tok-str">"utils/strings.ks"</span> <span class="tok-kw">as</span> str
+              <pre><code><span class="tok-kw">import</span> <span class="tok-str">"math.krl"</span>
+<span class="tok-kw">import</span> <span class="tok-str">"utils/strings.krl"</span> <span class="tok-kw">as</span> str
 
 <span class="tok-kw">fun</span> <span class="tok-fn">main</span>() {
     <span class="tok-kw">let</span> v = math.<span class="tok-ty">Vec2</span> { x: <span class="tok-num">2</span>, y: <span class="tok-num">3</span> }
@@ -309,7 +309,7 @@
               </div>
             </div>
 
-            <!-- json.ks -->
+            <!-- json.krl -->
             <div class="code-panel" role="tabpanel" id="panel-json" aria-labelledby="tab-json" hidden>
               <pre><code><span class="tok-kw">fun</span> <span class="tok-fn">main</span>() -&gt; ! {
     <span class="tok-kw">let</span> cfg = <span class="tok-fn">json_object</span>()
@@ -329,7 +329,7 @@
               </div>
             </div>
 
-            <!-- contracts.ks -->
+            <!-- contracts.krl -->
             <div class="code-panel" role="tabpanel" id="panel-contracts" aria-labelledby="tab-contracts" hidden>
               <pre><code><span class="tok-kw">@limit</span>(memory: <span class="tok-num">16MB</span>, steps: <span class="tok-num">100_000</span>)
 <span class="tok-kw">@allow</span>(fs.read: <span class="tok-str">"data/"</span>, fs.write: <span class="tok-kw">false</span>, net: <span class="tok-kw">false</span>)
@@ -364,9 +364,9 @@
             <span class="feature-num">01</span>
             <h3 class="feature-title">Native Speed</h3>
             <p class="feature-body">
-              Kestrel compiles directly to Windows <code>x86_64</code> COFF object code
+              Krell compiles directly to Windows <code>x86_64</code> COFF object code
               through <strong>Cranelift</strong> and links with <code>lld-link.exe</code>
-              against <code>kestrel_runtime.dll</code> — no virtual machine and no bytecode loop.
+              against <code>krell_runtime.dll</code> — no virtual machine and no bytecode loop.
               Primitives (<code>int</code>, <code>float</code>, <code>bool</code>) stay in
               native machine registers.
             </p>
@@ -383,7 +383,7 @@
               There is no garbage collector. Heap values (<code>string</code>,
               <code>struct</code>, <code>[T]</code>, <code>map[K, V]</code>, <code>json</code>)
               share a single <code>thread_local!</code> reference-counted slab store inside
-              <code>kestrel_runtime.dll</code> with <strong>iterative release</strong> — tested
+              <code>krell_runtime.dll</code> with <strong>iterative release</strong> — tested
               on a 100,000-deep chain without overflowing the stack.
             </p>
             <div class="feature-meta">
@@ -462,7 +462,7 @@
           </div>
           <div class="stdlib-card reveal">
             <h3>Resource Contracts &amp; Permissions (M5)</h3>
-            <p>Tighten-only runtime budgets and file capabilities on <code>.ks</code> functions. Programs without <code>@limit</code> pay zero loop overhead.</p>
+            <p>Tighten-only runtime budgets and file capabilities on <code>.krl</code> functions. Programs without <code>@limit</code> pay zero loop overhead.</p>
             <p>
               <code>@limit(memory: 64MB, steps: 1_000_000)</code>
               <code>@allow(fs.read: "data/", fs.write: false, net: false)</code>
@@ -484,7 +484,7 @@
           </p>
         </div>
 
-        <div class="pipeline-scroll reveal" role="list" aria-label="Seven-stage Kestrel compiler pipeline">
+        <div class="pipeline-scroll reveal" role="list" aria-label="Seven-stage Krell compiler pipeline">
           <div class="pipeline-stage" role="listitem">
             <span class="stage-index">1</span>
             <h3 class="stage-name">lexer</h3>
@@ -523,7 +523,7 @@
           <div class="pipeline-stage" role="listitem">
             <span class="stage-index">6</span>
             <h3 class="stage-name">runtime</h3>
-            <p class="stage-desc"><code>kestrel_runtime.dll</code>: slab store, iterative release, tombstone maps &amp; <code>serde_json</code>.</p>
+            <p class="stage-desc"><code>krell_runtime.dll</code>: slab store, iterative release, tombstone maps &amp; <code>serde_json</code>.</p>
           </div>
           <span class="pipeline-arrow" aria-hidden="true">→</span>
 
@@ -553,9 +553,9 @@
               <li><span>Milestone 5: <code>@limit</code> Resource Contracts &amp; <code>@allow</code> permissions</span><span class="status-pill status-done">Done</span></li>
               <li><span>Milestone 6: <code>pub</code> visibility &amp; <code>collect_cycles()</code></span><span class="status-pill status-done">Done</span></li>
               <li><span>Milestone 7: OS/dir stdlib &amp; HTTP/1.1 (<code>@allow(net)</code>)</span><span class="status-pill status-done">Done</span></li>
-              <li><span>Milestone 8: <code>kestrel fmt</code>, <code>kestrel lsp</code>, stack traces, HTTPS &amp; threads</span><span class="status-pill status-done">Done</span></li>
-              <li><span>VS Code extension (<code>editors/vscode/kestrel-lang-0.4.0.vsix</code>)</span><span class="status-pill status-done">Packaged</span></li>
-              <li><span>Standalone Windows zip (<code>v0.4.0</code> pre-release)</span><span class="status-pill status-done">Released</span></li>
+              <li><span>Milestone 8: <code>krell fmt</code>, <code>krell lsp</code>, stack traces, HTTPS &amp; threads</span><span class="status-pill status-done">Done</span></li>
+              <li><span>VS Code extension (<code>editors/vscode/krell-lang-0.5.0.vsix</code>)</span><span class="status-pill status-done">Packaged</span></li>
+              <li><span>Standalone Windows zip (<code>v0.5.0</code> pre-release)</span><span class="status-pill status-done">Released</span></li>
               <li><span>Web &amp; AI features</span><span class="status-pill status-planned">Planned</span></li>
               <li><span>Linux / macOS &amp; debugger</span><span class="status-pill status-planned">Planned</span></li>
             </ul>
@@ -564,13 +564,13 @@
           <div class="roadmap-col reveal">
             <h3>Known Limits</h3>
             <ul class="limits-list">
-              <li><strong>Latest pre-release:</strong> download <code>kestrel-windows-x86_64.zip</code> from <a href="https://github.com/jojin1709/kestrel/releases/tag/v0.4.0" target="_blank" rel="noopener noreferrer">v0.4.0</a> (Windows <code>x86_64</code>, no Rust/MinGW/VS needed).</li>
+              <li><strong>Latest pre-release:</strong> download <code>krell-windows-x86_64.zip</code> from <a href="https://github.com/jojin1709/krell/releases/tag/v0.5.0" target="_blank" rel="noopener noreferrer">v0.5.0</a> (Windows <code>x86_64</code>, no Rust/MinGW/VS needed).</li>
               <li><strong>Safety limits, not a secure sandbox:</strong> <code>@allow</code> and <code>@limit</code> are inherited per thread tree (shared remaining budget) as guardrails against accidental bugs, not OS-level isolation (file checks have a check-then-open TOCTOU race).</li>
               <li><strong>Windows <code>x86_64</code> only:</strong> HTTPS/TLS uses Windows SChannel (<code>native-tls</code>) in MSVC/release builds; <code>windows-gnu</code> source builds fall back to plain <code>http://</code>.</li>
               <li><strong>Reference cycles:</strong> pure reference counting frees acyclic data immediately; call <code>collect_cycles()</code> to reclaim unreachable cycles. <code>say()</code> prints <code>&lt;cycle&gt;</code> safely.</li>
               <li><strong>Recursion limit:</strong> user programs run on a 128 MB stack; calls deeper than <code>100,000</code> frames exit cleanly with code <code>1</code> and a friendly runtime error.</li>
               <li><strong><code>sqrt()</code> on negatives:</strong> returns <code>NaN</code> (IEEE 754).</li>
-              <li><strong>Distributing built apps:</strong> keep <code>kestrel_runtime.dll</code> next to any compiled <code>.exe</code>.</li>
+              <li><strong>Distributing built apps:</strong> keep <code>krell_runtime.dll</code> next to any compiled <code>.exe</code>.</li>
             </ul>
           </div>
         </div>
@@ -583,7 +583,7 @@
         <div class="quickstart-layout">
           <div class="quickstart-copy reveal">
             <p class="eyebrow">Quick start</p>
-            <h2 class="section-title">Run Kestrel in<br />under a minute.</h2>
+            <h2 class="section-title">Run Krell in<br />under a minute.</h2>
             <p class="section-desc">
               Requires a stable Rust toolchain (<code>cargo</code> / <code>rustc</code>)
               on Windows <code>x86_64</code> (MSVC or GNU; GitHub Actions CI runs on
@@ -591,11 +591,11 @@
             </p>
             <div class="honest-note">
               <strong>Download available:</strong> grab the standalone Windows zip from the
-              <a href="https://github.com/jojin1709/kestrel/releases/tag/v0.4.0" target="_blank" rel="noopener noreferrer"><strong>v0.4.0</strong></a>
+              <a href="https://github.com/jojin1709/krell/releases/tag/v0.5.0" target="_blank" rel="noopener noreferrer"><strong>v0.5.0</strong></a>
               (no Rust, MinGW, or Visual Studio needed), or build from source on the right.
               For editor support, install the packaged
-              <a href="https://github.com/jojin1709/kestrel/tree/master/editors/vscode" target="_blank" rel="noopener noreferrer">VS Code extension</a>
-              (<code>kestrel-lang-0.4.0.vsix</code>: highlighting, snippets, live <code>kestrel lsp</code> errors, Run &amp; Format).
+              <a href="https://github.com/jojin1709/krell/tree/master/editors/vscode" target="_blank" rel="noopener noreferrer">VS Code extension</a>
+              (<code>krell-lang-0.5.0.vsix</code>: highlighting, snippets, live <code>krell lsp</code> errors, Run &amp; Format).
             </div>
           </div>
 
@@ -604,7 +604,7 @@
               <div class="terminal-dots" aria-hidden="true">
                 <span></span><span></span><span></span>
               </div>
-              <span class="terminal-title">powershell — kestrel</span>
+              <span class="terminal-title">powershell — krell</span>
               <button class="copy-btn copy-btn-dark" type="button" id="terminal-copy-btn" aria-label="Copy all quick start commands">
                 <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
                   <rect x="5" y="5" width="8.5" height="8.5" rx="1.8"/>
@@ -614,18 +614,18 @@
               </button>
             </div>
             <pre class="terminal-body" id="terminal-commands"><code><span class="t-comment"># Clone the repository</span>
-<span class="t-prompt">&gt;</span> git clone https://github.com/jojin1709/kestrel.git
-<span class="t-prompt">&gt;</span> cd kestrel
+<span class="t-prompt">&gt;</span> git clone https://github.com/jojin1709/krell.git
+<span class="t-prompt">&gt;</span> cd krell
 
 <span class="t-comment"># Run all 121 unit &amp; end-to-end tests</span>
 <span class="t-prompt">&gt;</span> cargo test --all
 
 <span class="t-comment"># Compile &amp; run examples with leak + peak memory checks</span>
-<span class="t-prompt">&gt;</span> $env:KESTREL_CHECK_LEAKS = "1"
-<span class="t-prompt">&gt;</span> $env:KESTREL_REPORT_PEAK_MEM = "1"
-<span class="t-prompt">&gt;</span> cargo run -p cli -- run examples/hello.ks
-<span class="t-prompt">&gt;</span> cargo run -p cli -- run examples/todo/main.ks
-<span class="t-prompt">&gt;</span> cargo run -p cli -- run examples/config.ks</code></pre>
+<span class="t-prompt">&gt;</span> $env:KRELL_CHECK_LEAKS = "1"
+<span class="t-prompt">&gt;</span> $env:KRELL_REPORT_PEAK_MEM = "1"
+<span class="t-prompt">&gt;</span> cargo run -p cli -- run examples/hello.krl
+<span class="t-prompt">&gt;</span> cargo run -p cli -- run examples/todo/main.krl
+<span class="t-prompt">&gt;</span> cargo run -p cli -- run examples/config.krl</code></pre>
           </div>
         </div>
       </div>
@@ -638,7 +638,7 @@
       <div class="footer-brand">
         <a href="#top" class="brand">
           <img class="brand-emblem" src="assets/emblem.svg" width="26" height="26" alt="" aria-hidden="true" />
-          <span class="brand-wordmark">Kestrel</span>
+          <span class="brand-wordmark">Krell</span>
         </a>
         <p class="footer-tagline">Native speed, calm syntax. Pure Rust &amp; Cranelift.</p>
       </div>
@@ -646,17 +646,17 @@
       <div class="footer-cols">
         <div class="footer-col">
           <h4>Documentation</h4>
-          <a href="https://github.com/jojin1709/kestrel/blob/master/spec/grammar.md" target="_blank" rel="noopener noreferrer">Language Spec</a>
-          <a href="https://github.com/jojin1709/kestrel/blob/master/docs/PLAN.md" target="_blank" rel="noopener noreferrer">Build Plan</a>
-          <a href="https://github.com/jojin1709/kestrel/blob/master/docs/DESIGN.md" target="_blank" rel="noopener noreferrer">Design Notes</a>
-          <a href="https://github.com/jojin1709/kestrel/blob/master/docs/REVIEW.md" target="_blank" rel="noopener noreferrer">Compiler Review</a>
+          <a href="https://github.com/jojin1709/krell/blob/master/spec/grammar.md" target="_blank" rel="noopener noreferrer">Language Spec</a>
+          <a href="https://github.com/jojin1709/krell/blob/master/docs/PLAN.md" target="_blank" rel="noopener noreferrer">Build Plan</a>
+          <a href="https://github.com/jojin1709/krell/blob/master/docs/DESIGN.md" target="_blank" rel="noopener noreferrer">Design Notes</a>
+          <a href="https://github.com/jojin1709/krell/blob/master/docs/REVIEW.md" target="_blank" rel="noopener noreferrer">Compiler Review</a>
         </div>
         <div class="footer-col">
           <h4>Community &amp; Legal</h4>
-          <a href="https://github.com/jojin1709/kestrel/blob/master/LICENSE" target="_blank" rel="noopener noreferrer">MIT / Apache-2.0</a>
-          <a href="https://github.com/jojin1709/kestrel/blob/master/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing</a>
-          <a href="https://github.com/jojin1709/kestrel/blob/master/CODE_OF_CONDUCT.md" target="_blank" rel="noopener noreferrer">Code of Conduct</a>
-          <a href="https://github.com/jojin1709/kestrel/blob/master/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+          <a href="https://github.com/jojin1709/krell/blob/master/LICENSE" target="_blank" rel="noopener noreferrer">MIT / Apache-2.0</a>
+          <a href="https://github.com/jojin1709/krell/blob/master/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing</a>
+          <a href="https://github.com/jojin1709/krell/blob/master/CODE_OF_CONDUCT.md" target="_blank" rel="noopener noreferrer">Code of Conduct</a>
+          <a href="https://github.com/jojin1709/krell/blob/master/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
           <a href="https://www.linkedin.com/in/jojin-john/" target="_blank" rel="noopener noreferrer">LinkedIn</a>
         </div>
       </div>
@@ -664,7 +664,7 @@
 
     <div class="container footer-bottom">
       <p>Made in India by <a href="https://github.com/jojin1709" target="_blank" rel="noopener noreferrer">Jojin John</a> · <a href="https://www.linkedin.com/in/jojin-john/" target="_blank" rel="noopener noreferrer">LinkedIn</a> · Dual-licensed under MIT &amp; Apache-2.0.</p>
-      <a href="https://github.com/jojin1709/kestrel" target="_blank" rel="noopener noreferrer">github.com/jojin1709/kestrel</a>
+      <a href="https://github.com/jojin1709/krell" target="_blank" rel="noopener noreferrer">github.com/jojin1709/krell</a>
     </div>
   </footer>
 

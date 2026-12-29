@@ -1,5 +1,5 @@
-import "math.ks"
-import "utils/strings.ks" as str
+import "math.krl"
+import "utils/strings.krl" as str
 
 fun main() {
     let v = math.Vec2 { x: 2, y: 3 }

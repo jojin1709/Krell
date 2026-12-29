@@ -1,4 +1,4 @@
-//! Kestrel type checker.
+//! Krell type checker.
 //!
 //! Walks the AST produced by the parser and checks:
 //! - struct definitions (duplicates, unknown field types, direct self-containment cycles)

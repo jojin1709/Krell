@@ -1,4 +1,4 @@
-//! Kestrel parser.
+//! Krell parser.
 //!
 //! Handwritten recursive descent parser with Pratt (precedence climbing)
 //! expression parsing. Produces an AST of structs, functions, statements and
@@ -1239,7 +1239,7 @@ const PARSER_STACK_SIZE: usize = 8 * 1024 * 1024;
 pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
     std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
-            .name("kestrel-parser".to_string())
+            .name("krell-parser".to_string())
             .stack_size(PARSER_STACK_SIZE)
             .spawn_scoped(scope, || {
                 let mut p = Parser {

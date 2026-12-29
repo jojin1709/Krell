@@ -1,6 +1,6 @@
-# Contributing to Kestrel
+# Contributing to Krell
 
-Thank you for your interest in contributing to Kestrel!
+Thank you for your interest in contributing to Krell!
 
 ## Development Setup
 
@@ -20,20 +20,20 @@ cargo test --all
 Run the examples with leak checking enabled:
 
 ```powershell
-$env:KESTREL_CHECK_LEAKS = "1"
-cargo run -p cli -- run examples/hello.ks
-cargo run -p cli -- run examples/structs.ks
-cargo run -p cli -- run examples/arrays.ks
+$env:KRELL_CHECK_LEAKS = "1"
+cargo run -p cli -- run examples/hello.krl
+cargo run -p cli -- run examples/structs.krl
+cargo run -p cli -- run examples/arrays.krl
 ```
 
 ## Guidelines
 
 1. Keep changes small, focused, and in the dependency build order: `lexer` → `parser` → `types` → `ir` → `codegen` → `runtime` → `cli`.
-2. Do not use `unwrap()` on user input; the compiler must never panic on invalid `.ks` code.
+2. Do not use `unwrap()` on user input; the compiler must never panic on invalid `.krl` code.
 3. Errors should include file, line, column, caret, plain-English message, and a suggested fix.
 4. Add tests for every bug fix (failing first when possible) and every new feature.
 5. Respect `NO_COLOR` in CLI output.
 
 ## Licensing
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Kestrel shall be dual-licensed under **MIT** and **Apache-2.0** (see [LICENSE](LICENSE)).
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Krell shall be dual-licensed under **MIT** and **Apache-2.0** (see [LICENSE](LICENSE)).

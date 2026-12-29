@@ -57,8 +57,8 @@ function isExecutableFile(candidate) {
   }
 }
 
-function resolveKestrelPath(configuredPath) {
-  const raw = (configuredPath || 'kestrel').trim() || 'kestrel';
+function resolveKrellPath(configuredPath) {
+  const raw = (configuredPath || 'krell').trim() || 'krell';
   const hasSeparator = raw.includes('/') || raw.includes('\\') || path.isAbsolute(raw);
 
   if (hasSeparator) {
@@ -83,7 +83,7 @@ function resolveKestrelPath(configuredPath) {
   return null;
 }
 
-class KestrelLspClient {
+class KrellLspClient {
   constructor(command, onDiagnostics, onError) {
     this.command = command;
     this.onDiagnostics = onDiagnostics || (() => {});
@@ -123,7 +123,7 @@ class KestrelLspClient {
 
     this.proc.on('exit', () => {
       for (const entry of this.pending.values()) {
-        entry.reject(new Error('kestrel lsp exited'));
+        entry.reject(new Error('krell lsp exited'));
       }
       this.pending.clear();
       this.proc = null;
@@ -144,7 +144,7 @@ class KestrelLspClient {
   }
 
   sendRequest(method, params) {
-    if (!this.proc) return Promise.reject(new Error('kestrel lsp is not running'));
+    if (!this.proc) return Promise.reject(new Error('krell lsp is not running'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -170,7 +170,7 @@ class KestrelLspClient {
 
   didOpen(uri, text, version) {
     this.sendNotification('textDocument/didOpen', {
-      textDocument: { uri, languageId: 'kestrel', version: version || 1, text },
+      textDocument: { uri, languageId: 'krell', version: version || 1, text },
     });
   }
 
@@ -215,25 +215,25 @@ let runTerminal = null;
 let missingWarned = false;
 
 function getConfiguredPath() {
-  return vscode.workspace.getConfiguration('kestrel').get('path', 'kestrel');
+  return vscode.workspace.getConfiguration('krell').get('path', 'krell');
 }
 
 function showMissingExecutableMessage(configuredPath) {
-  const detail = configuredPath && configuredPath !== 'kestrel'
-    ? `Could not find Kestrel executable at "${configuredPath}".`
-    : 'Could not find "kestrel" on PATH.';
-  const message = `${detail} Download Kestrel and set "kestrel.path" in Settings to the path of kestrel.exe.`;
+  const detail = configuredPath && configuredPath !== 'krell'
+    ? `Could not find Krell executable at "${configuredPath}".`
+    : 'Could not find "krell" on PATH.';
+  const message = `${detail} Download Krell and set "krell.path" in Settings to the path of krell.exe.`;
 
   vscode.window.showErrorMessage(message, 'Open Settings').then((choice) => {
     if (choice === 'Open Settings') {
-      vscode.commands.executeCommand('workbench.action.openSettings', 'kestrel.path');
+      vscode.commands.executeCommand('workbench.action.openSettings', 'krell.path');
     }
   });
 }
 
-function getOrWarnKestrelPath() {
+function getOrWarnKrellPath() {
   const configured = getConfiguredPath();
-  const resolved = resolveKestrelPath(configured);
+  const resolved = resolveKrellPath(configured);
   if (!resolved) {
     showMissingExecutableMessage(configured);
     return null;
@@ -252,7 +252,7 @@ function applyDiagnostics(uriString, lspDiags) {
     const endChar = d.range && d.range.end ? d.range.end.character : startChar + 1;
     const range = new vscode.Range(startLine, startChar, endLine, endChar);
     const diag = new vscode.Diagnostic(range, d.message || 'Error', vscode.DiagnosticSeverity.Error);
-    diag.source = d.source || 'kestrel';
+    diag.source = d.source || 'krell';
     return diag;
   });
   diagnostics.set(uri, vsDiags);
@@ -266,7 +266,7 @@ async function restartLsp() {
   if (diagnostics) diagnostics.clear();
 
   const configured = getConfiguredPath();
-  const resolved = resolveKestrelPath(configured);
+  const resolved = resolveKrellPath(configured);
   if (!resolved) {
     if (!missingWarned) {
       missingWarned = true;
@@ -279,10 +279,10 @@ async function restartLsp() {
   const folders = vscode.workspace.workspaceFolders;
   const rootUri = folders && folders.length > 0 ? folders[0].uri.toString() : null;
 
-  const client = new KestrelLspClient(
+  const client = new KrellLspClient(
     resolved,
     (uri, list) => applyDiagnostics(uri, list),
-    (errText) => console.error(`[kestrel-lsp] ${errText}`),
+    (errText) => console.error(`[krell-lsp] ${errText}`),
   );
   lspClient = client;
 
@@ -290,82 +290,82 @@ async function restartLsp() {
     await client.initialize(rootUri);
   } catch (err) {
     showMissingExecutableMessage(resolved);
-    console.error(`[kestrel-lsp] failed to initialize: ${err.message}`);
+    console.error(`[krell-lsp] failed to initialize: ${err.message}`);
     await client.stop();
     if (lspClient === client) lspClient = null;
     return;
   }
 
   for (const doc of vscode.workspace.textDocuments) {
-    if (doc.languageId === 'kestrel') {
+    if (doc.languageId === 'krell') {
       client.didOpen(doc.uri.toString(), doc.getText(), doc.version);
     }
   }
 }
 
-function getActiveKestrelDocument() {
+function getActiveKrellDocument() {
   const editor = vscode.window.activeTextEditor;
-  if (!editor || editor.document.languageId !== 'kestrel') {
-    vscode.window.showWarningMessage('Open a .ks file first.');
+  if (!editor || editor.document.languageId !== 'krell') {
+    vscode.window.showWarningMessage('Open a .krl file first.');
     return null;
   }
   return editor.document;
 }
 
 async function runActiveFile() {
-  const doc = getActiveKestrelDocument();
+  const doc = getActiveKrellDocument();
   if (!doc) return;
-  const kestrel = getOrWarnKestrelPath();
-  if (!kestrel) return;
+  const krell = getOrWarnKrellPath();
+  if (!krell) return;
 
   if (doc.isDirty) {
     await doc.save();
   }
 
   if (!runTerminal || runTerminal.exitStatus !== undefined) {
-    runTerminal = vscode.window.createTerminal('Kestrel');
+    runTerminal = vscode.window.createTerminal('Krell');
   }
   runTerminal.show(true);
 
   const filePath = doc.uri.fsPath;
   const cmd = process.platform === 'win32'
-    ? `& "${kestrel}" run "${filePath}"`
-    : `"${kestrel}" run "${filePath}"`;
+    ? `& "${krell}" run "${filePath}"`
+    : `"${krell}" run "${filePath}"`;
   runTerminal.sendText(cmd, true);
 }
 
 async function formatActiveFile() {
-  const doc = getActiveKestrelDocument();
+  const doc = getActiveKrellDocument();
   if (!doc) return;
-  const kestrel = getOrWarnKestrelPath();
-  if (!kestrel) return;
+  const krell = getOrWarnKrellPath();
+  if (!krell) return;
 
   if (doc.isDirty) {
     await doc.save();
   }
 
-  cp.execFile(kestrel, ['fmt', doc.uri.fsPath], { windowsHide: true }, (err, _stdout, stderr) => {
+  cp.execFile(krell, ['fmt', doc.uri.fsPath], { windowsHide: true }, (err, _stdout, stderr) => {
     if (err) {
       const detail = (stderr || err.message || '').trim();
-      vscode.window.showErrorMessage(`Kestrel format failed: ${detail}`);
+      vscode.window.showErrorMessage(`Krell format failed: ${detail}`);
     }
   });
 }
 
 function activate(context) {
-  diagnostics = vscode.languages.createDiagnosticCollection('kestrel');
+  diagnostics = vscode.languages.createDiagnosticCollection('krell');
   context.subscriptions.push(diagnostics);
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('kestrel.runFile', runActiveFile),
-    vscode.commands.registerCommand('kestrel.formatFile', formatActiveFile),
+    vscode.commands.registerCommand('krell.runFile', runActiveFile),
+    vscode.commands.registerCommand('krell.formatFile', formatActiveFile),
     vscode.workspace.onDidOpenTextDocument((doc) => {
-      if (doc.languageId === 'kestrel' && lspClient) {
+      if (doc.languageId === 'krell' && lspClient) {
         lspClient.didOpen(doc.uri.toString(), doc.getText(), doc.version);
       }
     }),
     vscode.workspace.onDidChangeTextDocument((event) => {
-      if (event.document.languageId === 'kestrel' && lspClient) {
+      if (event.document.languageId === 'krell' && lspClient) {
         lspClient.didChange(
           event.document.uri.toString(),
           event.document.getText(),
@@ -374,13 +374,13 @@ function activate(context) {
       }
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
-      if (doc.languageId === 'kestrel') {
+      if (doc.languageId === 'krell') {
         if (lspClient) lspClient.didClose(doc.uri.toString());
         if (diagnostics) diagnostics.delete(doc.uri);
       }
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('kestrel.path')) {
+      if (event.affectsConfiguration('krell.path')) {
         restartLsp();
       }
     }),
@@ -402,8 +402,8 @@ async function deactivate() {
 module.exports = {
   activate,
   deactivate,
-  KestrelLspClient,
-  resolveKestrelPath,
+  KrellLspClient,
+  resolveKrellPath,
   frameMessage,
   parseMessages,
 };

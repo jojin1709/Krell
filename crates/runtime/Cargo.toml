@@ -5,7 +5,7 @@ edition = "2021"
 license = "MIT"
 
 [lib]
-name = "kestrel_runtime"
+name = "krell_runtime"
 path = "src/lib.rs"
 crate-type = ["staticlib", "cdylib"]
 

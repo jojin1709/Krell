@@ -1,6 +1,6 @@
-//! Kestrel runtime.
+//! Krell runtime.
 //!
-//! Runtime support for compiled Kestrel programs.
+//! Runtime support for compiled Krell programs.
 //! Int/float/bool are native Cranelift values (i64/f64/i64).
 //! Strings, structs, and arrays live in a single reference-counted `Store`.
 //! Handle `0` is permanently reserved as empty/null (`retain(0)` and
@@ -1052,7 +1052,7 @@ const USER_STACK_SIZE: usize = 128 * 1024 * 1024; // 128 MB virtual reserve (com
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_call_enter(file_ptr: i64, file_len: i64, line: i64) {
+pub unsafe extern "C" fn krell_rt_call_enter(file_ptr: i64, file_len: i64, line: i64) {
     let depth = CALL_DEPTH.with(|c| {
         let next = c.get() + 1;
         c.set(next);
@@ -1081,13 +1081,13 @@ pub unsafe extern "C" fn kestrel_rt_call_enter(file_ptr: i64, file_len: i64, lin
     }
 }
 
-/// Like `kestrel_rt_call_enter`, also pushing the static function name/file pointers
+/// Like `krell_rt_call_enter`, also pushing the static function name/file pointers
 /// for zero-allocation stack traces on runtime errors.
 ///
 /// # Safety
 /// `func_ptr`/`file_ptr` must remain valid for the duration of the call (static rodata).
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_call_enter_named(
+pub unsafe extern "C" fn krell_rt_call_enter_named(
     func_ptr: i64,
     func_len: i64,
     file_ptr: i64,
@@ -1103,7 +1103,7 @@ pub unsafe extern "C" fn kestrel_rt_call_enter_named(
             line,
         });
     });
-    unsafe { kestrel_rt_call_enter(file_ptr, file_len, line) };
+    unsafe { krell_rt_call_enter(file_ptr, file_len, line) };
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -1126,7 +1126,7 @@ fn format_bytes(bytes: u64) -> String {
 /// # Safety
 /// `func_ptr` must point to `func_len` valid UTF-8 bytes if non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_limit_push(
+pub unsafe extern "C" fn krell_rt_limit_push(
     func_ptr: i64,
     func_len: i64,
     has_mem: i64,
@@ -1160,7 +1160,7 @@ pub unsafe extern "C" fn kestrel_rt_limit_push(
 /// Pop the top `@limit(...)` resource contract frame for the current thread.
 /// Never pops inherited parent frames below `THREAD_CONTRACT_FLOOR`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_limit_pop() {
+pub extern "C" fn krell_rt_limit_pop() {
     let floor = THREAD_CONTRACT_FLOOR.with(|c| c.get());
     THREAD_CONTRACTS.with(|cell| {
         let mut contracts = cell.borrow_mut();
@@ -1185,7 +1185,7 @@ fn decode_fs_perm(mode: i64, ptr: i64, len: i64) -> FsPermRule {
 /// String pointer/length pairs must be valid UTF-8 when non-null.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn kestrel_rt_perm_push(
+pub unsafe extern "C" fn krell_rt_perm_push(
     func_ptr: i64,
     func_len: i64,
     read_mode: i64,
@@ -1212,7 +1212,7 @@ pub unsafe extern "C" fn kestrel_rt_perm_push(
 /// Pop the top `@allow(...)` permission frame for the current thread.
 /// Never pops inherited frames below `THREAD_PERM_FLOOR`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_perm_pop() {
+pub extern "C" fn krell_rt_perm_pop() {
     let floor = THREAD_PERM_FLOOR.with(|c| c.get());
     THREAD_PERMS.with(|cell| {
         let mut perms = cell.borrow_mut();
@@ -1227,7 +1227,7 @@ pub extern "C" fn kestrel_rt_perm_pop() {
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_step_check(file_ptr: i64, file_len: i64, line: i64) {
+pub unsafe extern "C" fn krell_rt_step_check(file_ptr: i64, file_len: i64, line: i64) {
     let step_err = with_store(|s| {
         if !s.has_active_contracts() {
             None
@@ -1244,7 +1244,7 @@ pub unsafe extern "C" fn kestrel_rt_step_check(file_ptr: i64, file_len: i64, lin
 
 /// Decrement the call depth counter when leaving a function.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_call_exit() {
+pub extern "C" fn krell_rt_call_exit() {
     CALL_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
     CALL_STACK.with(|st| {
         st.borrow_mut().pop();
@@ -1257,19 +1257,19 @@ fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
     f(&mut guard)
 }
 
-/// Spawn a new OS thread running a zero-arg Kestrel function (`entry`).
+/// Spawn a new OS thread running a zero-arg Krell function (`entry`).
 /// The child thread **inherits** the caller's active `@allow` permission frames
 /// (tighten-only, isolated stack so child pops never affect parent) and shares
 /// the caller's active `@limit` contracts.
-/// Returns a positive thread handle ID suitable for `kestrel_rt_join`.
+/// Returns a positive thread handle ID suitable for `krell_rt_join`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_spawn(entry: extern "C" fn()) -> i64 {
+pub extern "C" fn krell_rt_spawn(entry: extern "C" fn()) -> i64 {
     let addr = entry as usize;
     let inherited_perms: Vec<PermFrame> = THREAD_PERMS.with(|cell| cell.borrow().clone());
     let inherited_contracts: Vec<SharedContract> =
         THREAD_CONTRACTS.with(|cell| cell.borrow().clone());
     let handle = match std::thread::Builder::new()
-        .name("kestrel-worker".to_string())
+        .name("krell-worker".to_string())
         .stack_size(USER_STACK_SIZE)
         .spawn(move || {
             let perm_floor = inherited_perms.len();
@@ -1298,9 +1298,9 @@ pub extern "C" fn kestrel_rt_spawn(entry: extern "C" fn()) -> i64 {
     id
 }
 
-/// Wait for a spawned thread handle returned by `kestrel_rt_spawn` to finish.
+/// Wait for a spawned thread handle returned by `krell_rt_spawn` to finish.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_join(id: i64) {
+pub extern "C" fn krell_rt_join(id: i64) {
     let handle = {
         let mut table = thread_table().lock().unwrap_or_else(|e| e.into_inner());
         table.1.remove(&id)
@@ -1316,23 +1316,23 @@ pub extern "C" fn kestrel_rt_join(id: i64) {
 // ---------- Reference counting ----------
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_retain(h: i64) {
+pub extern "C" fn krell_rt_retain(h: i64) {
     with_store(|s| s.retain(h));
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_release(h: i64) {
+pub extern "C" fn krell_rt_release(h: i64) {
     with_store(|s| s.release(h));
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_live_count() -> i64 {
+pub extern "C" fn krell_rt_live_count() -> i64 {
     with_store(|s| s.live_count() as i64)
 }
 
 /// Reclaim unreachable reference cycles and return the number of objects freed.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_collect_cycles() -> i64 {
+pub extern "C" fn krell_rt_collect_cycles() -> i64 {
     with_store(|s| s.collect_cycles())
 }
 
@@ -1340,7 +1340,7 @@ pub extern "C" fn kestrel_rt_collect_cycles() -> i64 {
 
 /// Returns command-line arguments as a `[string]` array.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_args() -> i64 {
+pub extern "C" fn krell_rt_args() -> i64 {
     let items: Vec<String> = std::env::args().collect();
     with_store(|s| {
         let handles: Vec<i64> = items
@@ -1359,7 +1359,7 @@ pub extern "C" fn kestrel_rt_args() -> i64 {
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_env(name_h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_env(name_h: i64, err_out: *mut i64) -> i64 {
     let name = with_store(|s| {
         let n = s.get_str_ref(name_h).unwrap_or("").to_string();
         s.release(name_h);
@@ -1388,7 +1388,7 @@ pub unsafe extern "C" fn kestrel_rt_env(name_h: i64, err_out: *mut i64) -> i64 {
 
 /// Returns current Unix timestamp in milliseconds.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_time_ms() -> i64 {
+pub extern "C" fn krell_rt_time_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -1397,7 +1397,7 @@ pub extern "C" fn kestrel_rt_time_ms() -> i64 {
 
 /// Sleeps the current thread for `ms` milliseconds (`ms <= 0` is a no-op).
 #[no_mangle]
-pub extern "C" fn kestrel_rt_sleep(ms: i64) {
+pub extern "C" fn krell_rt_sleep(ms: i64) {
     if ms > 0 {
         std::thread::sleep(std::time::Duration::from_millis(ms as u64));
     }
@@ -1408,7 +1408,7 @@ pub extern "C" fn kestrel_rt_sleep(ms: i64) {
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_list_dir(path_h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_list_dir(path_h: i64, err_out: *mut i64) -> i64 {
     let (path, denied) = with_store(|s| {
         let p = s.get_str_ref(path_h).unwrap_or("").to_string();
         let d = s.check_fs_perm(&p, false).err();
@@ -1462,7 +1462,7 @@ pub unsafe extern "C" fn kestrel_rt_list_dir(path_h: i64, err_out: *mut i64) -> 
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_make_dir(path_h: i64, err_out: *mut i64) {
+pub unsafe extern "C" fn krell_rt_make_dir(path_h: i64, err_out: *mut i64) {
     let (path, denied) = with_store(|s| {
         let p = s.get_str_ref(path_h).unwrap_or("").to_string();
         let d = s.check_fs_perm(&p, true).err();
@@ -1500,7 +1500,7 @@ pub unsafe extern "C" fn kestrel_rt_make_dir(path_h: i64, err_out: *mut i64) {
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_delete_file(path_h: i64, err_out: *mut i64) {
+pub unsafe extern "C" fn krell_rt_delete_file(path_h: i64, err_out: *mut i64) {
     let (path, denied) = with_store(|s| {
         let p = s.get_str_ref(path_h).unwrap_or("").to_string();
         let d = s.check_fs_perm(&p, true).err();
@@ -1632,7 +1632,7 @@ fn http_request(method: &str, url: &str, body: Option<&str>) -> Result<String, S
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_http_get(url_h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_http_get(url_h: i64, err_out: *mut i64) -> i64 {
     let (url, denied) = with_store(|s| {
         let u = s.get_str_ref(url_h).unwrap_or("").to_string();
         let d = s.check_net_perm(&u).err();
@@ -1668,7 +1668,7 @@ pub unsafe extern "C" fn kestrel_rt_http_get(url_h: i64, err_out: *mut i64) -> i
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_http_post(url_h: i64, body_h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_http_post(url_h: i64, body_h: i64, err_out: *mut i64) -> i64 {
     let (url, body, denied) = with_store(|s| {
         let u = s.get_str_ref(url_h).unwrap_or("").to_string();
         let b = s.get_str_ref(body_h).unwrap_or("").to_string();
@@ -1751,13 +1751,13 @@ fn report_peak_mem() {
 fn report_peak_mem() {}
 
 /// Run post-`main` runtime hooks (peak memory report & leak check) and exit cleanly.
-/// Called by the standalone PE entry point (`kestrel_main_crt`) linked with `lld-link`.
+/// Called by the standalone PE entry point (`krell_main_crt`) linked with `lld-link`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_finish() -> ! {
-    if std::env::var_os("KESTREL_REPORT_PEAK_MEM").is_some_and(|v| v == "1") {
+pub extern "C" fn krell_rt_finish() -> ! {
+    if std::env::var_os("KRELL_REPORT_PEAK_MEM").is_some_and(|v| v == "1") {
         report_peak_mem();
     }
-    if std::env::var_os("KESTREL_CHECK_LEAKS").is_some_and(|v| v == "1") {
+    if std::env::var_os("KRELL_CHECK_LEAKS").is_some_and(|v| v == "1") {
         let live = with_store(|s| s.live_count());
         if live != 0 {
             eprintln!("leak detected: {} live heap object(s) at exit", live);
@@ -1772,15 +1772,15 @@ pub extern "C" fn kestrel_rt_finish() -> ! {
 /// including large stack frames) succeeds safely, then report peak memory / leaks
 /// from that same thread and exit cleanly.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_run_entry(entry: extern "C" fn()) -> ! {
+pub extern "C" fn krell_rt_run_entry(entry: extern "C" fn()) -> ! {
     let entry_addr = entry as usize;
     let handle = std::thread::Builder::new()
-        .name("kestrel-main".to_string())
+        .name("krell-main".to_string())
         .stack_size(USER_STACK_SIZE)
         .spawn(move || {
             let f: extern "C" fn() = unsafe { std::mem::transmute(entry_addr) };
             f();
-            kestrel_rt_finish();
+            krell_rt_finish();
         });
     match handle {
         Ok(h) => match h.join() {
@@ -1798,13 +1798,13 @@ pub extern "C" fn kestrel_rt_run_entry(entry: extern "C" fn()) -> ! {
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_retain(h: i64) {
-    kestrel_rt_retain(h);
+pub extern "C" fn krell_rt_str_retain(h: i64) {
+    krell_rt_retain(h);
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_release(h: i64) {
-    kestrel_rt_release(h);
+pub extern "C" fn krell_rt_str_release(h: i64) {
+    krell_rt_release(h);
 }
 
 // ---------- Strings ----------
@@ -1812,13 +1812,13 @@ pub extern "C" fn kestrel_rt_str_release(h: i64) {
 /// # Safety
 /// ptr must point to len bytes.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_new_string(ptr: i64, len: i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_new_string(ptr: i64, len: i64) -> i64 {
     let s = unsafe { read_utf8(ptr, len) };
     with_store(|st| st.insert(HeapObj::Str(s)))
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_concat(a: i64, b: i64) -> i64 {
+pub extern "C" fn krell_rt_concat(a: i64, b: i64) -> i64 {
     with_store(|s| {
         let sa = s.get_str_ref(a).unwrap_or("");
         let sb = s.get_str_ref(b).unwrap_or("");
@@ -1834,7 +1834,7 @@ pub extern "C" fn kestrel_rt_concat(a: i64, b: i64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_eq(a: i64, b: i64) -> i64 {
+pub extern "C" fn krell_rt_str_eq(a: i64, b: i64) -> i64 {
     with_store(|s| {
         if s.get_str_ref(a) == s.get_str_ref(b) {
             1
@@ -1849,7 +1849,7 @@ pub extern "C" fn kestrel_rt_str_eq(a: i64, b: i64) -> i64 {
 /// # Safety
 /// `name_ptr` must point to `name_len` valid bytes.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_register_struct(
+pub unsafe extern "C" fn krell_rt_register_struct(
     id: i64,
     name_ptr: i64,
     name_len: i64,
@@ -1863,7 +1863,7 @@ pub unsafe extern "C" fn kestrel_rt_register_struct(
 /// # Safety
 /// `name_ptr` must point to `name_len` valid bytes.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_register_struct_field(
+pub unsafe extern "C" fn krell_rt_register_struct_field(
     id: i64,
     field_idx: i64,
     name_ptr: i64,
@@ -1876,7 +1876,7 @@ pub unsafe extern "C" fn kestrel_rt_register_struct_field(
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_struct_new(struct_id: i64, nfields: i64) -> i64 {
+pub extern "C" fn krell_rt_struct_new(struct_id: i64, nfields: i64) -> i64 {
     let n = nfields.max(0) as usize;
     with_store(|s| {
         s.insert(HeapObj::Struct {
@@ -1888,7 +1888,7 @@ pub extern "C" fn kestrel_rt_struct_new(struct_id: i64, nfields: i64) -> i64 {
 
 /// Store an initial field value directly without releasing the old slot or `h`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_struct_init_field(h: i64, offset: i64, val: i64) {
+pub extern "C" fn krell_rt_struct_init_field(h: i64, offset: i64, val: i64) {
     with_store(|s| {
         if let Some(entry) = s.get_mut(h) {
             if let HeapObj::Struct { fields, .. } = &mut entry.obj {
@@ -1903,7 +1903,7 @@ pub extern "C" fn kestrel_rt_struct_init_field(h: i64, offset: i64, val: i64) {
 
 /// Read field at `offset` (retaining if `is_heap != 0`), then release `h`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_struct_get(h: i64, offset: i64, is_heap: i64) -> i64 {
+pub extern "C" fn krell_rt_struct_get(h: i64, offset: i64, is_heap: i64) -> i64 {
     with_store(|s| {
         let val = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Struct { fields, .. }) => {
@@ -1922,7 +1922,7 @@ pub extern "C" fn kestrel_rt_struct_get(h: i64, offset: i64, is_heap: i64) -> i6
 /// Replace field at `offset` with `val` (consuming `val`), release old field
 /// if `is_heap != 0`, then release `h`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_struct_set(h: i64, offset: i64, val: i64, is_heap: i64) {
+pub extern "C" fn krell_rt_struct_set(h: i64, offset: i64, val: i64, is_heap: i64) {
     with_store(|s| {
         let mut old = 0i64;
         if let Some(entry) = s.get_mut(h) {
@@ -1944,7 +1944,7 @@ pub extern "C" fn kestrel_rt_struct_set(h: i64, offset: i64, val: i64, is_heap: 
 // ---------- Array operations ----------
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_array_new(elem_kind: i64) -> i64 {
+pub extern "C" fn krell_rt_array_new(elem_kind: i64) -> i64 {
     let k = ValKind::from_i64(elem_kind);
     with_store(|s| {
         s.insert(HeapObj::Array {
@@ -1956,7 +1956,7 @@ pub extern "C" fn kestrel_rt_array_new(elem_kind: i64) -> i64 {
 
 /// Append `val` (consuming it) while constructing an array literal (does NOT release `h`).
 #[no_mangle]
-pub extern "C" fn kestrel_rt_array_push_init(h: i64, val: i64) {
+pub extern "C" fn krell_rt_array_push_init(h: i64, val: i64) {
     with_store(|s| {
         if let Some(entry) = s.get_mut(h) {
             if let HeapObj::Array { items, .. } = &mut entry.obj {
@@ -1968,7 +1968,7 @@ pub extern "C" fn kestrel_rt_array_push_init(h: i64, val: i64) {
 
 /// Append `val` (consuming it) and release the temporary array handle `h`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_array_push(h: i64, val: i64) {
+pub extern "C" fn krell_rt_array_push(h: i64, val: i64) {
     with_store(|s| {
         let grew = if s.has_active_contracts() {
             if let Some(entry) = s.get_mut(h) {
@@ -2004,7 +2004,7 @@ pub extern "C" fn kestrel_rt_array_push(h: i64, val: i64) {
 
 /// Return array length and release the temporary array handle `h`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_array_len(h: i64) -> i64 {
+pub extern "C" fn krell_rt_array_len(h: i64) -> i64 {
     with_store(|s| {
         let len = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Array { items, .. }) => items.len() as i64,
@@ -2020,7 +2020,7 @@ pub extern "C" fn kestrel_rt_array_len(h: i64) -> i64 {
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_array_pop(
+pub unsafe extern "C" fn krell_rt_array_pop(
     h: i64,
     file_ptr: i64,
     file_len: i64,
@@ -2049,7 +2049,7 @@ pub unsafe extern "C" fn kestrel_rt_array_pop(
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_array_remove_at(
+pub unsafe extern "C" fn krell_rt_array_remove_at(
     h: i64,
     idx: i64,
     file_ptr: i64,
@@ -2073,7 +2073,7 @@ pub unsafe extern "C" fn kestrel_rt_array_remove_at(
     });
     match result {
         Ok(v) => v,
-        Err(len) => unsafe { kestrel_rt_panic_oob(file_ptr, file_len, line, idx, len) },
+        Err(len) => unsafe { krell_rt_panic_oob(file_ptr, file_len, line, idx, len) },
     }
 }
 
@@ -2082,7 +2082,7 @@ pub unsafe extern "C" fn kestrel_rt_array_remove_at(
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_array_get(
+pub unsafe extern "C" fn krell_rt_array_get(
     h: i64,
     idx: i64,
     elem_is_heap: i64,
@@ -2115,7 +2115,7 @@ pub unsafe extern "C" fn kestrel_rt_array_get(
     });
     match result {
         Ok(v) => v,
-        Err(len) => unsafe { kestrel_rt_panic_oob(file_ptr, file_len, line, idx, len) },
+        Err(len) => unsafe { krell_rt_panic_oob(file_ptr, file_len, line, idx, len) },
     }
 }
 
@@ -2124,7 +2124,7 @@ pub unsafe extern "C" fn kestrel_rt_array_get(
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_array_set(
+pub unsafe extern "C" fn krell_rt_array_set(
     h: i64,
     idx: i64,
     val: i64,
@@ -2151,14 +2151,14 @@ pub unsafe extern "C" fn kestrel_rt_array_set(
         _ => Some(0),
     });
     if let Some(len) = result {
-        unsafe { kestrel_rt_panic_oob(file_ptr, file_len, line, idx, len) };
+        unsafe { krell_rt_panic_oob(file_ptr, file_len, line, idx, len) };
     }
 }
 
 // ---------- Map operations ----------
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_map_new(key_kind: i64, val_kind: i64) -> i64 {
+pub extern "C" fn krell_rt_map_new(key_kind: i64, val_kind: i64) -> i64 {
     let kk = ValKind::from_i64(key_kind);
     let vk = ValKind::from_i64(val_kind);
     with_store(|s| {
@@ -2174,13 +2174,7 @@ pub extern "C" fn kestrel_rt_map_new(key_kind: i64, val_kind: i64) -> i64 {
 
 /// Insert/overwrite entry (consumes key & val, releases old val if overwritten), releases `h`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_map_set(
-    h: i64,
-    key: i64,
-    val: i64,
-    key_is_heap: i64,
-    val_is_heap: i64,
-) {
+pub extern "C" fn krell_rt_map_set(h: i64, key: i64, val: i64, key_is_heap: i64, val_is_heap: i64) {
     with_store(|s| {
         s.map_set_inner(h, key, val, key_is_heap != 0, val_is_heap != 0);
         s.release(h);
@@ -2189,7 +2183,7 @@ pub extern "C" fn kestrel_rt_map_set(
 
 /// Insert/overwrite while building a map literal (does NOT release `h`).
 #[no_mangle]
-pub extern "C" fn kestrel_rt_map_set_init(
+pub extern "C" fn krell_rt_map_set_init(
     h: i64,
     key: i64,
     val: i64,
@@ -2205,7 +2199,7 @@ pub extern "C" fn kestrel_rt_map_set_init(
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_map_get(
+pub unsafe extern "C" fn krell_rt_map_get(
     h: i64,
     key: i64,
     key_is_heap: i64,
@@ -2261,7 +2255,7 @@ pub unsafe extern "C" fn kestrel_rt_map_get(
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_map_has(h: i64, key: i64, key_is_heap: i64) -> i64 {
+pub extern "C" fn krell_rt_map_has(h: i64, key: i64, key_is_heap: i64) -> i64 {
     with_store(|s| {
         let key_kind = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Map { key_kind, .. }) => *key_kind,
@@ -2291,12 +2285,7 @@ pub extern "C" fn kestrel_rt_map_has(h: i64, key: i64, key_is_heap: i64) -> i64 
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_map_remove(
-    h: i64,
-    key: i64,
-    key_is_heap: i64,
-    val_is_heap: i64,
-) -> i64 {
+pub extern "C" fn krell_rt_map_remove(h: i64, key: i64, key_is_heap: i64, val_is_heap: i64) -> i64 {
     with_store(|s| {
         let key_kind = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Map { key_kind, .. }) => *key_kind,
@@ -2381,7 +2370,7 @@ pub extern "C" fn kestrel_rt_map_remove(
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_map_len(h: i64) -> i64 {
+pub extern "C" fn krell_rt_map_len(h: i64) -> i64 {
     with_store(|s| {
         let len = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Map { live, .. }) => *live as i64,
@@ -2394,7 +2383,7 @@ pub extern "C" fn kestrel_rt_map_len(h: i64) -> i64 {
 
 /// Return a new owned array `[K]` containing keys in insertion order, and release `h`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_map_keys(h: i64) -> i64 {
+pub extern "C" fn krell_rt_map_keys(h: i64) -> i64 {
     with_store(|s| {
         let (key_kind, raw_keys) = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Map {
@@ -2427,19 +2416,19 @@ pub extern "C" fn kestrel_rt_map_keys(h: i64) -> i64 {
 
 /// Print a runtime error string handle to stderr and exit with code 1.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_panic_error(err_handle: i64) -> ! {
+pub extern "C" fn krell_rt_panic_error(err_handle: i64) -> ! {
     with_store(|s| {
         let msg = s.get_str_ref(err_handle).unwrap_or("unknown error");
         eprintln!("error: {}", msg);
     });
-    kestrel_rt_release(err_handle);
+    krell_rt_release(err_handle);
     std::process::exit(1);
 }
 
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_panic_div_zero(file_ptr: i64, file_len: i64, line: i64) -> ! {
+pub unsafe extern "C" fn krell_rt_panic_div_zero(file_ptr: i64, file_len: i64, line: i64) -> ! {
     let file = unsafe { read_utf8(file_ptr, file_len) };
     eprintln!("{}", format_div_zero_error(&file, line));
     print_stack_trace();
@@ -2449,7 +2438,7 @@ pub unsafe extern "C" fn kestrel_rt_panic_div_zero(file_ptr: i64, file_len: i64,
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_panic_overflow(file_ptr: i64, file_len: i64, line: i64) -> ! {
+pub unsafe extern "C" fn krell_rt_panic_overflow(file_ptr: i64, file_len: i64, line: i64) -> ! {
     let file = unsafe { read_utf8(file_ptr, file_len) };
     eprintln!("{}", format_overflow_error(&file, line));
     print_stack_trace();
@@ -2459,7 +2448,7 @@ pub unsafe extern "C" fn kestrel_rt_panic_overflow(file_ptr: i64, file_len: i64,
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_panic_oob(
+pub unsafe extern "C" fn krell_rt_panic_oob(
     file_ptr: i64,
     file_len: i64,
     line: i64,
@@ -2475,22 +2464,22 @@ pub unsafe extern "C" fn kestrel_rt_panic_oob(
 // ---------- Printing ----------
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_say_int(v: i64) {
+pub extern "C" fn krell_rt_say_int(v: i64) {
     println!("{}", v);
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_int_to_str(v: i64) -> i64 {
+pub extern "C" fn krell_rt_int_to_str(v: i64) -> i64 {
     with_store(|s| s.insert(HeapObj::Str(v.to_string())))
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_float_to_str(v: f64) -> i64 {
+pub extern "C" fn krell_rt_float_to_str(v: f64) -> i64 {
     with_store(|s| s.insert(HeapObj::Str(format_float(v))))
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_bool_to_str(v: i64) -> i64 {
+pub extern "C" fn krell_rt_bool_to_str(v: i64) -> i64 {
     with_store(|s| {
         s.insert(HeapObj::Str(
             if v != 0 { "true" } else { "false" }.to_string(),
@@ -2500,7 +2489,7 @@ pub extern "C" fn kestrel_rt_bool_to_str(v: i64) -> i64 {
 
 /// Count Unicode scalar values (`chars().count()`) and release `h`.
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_len(h: i64) -> i64 {
+pub extern "C" fn krell_rt_str_len(h: i64) -> i64 {
     with_store(|s| {
         let len = s
             .get_str_ref(h)
@@ -2512,7 +2501,7 @@ pub extern "C" fn kestrel_rt_str_len(h: i64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_trim(h: i64) -> i64 {
+pub extern "C" fn krell_rt_str_trim(h: i64) -> i64 {
     with_store(|s| {
         let out = s
             .get_str_ref(h)
@@ -2524,7 +2513,7 @@ pub extern "C" fn kestrel_rt_str_trim(h: i64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_to_upper(h: i64) -> i64 {
+pub extern "C" fn krell_rt_str_to_upper(h: i64) -> i64 {
     with_store(|s| {
         let out = s
             .get_str_ref(h)
@@ -2536,7 +2525,7 @@ pub extern "C" fn kestrel_rt_str_to_upper(h: i64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_to_lower(h: i64) -> i64 {
+pub extern "C" fn krell_rt_str_to_lower(h: i64) -> i64 {
     with_store(|s| {
         let out = s
             .get_str_ref(h)
@@ -2548,7 +2537,7 @@ pub extern "C" fn kestrel_rt_str_to_lower(h: i64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_contains(h: i64, sub: i64) -> i64 {
+pub extern "C" fn krell_rt_str_contains(h: i64, sub: i64) -> i64 {
     with_store(|s| {
         let res = match (s.get_str_ref(h), s.get_str_ref(sub)) {
             (Some(a), Some(b)) => a.contains(b),
@@ -2565,7 +2554,7 @@ pub extern "C" fn kestrel_rt_str_contains(h: i64, sub: i64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_starts_with(h: i64, prefix: i64) -> i64 {
+pub extern "C" fn krell_rt_str_starts_with(h: i64, prefix: i64) -> i64 {
     with_store(|s| {
         let res = match (s.get_str_ref(h), s.get_str_ref(prefix)) {
             (Some(a), Some(b)) => a.starts_with(b),
@@ -2582,7 +2571,7 @@ pub extern "C" fn kestrel_rt_str_starts_with(h: i64, prefix: i64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_ends_with(h: i64, suffix: i64) -> i64 {
+pub extern "C" fn krell_rt_str_ends_with(h: i64, suffix: i64) -> i64 {
     with_store(|s| {
         let res = match (s.get_str_ref(h), s.get_str_ref(suffix)) {
             (Some(a), Some(b)) => a.ends_with(b),
@@ -2603,7 +2592,7 @@ pub extern "C" fn kestrel_rt_str_ends_with(h: i64, suffix: i64) -> i64 {
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_str_substr(
+pub unsafe extern "C" fn krell_rt_str_substr(
     h: i64,
     start: i64,
     count: i64,
@@ -2648,7 +2637,7 @@ pub unsafe extern "C" fn kestrel_rt_str_substr(
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_str_replace(h: i64, from: i64, to: i64) -> i64 {
+pub extern "C" fn krell_rt_str_replace(h: i64, from: i64, to: i64) -> i64 {
     with_store(|s| {
         let out = match (s.get_str_ref(h), s.get_str_ref(from), s.get_str_ref(to)) {
             (Some(a), Some(f), Some(t)) => a.replace(f, t),
@@ -2666,7 +2655,7 @@ pub extern "C" fn kestrel_rt_str_replace(h: i64, from: i64, to: i64) -> i64 {
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_str_split(h: i64, sep: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_str_split(h: i64, sep: i64, err_out: *mut i64) -> i64 {
     with_store(|s| {
         let sep_empty = s.get_str_ref(sep).map(|st| st.is_empty()).unwrap_or(true);
         if sep_empty {
@@ -2701,7 +2690,7 @@ pub unsafe extern "C" fn kestrel_rt_str_split(h: i64, sep: i64, err_out: *mut i6
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_str_parse_int(h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_str_parse_int(h: i64, err_out: *mut i64) -> i64 {
     with_store(|s| {
         let parsed = s
             .get_str_ref(h)
@@ -2733,7 +2722,7 @@ pub unsafe extern "C" fn kestrel_rt_str_parse_int(h: i64, err_out: *mut i64) -> 
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_str_parse_float(h: i64, err_out: *mut i64) -> f64 {
+pub unsafe extern "C" fn krell_rt_str_parse_float(h: i64, err_out: *mut i64) -> f64 {
     with_store(|s| {
         let parsed = s
             .get_str_ref(h)
@@ -2765,63 +2754,63 @@ pub unsafe extern "C" fn kestrel_rt_str_parse_float(h: i64, err_out: *mut i64) -
 // ---------- Math & numeric conversions ----------
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_math_abs_int(v: i64) -> i64 {
+pub extern "C" fn krell_rt_math_abs_int(v: i64) -> i64 {
     v.wrapping_abs()
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_math_abs_float(v: f64) -> f64 {
+pub extern "C" fn krell_rt_math_abs_float(v: f64) -> f64 {
     v.abs()
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_math_min_int(a: i64, b: i64) -> i64 {
+pub extern "C" fn krell_rt_math_min_int(a: i64, b: i64) -> i64 {
     a.min(b)
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_math_min_float(a: f64, b: f64) -> f64 {
+pub extern "C" fn krell_rt_math_min_float(a: f64, b: f64) -> f64 {
     a.min(b)
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_math_max_int(a: i64, b: i64) -> i64 {
+pub extern "C" fn krell_rt_math_max_int(a: i64, b: i64) -> i64 {
     a.max(b)
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_math_max_float(a: f64, b: f64) -> f64 {
+pub extern "C" fn krell_rt_math_max_float(a: f64, b: f64) -> f64 {
     a.max(b)
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_math_floor(v: f64) -> f64 {
+pub extern "C" fn krell_rt_math_floor(v: f64) -> f64 {
     v.floor()
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_math_ceil(v: f64) -> f64 {
+pub extern "C" fn krell_rt_math_ceil(v: f64) -> f64 {
     v.ceil()
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_math_round(v: f64) -> f64 {
+pub extern "C" fn krell_rt_math_round(v: f64) -> f64 {
     v.round()
 }
 
 /// Returns `NaN` for negative inputs (standard IEEE 754 behavior).
 #[no_mangle]
-pub extern "C" fn kestrel_rt_math_sqrt(v: f64) -> f64 {
+pub extern "C" fn krell_rt_math_sqrt(v: f64) -> f64 {
     v.sqrt()
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_math_pow(base: f64, exp: f64) -> f64 {
+pub extern "C" fn krell_rt_math_pow(base: f64, exp: f64) -> f64 {
     base.powf(exp)
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_int_to_float(v: i64) -> f64 {
+pub extern "C" fn krell_rt_int_to_float(v: i64) -> f64 {
     v as f64
 }
 
@@ -2830,7 +2819,7 @@ pub extern "C" fn kestrel_rt_int_to_float(v: i64) -> f64 {
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_float_to_int(v: f64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_float_to_int(v: f64, err_out: *mut i64) -> i64 {
     const MIN_F: f64 = -9_223_372_036_854_775_808.0; // -2^63 (exact in f64)
     const MAX_EX_F: f64 = 9_223_372_036_854_775_808.0; // +2^63 (exact in f64, exclusive)
     if v.is_nan() || !v.is_finite() || v < MIN_F || v >= MAX_EX_F {
@@ -2856,7 +2845,7 @@ pub unsafe extern "C" fn kestrel_rt_float_to_int(v: f64, err_out: *mut i64) -> i
 // ---------- File I/O & keyboard input ----------
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_file_exists(path_h: i64) -> i64 {
+pub extern "C" fn krell_rt_file_exists(path_h: i64) -> i64 {
     let (path, denied) = with_store(|s| {
         let p = s.get_str_ref(path_h).unwrap_or("").to_string();
         let d = s.check_fs_perm(&p, false).err();
@@ -2877,7 +2866,7 @@ pub extern "C" fn kestrel_rt_file_exists(path_h: i64) -> i64 {
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_read_file(path_h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_read_file(path_h: i64, err_out: *mut i64) -> i64 {
     let (path, denied) = with_store(|s| {
         let p = s.get_str_ref(path_h).unwrap_or("").to_string();
         let d = s.check_fs_perm(&p, false).err();
@@ -2913,7 +2902,7 @@ pub unsafe extern "C" fn kestrel_rt_read_file(path_h: i64, err_out: *mut i64) ->
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_write_file(path_h: i64, content_h: i64, err_out: *mut i64) {
+pub unsafe extern "C" fn krell_rt_write_file(path_h: i64, content_h: i64, err_out: *mut i64) {
     let (path, content, denied) = with_store(|s| {
         let p = s.get_str_ref(path_h).unwrap_or("").to_string();
         let c = s.get_str_ref(content_h).unwrap_or("").to_string();
@@ -2949,7 +2938,7 @@ pub unsafe extern "C" fn kestrel_rt_write_file(path_h: i64, content_h: i64, err_
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_append_file(path_h: i64, content_h: i64, err_out: *mut i64) {
+pub unsafe extern "C" fn krell_rt_append_file(path_h: i64, content_h: i64, err_out: *mut i64) {
     use std::io::Write;
     let (path, content, denied) = with_store(|s| {
         let p = s.get_str_ref(path_h).unwrap_or("").to_string();
@@ -2991,7 +2980,7 @@ pub unsafe extern "C" fn kestrel_rt_append_file(path_h: i64, content_h: i64, err
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_input_line(prompt_h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_input_line(prompt_h: i64, err_out: *mut i64) -> i64 {
     use std::io::Write;
     let prompt = with_store(|s| {
         let p = s.get_str_ref(prompt_h).unwrap_or("").to_string();
@@ -3076,17 +3065,17 @@ fn clear_err(err_out: *mut i64) {
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_json_object() -> i64 {
+pub extern "C" fn krell_rt_json_object() -> i64 {
     with_store(|s| s.insert(HeapObj::Json(serde_json::Value::Object(Default::default()))))
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_json_array() -> i64 {
+pub extern "C" fn krell_rt_json_array() -> i64 {
     with_store(|s| s.insert(HeapObj::Json(serde_json::Value::Array(Vec::new()))))
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_json_from_str(h: i64) -> i64 {
+pub extern "C" fn krell_rt_json_from_str(h: i64) -> i64 {
     with_store(|s| {
         let st = s.get_str_ref(h).unwrap_or("").to_string();
         s.release(h);
@@ -3095,12 +3084,12 @@ pub extern "C" fn kestrel_rt_json_from_str(h: i64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_json_from_int(v: i64) -> i64 {
+pub extern "C" fn krell_rt_json_from_int(v: i64) -> i64 {
     with_store(|s| s.insert(HeapObj::Json(serde_json::Value::Number(v.into()))))
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_json_from_float(v: f64) -> i64 {
+pub extern "C" fn krell_rt_json_from_float(v: f64) -> i64 {
     let val = serde_json::Number::from_f64(v)
         .map(serde_json::Value::Number)
         .unwrap_or(serde_json::Value::Null);
@@ -3108,12 +3097,12 @@ pub extern "C" fn kestrel_rt_json_from_float(v: f64) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_json_from_bool(v: i64) -> i64 {
+pub extern "C" fn krell_rt_json_from_bool(v: i64) -> i64 {
     with_store(|s| s.insert(HeapObj::Json(serde_json::Value::Bool(v != 0))))
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_json_stringify(h: i64) -> i64 {
+pub extern "C" fn krell_rt_json_stringify(h: i64) -> i64 {
     with_store(|s| {
         let out = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Json(v)) => v.to_string(),
@@ -3127,7 +3116,7 @@ pub extern "C" fn kestrel_rt_json_stringify(h: i64) -> i64 {
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_json_parse(h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_json_parse(h: i64, err_out: *mut i64) -> i64 {
     let text = with_store(|s| {
         let t = s.get_str_ref(h).unwrap_or("").to_string();
         s.release(h);
@@ -3155,7 +3144,7 @@ pub unsafe extern "C" fn kestrel_rt_json_parse(h: i64, err_out: *mut i64) -> i64
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_json_get(h: i64, key_h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_json_get(h: i64, key_h: i64, err_out: *mut i64) -> i64 {
     let res = with_store(|s| {
         let key = s.get_str_ref(key_h).unwrap_or("").to_string();
         let out = match s.get(h).map(|e| &e.obj) {
@@ -3185,7 +3174,7 @@ pub unsafe extern "C" fn kestrel_rt_json_get(h: i64, key_h: i64, err_out: *mut i
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_json_at(h: i64, idx: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_json_at(h: i64, idx: i64, err_out: *mut i64) -> i64 {
     let res = with_store(|s| {
         let out = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Json(serde_json::Value::Array(items))) => {
@@ -3219,7 +3208,7 @@ pub unsafe extern "C" fn kestrel_rt_json_at(h: i64, idx: i64, err_out: *mut i64)
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_json_as_string(h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_json_as_string(h: i64, err_out: *mut i64) -> i64 {
     let res = with_store(|s| {
         let out = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Json(serde_json::Value::String(st))) => Ok(st.clone()),
@@ -3244,7 +3233,7 @@ pub unsafe extern "C" fn kestrel_rt_json_as_string(h: i64, err_out: *mut i64) ->
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_json_as_int(h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_json_as_int(h: i64, err_out: *mut i64) -> i64 {
     let res = with_store(|s| {
         let out = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Json(serde_json::Value::Number(n))) => n
@@ -3271,7 +3260,7 @@ pub unsafe extern "C" fn kestrel_rt_json_as_int(h: i64, err_out: *mut i64) -> i6
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_json_as_float(h: i64, err_out: *mut i64) -> f64 {
+pub unsafe extern "C" fn krell_rt_json_as_float(h: i64, err_out: *mut i64) -> f64 {
     let res = with_store(|s| {
         let out = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Json(serde_json::Value::Number(n))) => n
@@ -3298,7 +3287,7 @@ pub unsafe extern "C" fn kestrel_rt_json_as_float(h: i64, err_out: *mut i64) -> 
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_json_as_bool(h: i64, err_out: *mut i64) -> i64 {
+pub unsafe extern "C" fn krell_rt_json_as_bool(h: i64, err_out: *mut i64) -> i64 {
     let res = with_store(|s| {
         let out = match s.get(h).map(|e| &e.obj) {
             Some(HeapObj::Json(serde_json::Value::Bool(b))) => Ok(*b),
@@ -3329,12 +3318,7 @@ pub unsafe extern "C" fn kestrel_rt_json_as_bool(h: i64, err_out: *mut i64) -> i
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_json_set(
-    obj_h: i64,
-    key_h: i64,
-    val_h: i64,
-    err_out: *mut i64,
-) {
+pub unsafe extern "C" fn krell_rt_json_set(obj_h: i64, key_h: i64, val_h: i64, err_out: *mut i64) {
     let err = with_store(|s| {
         let key = s.get_str_ref(key_h).unwrap_or("").to_string();
         let val_clone = match s.get(val_h).map(|e| &e.obj) {
@@ -3387,7 +3371,7 @@ pub unsafe extern "C" fn kestrel_rt_json_set(
 /// # Safety
 /// `err_out` must be a valid writable pointer to an `i64`.
 #[no_mangle]
-pub unsafe extern "C" fn kestrel_rt_json_push(arr_h: i64, val_h: i64, err_out: *mut i64) {
+pub unsafe extern "C" fn krell_rt_json_push(arr_h: i64, val_h: i64, err_out: *mut i64) {
     let err = with_store(|s| {
         let val_clone = match s.get(val_h).map(|e| &e.obj) {
             Some(HeapObj::Json(v)) => Ok(v.clone()),
@@ -3430,22 +3414,22 @@ pub unsafe extern "C" fn kestrel_rt_json_push(arr_h: i64, val_h: i64, err_out: *
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_say_float(v: f64) {
+pub extern "C" fn krell_rt_say_float(v: f64) {
     println!("{}", format_float(v));
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_say_bool(v: i64) {
+pub extern "C" fn krell_rt_say_bool(v: i64) {
     println!("{}", if v != 0 { "true" } else { "false" });
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_say_string(h: i64) {
+pub extern "C" fn krell_rt_say_string(h: i64) {
     with_store(|s| println!("{}", s.get_str_ref(h).unwrap_or("<bad string>")));
 }
 
 #[no_mangle]
-pub extern "C" fn kestrel_rt_say_heap(h: i64) {
+pub extern "C" fn krell_rt_say_heap(h: i64) {
     let s = with_store(|s| s.format_heap(h));
     println!("{}", s);
 }
@@ -3454,7 +3438,7 @@ pub extern "C" fn kestrel_rt_say_heap(h: i64) {
 mod tests {
     use super::*;
 
-    /// Serializes tests that assert exact global `kestrel_rt_live_count()`.
+    /// Serializes tests that assert exact global `krell_rt_live_count()`.
     fn test_store_guard() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
@@ -3464,50 +3448,50 @@ mod tests {
 
     #[test]
     fn string_new_concat_release() {
-        let a = unsafe { kestrel_rt_new_string(b"Hello, ".as_ptr() as i64, 7) };
-        let b = unsafe { kestrel_rt_new_string(b"Jojin".as_ptr() as i64, 5) };
-        let c = kestrel_rt_concat(a, b);
+        let a = unsafe { krell_rt_new_string(b"Hello, ".as_ptr() as i64, 7) };
+        let b = unsafe { krell_rt_new_string(b"Jojin".as_ptr() as i64, 5) };
+        let c = krell_rt_concat(a, b);
         let s = with_store(|st| st.get_str(c)).unwrap();
         assert_eq!(s, "Hello, Jojin");
         assert!(with_store(|st| st.get_str(a)).is_none());
         assert!(with_store(|st| st.get_str(b)).is_none());
-        kestrel_rt_str_release(c);
+        krell_rt_str_release(c);
         assert!(with_store(|st| st.get_str(c)).is_none());
     }
 
     #[test]
     fn retain_keeps_string() {
-        let a = unsafe { kestrel_rt_new_string(b"hi".as_ptr() as i64, 2) };
-        kestrel_rt_str_retain(a);
-        kestrel_rt_str_release(a);
+        let a = unsafe { krell_rt_new_string(b"hi".as_ptr() as i64, 2) };
+        krell_rt_str_retain(a);
+        krell_rt_str_release(a);
         let still = with_store(|st| st.get_str(a));
         assert_eq!(still.as_deref(), Some("hi"));
-        kestrel_rt_str_release(a);
+        krell_rt_str_release(a);
         let gone = with_store(|st| st.get_str(a));
         assert!(gone.is_none());
     }
 
     #[test]
     fn str_eq_works() {
-        let a = unsafe { kestrel_rt_new_string(b"abc".as_ptr() as i64, 3) };
-        let b = unsafe { kestrel_rt_new_string(b"abc".as_ptr() as i64, 3) };
-        let c = unsafe { kestrel_rt_new_string(b"def".as_ptr() as i64, 3) };
-        assert_eq!(kestrel_rt_str_eq(a, b), 1);
-        assert_eq!(kestrel_rt_str_eq(a, c), 0);
-        kestrel_rt_str_release(a);
-        kestrel_rt_str_release(b);
-        kestrel_rt_str_release(c);
+        let a = unsafe { krell_rt_new_string(b"abc".as_ptr() as i64, 3) };
+        let b = unsafe { krell_rt_new_string(b"abc".as_ptr() as i64, 3) };
+        let c = unsafe { krell_rt_new_string(b"def".as_ptr() as i64, 3) };
+        assert_eq!(krell_rt_str_eq(a, b), 1);
+        assert_eq!(krell_rt_str_eq(a, c), 0);
+        krell_rt_str_release(a);
+        krell_rt_str_release(b);
+        krell_rt_str_release(c);
     }
 
     #[test]
     fn say_functions_do_not_panic() {
-        kestrel_rt_say_int(42);
-        kestrel_rt_say_bool(1);
-        kestrel_rt_say_bool(0);
-        kestrel_rt_say_float(3.5);
-        let s = unsafe { kestrel_rt_new_string(b"ok".as_ptr() as i64, 2) };
-        kestrel_rt_say_string(s);
-        kestrel_rt_str_release(s);
+        krell_rt_say_int(42);
+        krell_rt_say_bool(1);
+        krell_rt_say_bool(0);
+        krell_rt_say_float(3.5);
+        let s = unsafe { krell_rt_new_string(b"ok".as_ptr() as i64, 2) };
+        krell_rt_say_string(s);
+        krell_rt_str_release(s);
     }
 
     #[test]
@@ -3623,12 +3607,12 @@ mod tests {
 
     #[test]
     fn m2_error_messages_include_file_and_line() {
-        let dz = format_div_zero_error("math.ks", 7);
-        assert!(dz.contains("math.ks:7"));
+        let dz = format_div_zero_error("math.krl", 7);
+        assert!(dz.contains("math.krl:7"));
         assert!(dz.contains("division by zero"));
 
-        let oob = format_oob_error("list.ks", 12, 5, 3);
-        assert!(oob.contains("list.ks:12"));
+        let oob = format_oob_error("list.krl", 12, 5, 3);
+        assert!(oob.contains("list.krl:12"));
         assert!(oob.contains("index 5"));
         assert!(oob.contains("length 3"));
     }
@@ -3636,50 +3620,50 @@ mod tests {
     #[test]
     fn m3_map_insert_overwrite_remove_order_and_zero_leak() {
         let _g = test_store_guard();
-        let m = kestrel_rt_map_new(3, 0); // string -> int
-        let k1 = unsafe { kestrel_rt_new_string(b"a".as_ptr() as i64, 1) };
-        let k2 = unsafe { kestrel_rt_new_string(b"b".as_ptr() as i64, 1) };
-        kestrel_rt_retain(m);
-        kestrel_rt_map_set(m, k1, 10, 1, 0);
-        kestrel_rt_retain(m);
-        kestrel_rt_map_set(m, k2, 20, 1, 0);
+        let m = krell_rt_map_new(3, 0); // string -> int
+        let k1 = unsafe { krell_rt_new_string(b"a".as_ptr() as i64, 1) };
+        let k2 = unsafe { krell_rt_new_string(b"b".as_ptr() as i64, 1) };
+        krell_rt_retain(m);
+        krell_rt_map_set(m, k1, 10, 1, 0);
+        krell_rt_retain(m);
+        krell_rt_map_set(m, k2, 20, 1, 0);
 
         // Overwrite "a" -> preserves order ["a", "b"]
-        let k1_dup = unsafe { kestrel_rt_new_string(b"a".as_ptr() as i64, 1) };
-        kestrel_rt_retain(m);
-        kestrel_rt_map_set(m, k1_dup, 99, 1, 0);
+        let k1_dup = unsafe { krell_rt_new_string(b"a".as_ptr() as i64, 1) };
+        krell_rt_retain(m);
+        krell_rt_map_set(m, k1_dup, 99, 1, 0);
 
         assert_eq!(with_store(|s| s.format_heap(m)), "{\"a\": 99, \"b\": 20}");
 
         // Hit does not allocate error
         let mut err = 0i64;
-        let q = unsafe { kestrel_rt_new_string(b"a".as_ptr() as i64, 1) };
-        kestrel_rt_retain(m);
-        let got = unsafe { kestrel_rt_map_get(m, q, 1, 0, &mut err) };
+        let q = unsafe { krell_rt_new_string(b"a".as_ptr() as i64, 1) };
+        krell_rt_retain(m);
+        let got = unsafe { krell_rt_map_get(m, q, 1, 0, &mut err) };
         assert_eq!(err, 0);
         assert_eq!(got, 99);
 
         // Miss writes error handle
-        let qm = unsafe { kestrel_rt_new_string(b"missing".as_ptr() as i64, 7) };
-        kestrel_rt_retain(m);
-        let _ = unsafe { kestrel_rt_map_get(m, qm, 1, 0, &mut err) };
+        let qm = unsafe { krell_rt_new_string(b"missing".as_ptr() as i64, 7) };
+        krell_rt_retain(m);
+        let _ = unsafe { krell_rt_map_get(m, qm, 1, 0, &mut err) };
         assert_ne!(err, 0);
-        kestrel_rt_release(err);
+        krell_rt_release(err);
 
-        kestrel_rt_release(m);
-        assert_eq!(kestrel_rt_live_count(), 0);
+        krell_rt_release(m);
+        assert_eq!(krell_rt_live_count(), 0);
     }
 
     #[test]
     fn m5_contract_steps_memory_and_tighten_only_nesting() {
         let mut st = Store::new();
         st.push_limit("outer".to_string(), Some(1024), Some(10));
-        assert!(st.charge_step("a.ks", 1).is_none()); // outer: 9
+        assert!(st.charge_step("a.krl", 1).is_none()); // outer: 9
         st.push_limit("inner".to_string(), Some(2048), Some(100)); // cannot loosen outer!
         for _ in 0..8 {
-            assert!(st.charge_step("a.ks", 2).is_none()); // outer: 1, inner: 92
+            assert!(st.charge_step("a.krl", 2).is_none()); // outer: 1, inner: 92
         }
-        let err = st.charge_step("a.ks", 3).expect("outer should hit 0");
+        let err = st.charge_step("a.krl", 3).expect("outer should hit 0");
         assert!(err.contains("outer"));
         assert!(err.contains("step limit exceeded"));
         st.pop_limit();
@@ -3788,7 +3772,7 @@ mod tests {
     #[test]
     fn sec_thread_inherits_allow_and_cannot_escape() {
         unsafe {
-            kestrel_rt_perm_push(
+            krell_rt_perm_push(
                 b"parent".as_ptr() as i64,
                 6,
                 2,
@@ -3808,7 +3792,7 @@ mod tests {
         let _ = ESC.set(escaped_c);
         extern "C" fn child() {
             // Child tries to pop parent's permission and widen its own — must NOT escape!
-            kestrel_rt_perm_pop();
+            krell_rt_perm_pop();
             let can_read_secret = with_store(|s| s.check_fs_perm("secret.txt", false).is_ok());
             let can_write = with_store(|s| s.check_fs_perm("data/ok.txt", true).is_ok());
             let can_net = with_store(|s| s.check_net_perm("https://example.com").is_ok());
@@ -3829,15 +3813,15 @@ mod tests {
                 }
             }
         }
-        let t1 = kestrel_rt_spawn(child_strict);
-        kestrel_rt_join(t1);
+        let t1 = krell_rt_spawn(child_strict);
+        krell_rt_join(t1);
         // Child popping on its own thread must NOT affect parent's frame.
-        let t2 = kestrel_rt_spawn(child);
-        kestrel_rt_join(t2);
+        let t2 = krell_rt_spawn(child);
+        krell_rt_join(t2);
         assert!(with_store(|s| s
             .check_net_perm("https://example.com")
             .is_err()));
-        kestrel_rt_perm_pop();
+        krell_rt_perm_pop();
 
         assert!(
             !escaped.load(std::sync::atomic::Ordering::SeqCst),
@@ -3864,20 +3848,20 @@ mod tests {
                             items: vec![s],
                         })
                     });
-                    kestrel_rt_release(a);
+                    krell_rt_release(a);
                 }
             }));
         }
         for _ in 0..20 {
-            let _ = kestrel_rt_collect_cycles();
+            let _ = krell_rt_collect_cycles();
             std::thread::yield_now();
         }
         stop.store(true, Ordering::Relaxed);
         for w in workers {
             w.join().unwrap();
         }
-        let _ = kestrel_rt_collect_cycles();
-        assert_eq!(kestrel_rt_live_count(), 0);
+        let _ = krell_rt_collect_cycles();
+        assert_eq!(krell_rt_live_count(), 0);
     }
 
     #[test]
@@ -3904,40 +3888,40 @@ mod tests {
 
         // 1. Single spawned thread shares parent's step budget (cannot pop or escape).
         unsafe {
-            kestrel_rt_limit_push(b"parent1".as_ptr() as i64, 7, 0, 0, 1, 3);
+            krell_rt_limit_push(b"parent1".as_ptr() as i64, 7, 0, 0, 1, 3);
         }
         static HIT_1: AtomicBool = AtomicBool::new(false);
         extern "C" fn child_1() {
-            kestrel_rt_limit_pop(); // must be a no-op (below floor)
+            krell_rt_limit_pop(); // must be a no-op (below floor)
             for _ in 0..3 {
-                if with_store(|s| s.charge_step("t.ks", 1)).is_some() {
+                if with_store(|s| s.charge_step("t.krl", 1)).is_some() {
                     HIT_1.store(true, Ordering::SeqCst);
                 }
             }
         }
-        let t1 = kestrel_rt_spawn(child_1);
-        kestrel_rt_join(t1);
-        kestrel_rt_limit_pop();
+        let t1 = krell_rt_spawn(child_1);
+        krell_rt_join(t1);
+        krell_rt_limit_pop();
         assert!(HIT_1.load(Ordering::SeqCst), "1-thread escape succeeded!");
 
         // 2. 100 spawned threads share a single `steps: 50` budget (no budget multiplication!).
         unsafe {
-            kestrel_rt_limit_push(b"parent100".as_ptr() as i64, 9, 0, 0, 1, 50);
+            krell_rt_limit_push(b"parent100".as_ptr() as i64, 9, 0, 0, 1, 50);
         }
         static HIT_100: AtomicUsize = AtomicUsize::new(0);
         extern "C" fn child_100() {
-            if with_store(|s| s.charge_step("t.ks", 2)).is_some() {
+            if with_store(|s| s.charge_step("t.krl", 2)).is_some() {
                 HIT_100.fetch_add(1, Ordering::SeqCst);
             }
         }
         let mut tids = Vec::with_capacity(100);
         for _ in 0..100 {
-            tids.push(kestrel_rt_spawn(child_100));
+            tids.push(krell_rt_spawn(child_100));
         }
         for tid in tids {
-            kestrel_rt_join(tid);
+            krell_rt_join(tid);
         }
-        kestrel_rt_limit_pop();
+        krell_rt_limit_pop();
         assert!(
             HIT_100.load(Ordering::SeqCst) >= 50,
             "100 threads escaped shared 50-step budget! hits={}",
@@ -3946,22 +3930,22 @@ mod tests {
 
         // 3. Nested spawns (parent -> child -> grandchild) share parent's budget.
         unsafe {
-            kestrel_rt_limit_push(b"root_nest".as_ptr() as i64, 9, 0, 0, 1, 2);
+            krell_rt_limit_push(b"root_nest".as_ptr() as i64, 9, 0, 0, 1, 2);
         }
         static NEST_HIT: AtomicBool = AtomicBool::new(false);
         extern "C" fn grandchild() {
-            if with_store(|s| s.charge_step("g.ks", 1)).is_some() {
+            if with_store(|s| s.charge_step("g.krl", 1)).is_some() {
                 NEST_HIT.store(true, Ordering::SeqCst);
             }
         }
         extern "C" fn middle_child() {
-            let _ = with_store(|s| s.charge_step("m.ks", 1));
-            let g = kestrel_rt_spawn(grandchild);
-            kestrel_rt_join(g);
+            let _ = with_store(|s| s.charge_step("m.krl", 1));
+            let g = krell_rt_spawn(grandchild);
+            krell_rt_join(g);
         }
-        let mc = kestrel_rt_spawn(middle_child);
-        kestrel_rt_join(mc);
-        kestrel_rt_limit_pop();
+        let mc = krell_rt_spawn(middle_child);
+        krell_rt_join(mc);
+        krell_rt_limit_pop();
         assert!(
             NEST_HIT.load(Ordering::SeqCst),
             "nested grandchild escaped root budget!"
@@ -3971,16 +3955,16 @@ mod tests {
         static AFTER_PARENT_HIT: AtomicBool = AtomicBool::new(false);
         extern "C" fn slow_child() {
             std::thread::sleep(std::time::Duration::from_millis(25));
-            if with_store(|s| s.charge_step("slow.ks", 1)).is_some() {
+            if with_store(|s| s.charge_step("slow.krl", 1)).is_some() {
                 AFTER_PARENT_HIT.store(true, Ordering::SeqCst);
             }
         }
         unsafe {
-            kestrel_rt_limit_push(b"early_parent".as_ptr() as i64, 12, 0, 0, 1, 1);
+            krell_rt_limit_push(b"early_parent".as_ptr() as i64, 12, 0, 0, 1, 1);
         }
-        let sc = kestrel_rt_spawn(slow_child);
-        kestrel_rt_limit_pop(); // parent "returns" immediately!
-        kestrel_rt_join(sc);
+        let sc = krell_rt_spawn(slow_child);
+        krell_rt_limit_pop(); // parent "returns" immediately!
+        krell_rt_join(sc);
         assert!(
             AFTER_PARENT_HIT.load(Ordering::SeqCst),
             "child escaped after parent returned!"
@@ -3988,15 +3972,15 @@ mod tests {
 
         // 5. Unrelated thread is completely unaffected by another thread's limit.
         unsafe {
-            kestrel_rt_limit_push(b"tight_a".as_ptr() as i64, 7, 0, 0, 1, 1);
+            krell_rt_limit_push(b"tight_a".as_ptr() as i64, 7, 0, 0, 1, 1);
         }
         let other = std::thread::spawn(|| {
             assert!(
-                with_store(|s| s.charge_step("other.ks", 1)).is_none(),
+                with_store(|s| s.charge_step("other.krl", 1)).is_none(),
                 "unrelated thread was affected by another thread's @limit!"
             );
         });
         other.join().unwrap();
-        kestrel_rt_limit_pop();
+        krell_rt_limit_pop();
     }
 }

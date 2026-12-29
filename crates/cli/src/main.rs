@@ -10,8 +10,8 @@ mod lsp;
 mod modules;
 
 #[derive(Parser)]
-#[command(name = "kestrel", version)]
-#[command(about = "Kestrel — a friendly little language that compiles to native code.", long_about = None)]
+#[command(name = "krell", version)]
+#[command(about = "Krell — a friendly little language that compiles to native code.", long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -19,35 +19,35 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Create a new Kestrel project folder with a hello.ks starter file.
+    /// Create a new Krell project folder with a hello.krl starter file.
     New {
         /// Name of the project folder to create
         name: String,
     },
-    /// Check a Kestrel source file for errors (no output file).
+    /// Check a Krell source file for errors (no output file).
     Check {
-        /// Path to a .ks source file
+        /// Path to a .krl source file
         file: String,
         /// Emit machine-readable JSON errors
         #[arg(long)]
         json: bool,
     },
-    /// Compile a Kestrel source file to a native executable.
+    /// Compile a Krell source file to a native executable.
     Build {
-        /// Path to a .ks source file
+        /// Path to a .krl source file
         file: String,
         /// Optional output executable path
         #[arg(short = 'o', long = "output")]
         output: Option<String>,
     },
-    /// Compile and run a Kestrel source file.
+    /// Compile and run a Krell source file.
     Run {
-        /// Path to a .ks source file
+        /// Path to a .krl source file
         file: String,
     },
-    /// Format a Kestrel source file in place (or verify formatting with --check).
+    /// Format a Krell source file in place (or verify formatting with --check).
     Fmt {
-        /// Path to a .ks source file
+        /// Path to a .krl source file
         file: String,
         /// Exit with code 1 if the file is not already formatted
         #[arg(long)]
@@ -55,7 +55,7 @@ enum Commands {
     },
     /// Run the minimal stdio Language Server Protocol (LSP) server for editors.
     Lsp,
-    /// Print the Kestrel version.
+    /// Print the Krell version.
     Version,
 }
 
@@ -77,7 +77,7 @@ fn main() -> ExitCode {
             }
         },
         Commands::Version => {
-            println!("kestrel {}", env!("CARGO_PKG_VERSION"));
+            println!("krell {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
     }
@@ -129,13 +129,13 @@ fun main() {
     say(total)
 }
 "#;
-    let file = dir.join("hello.ks");
+    let file = dir.join("hello.krl");
     if let Err(e) = fs::write(&file, hello) {
         eprintln!("Couldn't write {}: {}", file.display(), e);
         return ExitCode::from(1);
     }
-    println!("Created a new Kestrel project in {}/", name);
-    println!("  Try: kestrel run {}/hello.ks", name);
+    println!("Created a new Krell project in {}/", name);
+    println!("  Try: krell run {}/hello.krl", name);
     ExitCode::SUCCESS
 }
 
@@ -203,7 +203,7 @@ fn emit_pretty(diag: &Diag, source: Option<&str>) {
     let reset = if use_color { "\x1b[0m" } else { "" };
     let cyan = if use_color { "\x1b[36m" } else { "" };
 
-    eprintln!("{bold}{red}Uh oh — Kestrel tripped over something:{reset}");
+    eprintln!("{bold}{red}Uh oh — Krell tripped over something:{reset}");
     eprintln!(
         "  {cyan}--> {}:{}:{}{reset}",
         diag.file, diag.line, diag.col
@@ -235,7 +235,7 @@ fn compile_to_object(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
     let path_owned = path.to_string();
     let source_owned = source.to_string();
     let handle = std::thread::Builder::new()
-        .name("kestrel-compile".to_string())
+        .name("krell-compile".to_string())
         .stack_size(COMPILER_STACK_SIZE)
         .spawn(move || compile_to_object_inner(&path_owned, &source_owned))
         .map_err(|e| Diag {
@@ -306,16 +306,16 @@ fn cmd_check(path: &str, json: bool) -> ExitCode {
 
 fn find_runtime_lib() -> Result<PathBuf, String> {
     // Look relative to the executable, then in target/debug and target/release.
-    let exe = env::current_exe().map_err(|e| format!("could not locate kestrel exe: {e}"))?;
+    let exe = env::current_exe().map_err(|e| format!("could not locate krell exe: {e}"))?;
     let exe_dir = exe.parent().unwrap_or_else(|| Path::new("."));
 
     let candidates = [
-        exe_dir.join("kestrel_runtime.lib"),
-        exe_dir.join("libkestrel_runtime.a"),
-        PathBuf::from("target/debug/kestrel_runtime.lib"),
-        PathBuf::from("target/release/kestrel_runtime.lib"),
-        PathBuf::from("target/debug/libkestrel_runtime.a"),
-        PathBuf::from("target/release/libkestrel_runtime.a"),
+        exe_dir.join("krell_runtime.lib"),
+        exe_dir.join("libkrell_runtime.a"),
+        PathBuf::from("target/debug/krell_runtime.lib"),
+        PathBuf::from("target/release/krell_runtime.lib"),
+        PathBuf::from("target/debug/libkrell_runtime.a"),
+        PathBuf::from("target/release/libkrell_runtime.a"),
     ];
     for c in &candidates {
         if c.exists() {
@@ -338,13 +338,13 @@ fn find_runtime_lib() -> Result<PathBuf, String> {
                     for profile in ["debug", "release"] {
                         let p = PathBuf::from(&target_dir)
                             .join(profile)
-                            .join("kestrel_runtime.lib");
+                            .join("krell_runtime.lib");
                         if p.exists() {
                             return Ok(p);
                         }
                         let p2 = PathBuf::from(&target_dir)
                             .join(profile)
-                            .join("libkestrel_runtime.a");
+                            .join("libkrell_runtime.a");
                         if p2.exists() {
                             return Ok(p2);
                         }
@@ -354,7 +354,7 @@ fn find_runtime_lib() -> Result<PathBuf, String> {
         }
     }
 
-    Err("could not find the Kestrel runtime library (kestrel_runtime.lib). Try building the project with `cargo build -p runtime` first.".to_string())
+    Err("could not find the Krell runtime library (krell_runtime.lib). Try building the project with `cargo build -p runtime` first.".to_string())
 }
 
 #[cfg(debug_assertions)]
@@ -368,7 +368,7 @@ fn ensure_runtime_built() -> Result<PathBuf, String> {
         .status()
         .map_err(|e| format!("failed to run cargo to build runtime: {e}"))?;
     if !status.success() {
-        return Err("failed to build the Kestrel runtime (cargo build -p runtime).".to_string());
+        return Err("failed to build the Krell runtime (cargo build -p runtime).".to_string());
     }
     find_runtime_lib()
 }
@@ -392,8 +392,8 @@ fn bundled_layout() -> Option<(PathBuf, PathBuf, PathBuf)> {
     let exe = std::env::current_exe().ok()?;
     let root = exe.parent()?;
     let lld = root.join("tools").join("lld-link.exe");
-    let dll = root.join("lib").join("kestrel_runtime.dll");
-    let imp = root.join("lib").join("kestrel_runtime.dll.lib");
+    let dll = root.join("lib").join("krell_runtime.dll");
+    let imp = root.join("lib").join("krell_runtime.dll.lib");
     if lld.exists() && dll.exists() && imp.exists() {
         Some((lld, dll, imp))
     } else {
@@ -411,7 +411,7 @@ fn link_with_lld(
     let output = Command::new(lld)
         .arg("/nologo")
         .arg("/subsystem:console")
-        .arg("/entry:kestrel_main_crt")
+        .arg("/entry:krell_main_crt")
         .arg(format!("/out:{}", exe_path.display()))
         .arg(obj_path)
         .arg(imp)
@@ -424,11 +424,11 @@ fn link_with_lld(
     }
 
     let out_dir = exe_path.parent().unwrap_or_else(|| Path::new("."));
-    let dest_dll = out_dir.join("kestrel_runtime.dll");
+    let dest_dll = out_dir.join("krell_runtime.dll");
     if dest_dll != dll {
         fs::copy(dll, &dest_dll).map_err(|e| {
             format!(
-                "linked executable, but failed to copy kestrel_runtime.dll to {}: {e}",
+                "linked executable, but failed to copy krell_runtime.dll to {}: {e}",
                 dest_dll.display()
             )
         })?;
@@ -447,9 +447,9 @@ fn link_exe(obj_path: &Path, exe_path: &Path) -> Result<Option<PathBuf>, String>
         let root = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.display().to_string()))
-            .unwrap_or_else(|| "<kestrel dir>".to_string());
+            .unwrap_or_else(|| "<krell dir>".to_string());
         return Err(format!(
-            "bundled toolchain missing under {root}: expected tools\\lld-link.exe, lib\\kestrel_runtime.dll, and lib\\kestrel_runtime.dll.lib (release builds do not fall back to rustc)"
+            "bundled toolchain missing under {root}: expected tools\\lld-link.exe, lib\\krell_runtime.dll, and lib\\krell_runtime.dll.lib (release builds do not fall back to rustc)"
         ));
     }
 
@@ -475,14 +475,14 @@ fn link_with_rustc_dev(obj_path: &Path, exe_path: &Path, runtime: &Path) -> Resu
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("out");
-    let shim_path = shim_dir.join(format!("__kestrel_shim_{stem}.rs"));
+    let shim_path = shim_dir.join(format!("__krell_shim_{stem}.rs"));
     let shim = r#"extern "C" {
-    fn kestrel_entry();
-    fn kestrel_rt_run_entry(entry: unsafe extern "C" fn());
+    fn krell_entry();
+    fn krell_rt_run_entry(entry: unsafe extern "C" fn());
 }
 fn main() {
     unsafe {
-        kestrel_rt_run_entry(kestrel_entry);
+        krell_rt_run_entry(krell_entry);
     }
 }
 "#;
@@ -555,7 +555,7 @@ fn build_exe(
         line: 1,
         col: 1,
         message: msg,
-        help: "Make sure the bundled tools\\lld-link.exe and lib\\kestrel_runtime.* files are present next to kestrel.exe.".to_string(),
+        help: "Make sure the bundled tools\\lld-link.exe and lib\\krell_runtime.* files are present next to krell.exe.".to_string(),
     })?;
 
     // Clean up object file.
@@ -575,7 +575,7 @@ fn cmd_build(path: &str, output: Option<&str>) -> Result<PathBuf, String> {
     })?;
     println!("Built {} — nice!", exe.display());
     if let Some(dll) = copied_dll {
-        println!("Copied kestrel_runtime.dll to {}", dll.display());
+        println!("Copied krell_runtime.dll to {}", dll.display());
     }
     Ok(exe)
 }
@@ -595,7 +595,7 @@ fn cmd_fmt(path: &str, check: bool) -> ExitCode {
             println!("{path} is already nicely formatted!");
             ExitCode::SUCCESS
         } else {
-            eprintln!("{path} needs formatting. Run `kestrel fmt {path}` to fix it.");
+            eprintln!("{path} needs formatting. Run `krell fmt {path}` to fix it.");
             ExitCode::from(1)
         }
     } else if normalized == formatted {

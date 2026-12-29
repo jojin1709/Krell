@@ -8,6 +8,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.5.0] — 2026-12-29
+
+Project rename from **Kestrel** to **Krell** (no new language features). Earlier entries below are preserved as history.
+
+### Changed
+- Renamed project branding, docs, site, and CI from **Kestrel** to **Krell** (formerly Kestrel).
+- Renamed source file extension from `.ks` to **`.krl`** across examples, tests, specs, and editor tooling.
+- Renamed binary and runtime artifacts: `krell.exe`, `krell_runtime.dll` / `.lib`, `krell-windows-x86_64.zip`.
+- Renamed environment variables (`KRELL_CHECK_LEAKS`, `KRELL_REPORT_PEAK_MEM`), runtime ABI symbols (`krell_rt_*`), and codegen symbols (`krell_entry`, `krell_main_crt`, `__krell_src_file`).
+- Updated VS Code extension to `krell-lang-0.5.0.vsix` (language ID `krell`, `krell.path`, `krell.runFile`, `krell.formatFile`, `krell-lsp`).
+
+---
+
 ## [0.4.0] — 2026-12-29
 
 Pre-release adding developer tooling, runtime stack traces, HTTPS/TLS, multi-threading, and per-thread-tree safety limits.

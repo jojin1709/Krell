@@ -1,4 +1,4 @@
-//! Kestrel IR.
+//! Krell IR.
 //!
 //! A small stack-machine IR lowered from the typed AST. The IR is intentionally
 //! simple: the type checker has already validated the program, so codegen and

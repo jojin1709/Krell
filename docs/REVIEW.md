@@ -1,4 +1,4 @@
-# Kestrel — Senior Compiler Review
+# Krell — Senior Compiler Review
 
 Date: 2026-12-27  
 Scope: Entire workspace (`lexer`, `parser`, `types`, `ir`, `codegen`, `runtime`, `cli`), docs, and compiled Windows executables at Milestone 2 (`5c833e1`).  
@@ -34,33 +34,33 @@ No compiler code was modified for this review.
 ### Performance & architecture bottlenecks (no rewrite needed)
 
 - **Global `Mutex<Store>` + `HashMap<i64, Entry>` on every heap op** — [`crates/runtime/src/lib.rs:55-68, 341-351`](../crates/runtime/src/lib.rs)  
-  Every `array_get`, `array_push`, `struct_get`, `retain`, and `release` locks a global `Mutex` and hashes an `i64` handle. This dominates array and string runtime (see Section 3 — **~25× slower** than native integer loops). Switching `objects` to a `Vec<Option<Entry>>` slab and using `thread_local!` (while Kestrel is single-threaded) is a small, localized change — **not** a rewrite.
+  Every `array_get`, `array_push`, `struct_get`, `retain`, and `release` locks a global `Mutex` and hashes an `i64` handle. This dominates array and string runtime (see Section 3 — **~25× slower** than native integer loops). Switching `objects` to a `Vec<Option<Entry>>` slab and using `thread_local!` (while Krell is single-threaded) is a small, localized change — **not** a rewrite.
 - **`String::clone()` on every `str_eq` and `concat` read** — [`crates/runtime/src/lib.rs`](../crates/runtime/src/lib.rs)  
   `get_str()` clones the entire `String` just to compare or concatenate. Borrowing `&str` inside a single `with_store` closure eliminates two unnecessary heap allocations per `concat`/`str_eq`.
 - **Single-file compilation & no module system** — [`crates/cli/src/main.rs`](../crates/cli/src/main.rs)  
-  Everything must live in one `.ks` file. Fine for M2; needed before real apps.
-- **`kestrel build` shells out to `rustc` on every build** — [`crates/cli/src/main.rs:365-395`](../crates/cli/src/main.rs)  
+  Everything must live in one `.krl` file. Fine for M2; needed before real apps.
+- **`krell build` shells out to `rustc` on every build** — [`crates/cli/src/main.rs:365-395`](../crates/cli/src/main.rs)  
   Adds ~1s overhead per build and requires a full Rust toolchain at runtime.
 - **Zero unit tests inside `crates/codegen`** — `crates/codegen` is currently tested only via `crates/cli/tests/e2e.rs`. A fast Cranelift IR/verification test in `codegen` would catch ABI bugs quickly without linking.
 - **OOB/div-zero trap calls exit without unwinding** — [`crates/runtime/src/lib.rs`](../crates/runtime/src/lib.rs)  
-  `std::process::exit(1)` is clean and safe for CLI programs; OS reclaims process memory. (In-process unit tests cannot call the C ABI `kestrel_rt_panic_*` functions directly without terminating the test runner.)
+  `std::process::exit(1)` is clean and safe for CLI programs; OS reclaims process memory. (In-process unit tests cannot call the C ABI `krell_rt_panic_*` functions directly without terminating the test runner.)
 
 ---
 
 ## 2. Limits of Our Reference Counting
 
-Our unified `Store` + iterative release (`Vec<i64>` work stack) is genuinely solid for **acyclic** graphs: deterministic freeing, zero stack overflow at 100,000 depth, safe self-assignment (`a = a`, `a[0] = a[0]`), and zero leaks verified by `KESTREL_CHECK_LEAKS=1`.
+Our unified `Store` + iterative release (`Vec<i64>` work stack) is genuinely solid for **acyclic** graphs: deterministic freeing, zero stack overflow at 100,000 depth, safe self-assignment (`a = a`, `a[0] = a[0]`), and zero leaks verified by `KRELL_CHECK_LEAKS=1`.
 
 Its real limits:
 
 1. **Reference cycles leak forever.**  
    Any cycle reachable through an array (e.g. `struct Node { children: [Node] }` where a parent is pushed into its own descendant's `children`, or `let a: [[int]] = ...` via structs) keeps `refs >= 1` permanently. `say()` detects cycles and prints `<cycle>`, and `release()` never hangs, **but memory is never reclaimed**.
 2. **Single-threaded runtime (`thread_local! RefCell<Store>`).**  
-   Since Task 3, the runtime store lives in a `thread_local!` `RefCell<Store>` (no mutex overhead, and each unit test thread is isolated). Kestrel programs are currently **single-threaded**. If threads/concurrency are added later, plain `refs: i64` under `RefCell` will need atomic refcounts or per-thread heaps with explicit cross-thread message passing.
+   Since Task 3, the runtime store lives in a `thread_local!` `RefCell<Store>` (no mutex overhead, and each unit test thread is isolated). Krell programs are currently **single-threaded**. If threads/concurrency are added later, plain `refs: i64` under `RefCell` will need atomic refcounts or per-thread heaps with explicit cross-thread message passing.
 3. **Slot-handle indirection overhead.**  
    Handles are `i64` keys in a `HashMap`, so arrays of structs / strings pay hash lookup + mutex lock + retain/release on every element access.
 4. **No cycle leak test in E2E yet.**  
-   We test iterative release and `say()` cycle formatting, and verify zero leaks for *acyclic* programs, but have not documented/tested the exact behavior of `KESTREL_CHECK_LEAKS=1` on a deliberate cycle (it would rightly report exit code `2`).
+   We test iterative release and `say()` cycle formatting, and verify zero leaks for *acyclic* programs, but have not documented/tested the exact behavior of `KRELL_CHECK_LEAKS=1` on a deliberate cycle (it would rightly report exit code `2`).
 5. **No allocator/ABI escape hatch.**  
    If a compiled program ever stores a raw handle in an external C library or callback (future milestone), manual retain/release rules will be needed at the boundary.
 6. **Handle table fragmentation / memory high-water mark.**  
@@ -70,7 +70,7 @@ Its real limits:
 
 ## 3. Benchmarks (Compiled `.exe` Only)
 
-Measured on this machine (`x86_64-pc-windows-gnu`, `rustc 1.100.1`, Cranelift `0.139.1`, `KESTREL_CHECK_LEAKS=1`, debug `cli.exe` calling Cranelift default opts + `rustc -O` shim).  
+Measured on this machine (`x86_64-pc-windows-gnu`, `rustc 1.100.1`, Cranelift `0.139.1`, `KRELL_CHECK_LEAKS=1`, debug `cli.exe` calling Cranelift default opts + `rustc -O` shim).  
 3 runs per binary. Run 1 of each brand-new `.exe` is consistently ~1.2–1.5s due to Windows Defender scanning newly created executables; **runs 2 & 3 reflect actual runtime performance**.
 
 | Benchmark | What it measures | Build time | Run 1 (cold/AV) | Run 2 | Run 3 | Steady avg | Output (verified) |
@@ -85,7 +85,7 @@ Measured on this machine (`x86_64-pc-windows-gnu`, `rustc 1.100.1`, Cranelift `0
 - **Pure native code is fast**: 10M loop iterations in **27 ms** (~370M iterations/sec) and `fib(30)` (~2.69M calls) in **29 ms** (~92M calls/sec).
 - **Runtime-managed heap ops are the bottleneck**: `bench_array` (200k `push` + 200k `get`) takes **659 ms** (~3.3 µs per push+get pair), and `bench_strings` (200k concats + frees) takes **788 ms** (~3.9 µs per concat+free). Both are dominated by `Mutex<Store>` locking, `HashMap` hashing, and (for strings) cloning both input `String`s.
 - **Peak memory measurement note**: PowerShell 5.1's `Process.PeakWorkingSet64` reported `0 MB` after `WaitForExit()` returned; we did not fabricate a number. A reliable Windows measurement should query `GetProcessMemoryInfo` in the shim before exit (trivial follow-up).
-- **Zero leaks confirmed**: all 4 benchmarks ran with `KESTREL_CHECK_LEAKS=1` and exited `0`.
+- **Zero leaks confirmed**: all 4 benchmarks ran with `KRELL_CHECK_LEAKS=1` and exited `0`.
 
 ---
 
@@ -93,7 +93,7 @@ Measured on this machine (`x86_64-pc-windows-gnu`, `rustc 1.100.1`, Cranelift `0
 
 Right now, another Windows user cloning this repo needs:
 
-1. **Rust toolchain (`rustup` + `cargo` + `rustc`)** — required both to build Kestrel *and* at runtime when running `kestrel build` / `kestrel run` (because `link_exe()` invokes `rustc`).
+1. **Rust toolchain (`rustup` + `cargo` + `rustc`)** — required both to build Krell *and* at runtime when running `krell build` / `krell run` (because `link_exe()` invokes `rustc`).
 2. **Matching Windows target toolchain**:
    - Currently [`crates/cli/src/main.rs`](../crates/cli/src/main.rs) hardcodes `-lmingwex` and `-lmsvcrt`, so **only `x86_64-pc-windows-gnu` works out of the box** (requires MinGW-w64 / MSYS2 / `rustup toolchain install stable-x86_64-pc-windows-gnu`).
    - On standard `x86_64-pc-windows-msvc`, `link_exe()` will fail unless those flags are gated by `#[cfg(target_env = "gnu")]`.
@@ -102,7 +102,7 @@ Right now, another Windows user cloning this repo needs:
 
 ### What would be needed for zero-dev-setup distribution later
 
-- Bundle a prebuilt `kestrel.exe` + `kestrel_runtime.lib`/`libkestrel_runtime.a` + a standalone linker (e.g. `lld-link` or platform system linker) so users don't need `rustc` installed.
+- Bundle a prebuilt `krell.exe` + `krell_runtime.lib`/`libkrell_runtime.a` + a standalone linker (e.g. `lld-link` or platform system linker) so users don't need `rustc` installed.
 - Gate `-lmingwex` / `-lmsvcrt` on `target_env = "gnu"` and test on `x86_64-pc-windows-msvc` CI.
 
 ---
@@ -113,10 +113,10 @@ Ordered by impact per line of code (no rewrites):
 
 | # | Task | Why | Crates | How to test |
 | --- | --- | --- | --- | --- |
-| **1** | **Fix the 3 real correctness bugs**: (a) `float %` emitting `fdiv`, (b) `StmtKind::Return` passing expected return type (`-> [string]` / `-> [Point]` with `return []`), (c) duplicate function / duplicate param name errors + missing-return check. | All 3 are silent miscompilations today (wrong math, wrong `elem_kind` leak/format on empty array return, invalid handle `0` when falling off a non-void function). | `types`, `ir`, `codegen` | Add unit tests in `types` (dup fn/param, missing return, float `%` if rejected) + E2E test for `fun empty() -> [string] { return [] }` with `KESTREL_CHECK_LEAKS=1` + float `%` E2E test. |
+| **1** | **Fix the 3 real correctness bugs**: (a) `float %` emitting `fdiv`, (b) `StmtKind::Return` passing expected return type (`-> [string]` / `-> [Point]` with `return []`), (c) duplicate function / duplicate param name errors + missing-return check. | All 3 are silent miscompilations today (wrong math, wrong `elem_kind` leak/format on empty array return, invalid handle `0` when falling off a non-void function). | `types`, `ir`, `codegen` | Add unit tests in `types` (dup fn/param, missing return, float `%` if rejected) + E2E test for `fun empty() -> [string] { return [] }` with `KRELL_CHECK_LEAKS=1` + float `%` E2E test. |
 | **2** | **Gate linker flags for both `windows-gnu` and `windows-msvc`** (and fix `README`/`AGENTS` wording). | Hardcoding `-lmingwex`/`-lmsvcrt` breaks builds on the default Windows Rust toolchain (`msvc`). | `cli` | `cargo test --all` on `windows-gnu` AND verify `#[cfg(target_env = "msvc")]` link args in a dry-run / CI matrix. |
-| **3** | **Replace `Mutex<HashMap<i64, Entry>>` with a `thread_local!` `Vec<Option<Entry>>` slab & borrow `&str` in `concat`/`str_eq`.** | Biggest single perf win (~5–10× faster arrays and strings) in ~80 lines without changing the IR, ownership model, or C ABI. | `runtime` | Re-run `bench_array` and `bench_strings` and compare steady-state ms (target: well under 150 ms). Keep 100k-deep chain and `KESTREL_CHECK_LEAKS=1` passing. |
-| **4** | **Key `known_strings` by slot ID + add `else if`, `break`, `continue`.** | Eliminates the shadowing edge case in `ir` and makes real loop/branch programs much cleaner to write. | `parser`, `types`, `ir`, `codegen` | Parser/types/IR tests for shadowing, `else if`, `break`/`continue` inside `while`/`for-in` (especially verifying `ReleaseVar` runs on `break`/`continue` with `KESTREL_CHECK_LEAKS=1`!). |
+| **3** | **Replace `Mutex<HashMap<i64, Entry>>` with a `thread_local!` `Vec<Option<Entry>>` slab & borrow `&str` in `concat`/`str_eq`.** | Biggest single perf win (~5–10× faster arrays and strings) in ~80 lines without changing the IR, ownership model, or C ABI. | `runtime` | Re-run `bench_array` and `bench_strings` and compare steady-state ms (target: well under 150 ms). Keep 100k-deep chain and `KRELL_CHECK_LEAKS=1` passing. |
+| **4** | **Key `known_strings` by slot ID + add `else if`, `break`, `continue`.** | Eliminates the shadowing edge case in `ir` and makes real loop/branch programs much cleaner to write. | `parser`, `types`, `ir`, `codegen` | Parser/types/IR tests for shadowing, `else if`, `break`/`continue` inside `while`/`for-in` (especially verifying `ReleaseVar` runs on `break`/`continue` with `KRELL_CHECK_LEAKS=1`!). |
 | **5** | **Measure peak memory inside the shim + add a lightweight `codegen` verification test + CI workflow.** | Gives real peak-memory numbers (fixing the `0 MB` PowerShell gap), catches Cranelift verifier bugs fast, and keeps `windows-gnu` + `windows-msvc` green on every push. | `cli`, `codegen`, `.github/workflows` | Confirm `bench_strings` reports stable non-zero peak MB across 10k vs 1M iterations; run `fmt`, `clippy`, `test` in CI. |
 
 ---

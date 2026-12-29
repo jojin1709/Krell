@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
-fn kestrel_bin() -> PathBuf {
+fn krell_bin() -> PathBuf {
     // built by cargo test
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.pop(); // crates
@@ -17,11 +17,11 @@ fn kestrel_bin() -> PathBuf {
 fn run_ks(src: &str) -> (String, String, i32, std::time::Duration) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join("kestrel_e2e");
+    let dir = std::env::temp_dir().join("krell_e2e");
     let _ = fs::create_dir_all(&dir);
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = format!(
-        "test_{}_{}_{}.ks",
+        "test_{}_{}_{}.krl",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -32,11 +32,11 @@ fn run_ks(src: &str) -> (String, String, i32, std::time::Duration) {
     let file = dir.join(name);
     fs::write(&file, src).unwrap();
     let start = Instant::now();
-    let out = Command::new(kestrel_bin())
-        .env("KESTREL_CHECK_LEAKS", "1")
+    let out = Command::new(krell_bin())
+        .env("KRELL_CHECK_LEAKS", "1")
         .args(["run", file.to_str().unwrap()])
         .output()
-        .expect("run kestrel");
+        .expect("run krell");
     let dur = start.elapsed();
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
@@ -403,7 +403,7 @@ fn e2e_examples_structs_and_arrays() {
         .unwrap()
         .to_path_buf();
 
-    let structs_src = fs::read_to_string(root.join("examples/structs.ks")).expect("read structs");
+    let structs_src = fs::read_to_string(root.join("examples/structs.krl")).expect("read structs");
     let (out, err, code, _) = run_ks(&structs_src);
     assert_eq!(code, 0, "stderr: {err}");
     assert_eq!(
@@ -411,7 +411,7 @@ fn e2e_examples_structs_and_arrays() {
         "origin\n3\n4\nPoint { x: 3, y: 4, label: \"origin\" }\n"
     );
 
-    let arrays_src = fs::read_to_string(root.join("examples/arrays.ks")).expect("read arrays");
+    let arrays_src = fs::read_to_string(root.join("examples/arrays.krl")).expect("read arrays");
     let (out, err, code, _) = run_ks(&arrays_src);
     assert_eq!(code, 0, "stderr: {err}");
     assert_eq!(
@@ -646,7 +646,7 @@ fn e2e_m3_maps_and_example() {
         .unwrap()
         .to_path_buf();
 
-    let maps_src = fs::read_to_string(root.join("examples/maps.ks")).expect("read maps.ks");
+    let maps_src = fs::read_to_string(root.join("examples/maps.krl")).expect("read maps.krl");
     let (out, err, code, _) = run_ks(&maps_src);
     assert_eq!(code, 0, "stderr: {err}");
     assert_eq!(
@@ -696,10 +696,10 @@ fn e2e_m3_modules_diamond_missing_and_circular() {
         .unwrap()
         .to_path_buf();
 
-    // 1. Run examples/modules/main.ks
-    let mod_main = root.join("examples/modules/main.ks");
-    let out = Command::new(kestrel_bin())
-        .env("KESTREL_CHECK_LEAKS", "1")
+    // 1. Run examples/modules/main.krl
+    let mod_main = root.join("examples/modules/main.krl");
+    let out = Command::new(krell_bin())
+        .env("KRELL_CHECK_LEAKS", "1")
         .args(["run", mod_main.to_str().unwrap()])
         .output()
         .expect("run modules example");
@@ -709,31 +709,31 @@ fn e2e_m3_modules_diamond_missing_and_circular() {
     assert_eq!(stdout, "20\nready!\n");
 
     // 2. Diamond import: main -> b, main -> c, b -> base, c -> base
-    let tmp = std::env::temp_dir().join("kestrel_e2e_mods").join(format!(
+    let tmp = std::env::temp_dir().join("krell_e2e_mods").join(format!(
         "case_{}_{}",
         std::process::id(),
         MOD_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&tmp).unwrap();
-    fs::write(tmp.join("base.ks"), "fun base_val() -> int { return 7 }\n").unwrap();
+    fs::write(tmp.join("base.krl"), "fun base_val() -> int { return 7 }\n").unwrap();
     fs::write(
-        tmp.join("b.ks"),
-        "import \"base.ks\"\nfun get_b() -> int { return base.base_val() + 1 }\n",
+        tmp.join("b.krl"),
+        "import \"base.krl\"\nfun get_b() -> int { return base.base_val() + 1 }\n",
     )
     .unwrap();
     fs::write(
-        tmp.join("c.ks"),
-        "import \"base.ks\"\nfun get_c() -> int { return base.base_val() * 2 }\n",
+        tmp.join("c.krl"),
+        "import \"base.krl\"\nfun get_c() -> int { return base.base_val() * 2 }\n",
     )
     .unwrap();
-    let d_main = tmp.join("main.ks");
+    let d_main = tmp.join("main.krl");
     fs::write(
         &d_main,
-        "import \"b.ks\"\nimport \"c.ks\"\nfun main() { say(b.get_b() + c.get_c()) }\n",
+        "import \"b.krl\"\nimport \"c.krl\"\nfun main() { say(b.get_b() + c.get_c()) }\n",
     )
     .unwrap();
-    let out = Command::new(kestrel_bin())
-        .env("KESTREL_CHECK_LEAKS", "1")
+    let out = Command::new(krell_bin())
+        .env("KRELL_CHECK_LEAKS", "1")
         .args(["run", d_main.to_str().unwrap()])
         .output()
         .expect("run diamond");
@@ -746,9 +746,9 @@ fn e2e_m3_modules_diamond_missing_and_circular() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "22");
 
     // 3. Missing file error
-    let miss_main = tmp.join("miss.ks");
-    fs::write(&miss_main, "import \"nope.ks\"\nfun main() {}\n").unwrap();
-    let out = Command::new(kestrel_bin())
+    let miss_main = tmp.join("miss.krl");
+    fs::write(&miss_main, "import \"nope.krl\"\nfun main() {}\n").unwrap();
+    let out = Command::new(krell_bin())
         .args(["check", miss_main.to_str().unwrap()])
         .output()
         .expect("check missing");
@@ -759,28 +759,28 @@ fn e2e_m3_modules_diamond_missing_and_circular() {
         "stderr: {err}"
     );
 
-    // 4. Circular import error: x.ks -> y.ks -> x.ks
-    let cx = tmp.join("x.ks");
-    let cy = tmp.join("y.ks");
-    fs::write(&cx, "import \"y.ks\"\nfun main() {}\n").unwrap();
-    fs::write(&cy, "import \"x.ks\"\nfun f() -> int { return 1 }\n").unwrap();
-    let out = Command::new(kestrel_bin())
+    // 4. Circular import error: x.krl -> y.krl -> x.krl
+    let cx = tmp.join("x.krl");
+    let cy = tmp.join("y.krl");
+    fs::write(&cx, "import \"y.krl\"\nfun main() {}\n").unwrap();
+    fs::write(&cy, "import \"x.krl\"\nfun f() -> int { return 1 }\n").unwrap();
+    let out = Command::new(krell_bin())
         .args(["check", cx.to_str().unwrap()])
         .output()
         .expect("check circular");
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("circular import"), "stderr: {err}");
-    assert!(err.contains("x.ks -> y.ks -> x.ks"), "stderr: {err}");
+    assert!(err.contains("x.krl -> y.krl -> x.krl"), "stderr: {err}");
 
     // 5. Duplicate alias error
-    let dup = tmp.join("dup.ks");
+    let dup = tmp.join("dup.krl");
     fs::write(
         &dup,
-        "import \"b.ks\" as m\nimport \"c.ks\" as m\nfun main() {}\n",
+        "import \"b.krl\" as m\nimport \"c.krl\" as m\nfun main() {}\n",
     )
     .unwrap();
-    let out = Command::new(kestrel_bin())
+    let out = Command::new(krell_bin())
         .args(["check", dup.to_str().unwrap()])
         .output()
         .expect("check dup");
@@ -837,9 +837,9 @@ fn e2e_examples_todo_multifile() {
         .parent()
         .unwrap()
         .to_path_buf();
-    let todo_main = root.join("examples/todo/main.ks");
-    let out = Command::new(kestrel_bin())
-        .env("KESTREL_CHECK_LEAKS", "1")
+    let todo_main = root.join("examples/todo/main.krl");
+    let out = Command::new(krell_bin())
+        .env("KRELL_CHECK_LEAKS", "1")
         .args(["run", todo_main.to_str().unwrap()])
         .output()
         .expect("run todo example");
@@ -938,13 +938,13 @@ continued
     assert!(err.contains(":3"), "stderr: {err}");
 
     // Void catch binding caret points at call expression (not `err`)
-    let tmp = std::env::temp_dir().join(format!("kestrel_caret_{}.ks", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("krell_caret_{}.krl", std::process::id()));
     fs::write(
         &tmp,
         "fun v() -> ! { fail \"x\" }\nfun main() {\n    let a = v() catch err {\n        return\n    }\n}\n",
     )
     .unwrap();
-    let out = Command::new(kestrel_bin())
+    let out = Command::new(krell_bin())
         .args(["check", "--json", tmp.to_str().unwrap()])
         .output()
         .expect("check caret");
@@ -957,10 +957,10 @@ continued
 
     // build -o <path>
     let custom_exe = std::env::temp_dir()
-        .join(format!("kestrel_custom_out_{}", std::process::id()))
+        .join(format!("krell_custom_out_{}", std::process::id()))
         .join("my_app.exe");
     fs::write(&tmp, "fun main() { say(\"built-custom\") }\n").unwrap();
-    let out = Command::new(kestrel_bin())
+    let out = Command::new(krell_bin())
         .args([
             "build",
             tmp.to_str().unwrap(),
@@ -1193,7 +1193,7 @@ fn e2e_m4_3_file_io_input_and_malayalam() {
     use std::io::Write;
     use std::process::Stdio;
 
-    let tmp_dir = std::env::temp_dir().join(format!("kestrel_m4_3_{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!("krell_m4_3_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).unwrap();
     let data_path = tmp_dir.join("notes.txt");
@@ -1203,7 +1203,7 @@ fn e2e_m4_3_file_io_input_and_malayalam() {
         .to_str()
         .unwrap()
         .replace('\\', "\\\\");
-    let src_path = tmp_dir.join("io_test.ks");
+    let src_path = tmp_dir.join("io_test.krl");
     let exe_path = tmp_dir.join("io_test.exe");
 
     let src = format!(
@@ -1227,7 +1227,7 @@ fun main() -> ! {{
     );
     fs::write(&src_path, src).unwrap();
 
-    let build = Command::new(kestrel_bin())
+    let build = Command::new(krell_bin())
         .args([
             "build",
             src_path.to_str().unwrap(),
@@ -1244,7 +1244,7 @@ fun main() -> ! {{
     );
 
     let mut child = Command::new(&exe_path)
-        .env("KESTREL_CHECK_LEAKS", "1")
+        .env("KRELL_CHECK_LEAKS", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1532,7 +1532,7 @@ fn e2e_m5_resource_contract_compile_errors() {
 
 #[test]
 fn e2e_m5_permissions_allow_prefix_traversal_and_nesting() {
-    let dir = std::env::temp_dir().join(format!("kestrel_perm_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("krell_perm_{}", std::process::id()));
     let data_dir = dir.join("data");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&data_dir).unwrap();
@@ -1616,12 +1616,12 @@ fn e2e_m5_permission_compile_errors() {
 #[test]
 fn e2e_m6_pub_visibility_and_collect_cycles() {
     // 1. pub visibility: public items work, private items error clearly.
-    let dir = std::env::temp_dir().join(format!("kestrel_m6_pub_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("krell_m6_pub_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    let lib_file = dir.join("secret_lib.ks");
-    let ok_main = dir.join("main_ok.ks");
-    let bad_main = dir.join("main_bad.ks");
+    let lib_file = dir.join("secret_lib.krl");
+    let ok_main = dir.join("main_ok.krl");
+    let bad_main = dir.join("main_bad.krl");
 
     fs::write(
         &lib_file,
@@ -1638,7 +1638,7 @@ pub fun public_calc(x: int) -> int {
     fs::write(
         &ok_main,
         r#"
-import "secret_lib.ks"
+import "secret_lib.krl"
 fun main() {
     say(secret_lib.public_calc(5))
 }
@@ -1648,7 +1648,7 @@ fun main() {
     fs::write(
         &bad_main,
         r#"
-import "secret_lib.ks"
+import "secret_lib.krl"
 fun main() {
     say(secret_lib.internal_double(5))
 }
@@ -1656,8 +1656,8 @@ fun main() {
     )
     .unwrap();
 
-    let out_ok = Command::new(kestrel_bin())
-        .env("KESTREL_CHECK_LEAKS", "1")
+    let out_ok = Command::new(krell_bin())
+        .env("KRELL_CHECK_LEAKS", "1")
         .args(["run", ok_main.to_str().unwrap()])
         .output()
         .expect("run ok_main");
@@ -1669,7 +1669,7 @@ fun main() {
     );
     assert_eq!(String::from_utf8_lossy(&out_ok.stdout).trim(), "11");
 
-    let out_bad = Command::new(kestrel_bin())
+    let out_bad = Command::new(krell_bin())
         .args(["check", bad_main.to_str().unwrap()])
         .output()
         .expect("check bad_main");
@@ -1681,7 +1681,7 @@ fun main() {
     );
     let _ = fs::remove_dir_all(&dir);
 
-    // 2. collect_cycles() frees unreachable struct/array cycle so KESTREL_CHECK_LEAKS=1 passes!
+    // 2. collect_cycles() frees unreachable struct/array cycle so KRELL_CHECK_LEAKS=1 passes!
     let cyc_src = r#"
 struct Node {
     children: [Node],
@@ -1705,7 +1705,7 @@ fun main() {
 
 #[test]
 fn e2e_m7_os_and_dir_builtins() {
-    let base = std::env::temp_dir().join(format!("kestrel_m7_{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("krell_m7_{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     let base_s = base.to_string_lossy().replace('\\', "/");
 
@@ -1720,7 +1720,7 @@ fun main() -> ! {{
     let argv = args()
     say(len(argv) >= 1)
 
-    let missing = env("KESTREL_DEFINITELY_UNSET_XYZ_123") or "unset"
+    let missing = env("KRELL_DEFINITELY_UNSET_XYZ_123") or "unset"
     say(missing)
 
     let t0 = time_ms()
@@ -1837,19 +1837,19 @@ fun main() -> ! {{
 }
 
 #[test]
-fn e2e_m8_kestrel_fmt_and_check() {
-    let file = std::env::temp_dir().join(format!("kestrel_fmt_{}.ks", std::process::id()));
+fn e2e_m8_krell_fmt_and_check() {
+    let file = std::env::temp_dir().join(format!("krell_fmt_{}.krl", std::process::id()));
     fs::write(&file, "fun main() {\nlet x = 1\nsay(x)\n}\n").unwrap();
 
     // --check fails on unformatted file.
-    let c1 = Command::new(kestrel_bin())
+    let c1 = Command::new(krell_bin())
         .args(["fmt", "--check", file.to_str().unwrap()])
         .output()
         .expect("run fmt --check");
     assert_eq!(c1.status.code(), Some(1));
 
     // fmt rewrites in place.
-    let f = Command::new(kestrel_bin())
+    let f = Command::new(krell_bin())
         .args(["fmt", file.to_str().unwrap()])
         .output()
         .expect("run fmt");
@@ -1858,7 +1858,7 @@ fn e2e_m8_kestrel_fmt_and_check() {
     assert_eq!(got, "fun main() {\n    let x = 1\n    say(x)\n}\n");
 
     // --check now passes.
-    let c2 = Command::new(kestrel_bin())
+    let c2 = Command::new(krell_bin())
         .args(["fmt", "--check", file.to_str().unwrap()])
         .output()
         .expect("run fmt --check 2");
@@ -1902,21 +1902,21 @@ fn e2e_m8_lsp_diagnostics() {
         format!("Content-Length: {}\r\n\r\n{}", body.len(), body)
     }
 
-    let mut child = Command::new(kestrel_bin())
+    let mut child = Command::new(krell_bin())
         .arg("lsp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("spawn kestrel lsp");
+        .expect("spawn krell lsp");
 
     let mut stdin = child.stdin.take().unwrap();
     let payload = [
         frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#),
         frame(
-            r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///demo.ks","text":"fun main() { let x: int = \"bad\" }"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///demo.krl","text":"fun main() { let x: int = \"bad\" }"}}}"#,
         ),
         frame(
-            r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///demo.ks"},"contentChanges":[{"text":"fun main() { say(42) }"}]}}"#,
+            r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///demo.krl"},"contentChanges":[{"text":"fun main() { say(42) }"}]}}"#,
         ),
         frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#),
         frame(r#"{"jsonrpc":"2.0","method":"exit"}"#),
@@ -1928,7 +1928,7 @@ fn e2e_m8_lsp_diagnostics() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("kestrel-lsp"), "stdout: {stdout}");
+    assert!(stdout.contains("krell-lsp"), "stdout: {stdout}");
     assert!(stdout.contains("\"severity\":1"), "stdout: {stdout}");
     assert!(stdout.contains("\"diagnostics\":[]"), "stdout: {stdout}");
 }

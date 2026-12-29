@@ -1,6 +1,6 @@
-import "models.ks"
-import "store.ks"
-import "report.ks"
+import "models.krl"
+import "store.krl"
+import "report.krl"
 
 fun try_add_and_log(b: models.Board, title: string, priority: int) {
     let id = store.add_task(b, title, priority) catch err {

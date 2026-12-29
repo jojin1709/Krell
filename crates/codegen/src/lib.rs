@@ -1,11 +1,11 @@
-//! Kestrel code generator.
+//! Krell code generator.
 //!
-//! Lowers Kestrel IR to a native Windows COFF object (x86_64) using Cranelift.
+//! Lowers Krell IR to a native Windows COFF object (x86_64) using Cranelift.
 //! Int/float/bool are native Cranelift values. Strings, structs, and arrays
 //! are runtime handles (reference-counted in the runtime).
 //!
 //! Milestone 2 adds:
-//! - struct metadata registration at startup in `kestrel_entry`
+//! - struct metadata registration at startup in `krell_entry`
 //! - struct/array instructions with retain-on-read and release-old-on-write
 //! - checked integer `/` and `%` (zero and `i64::MIN / -1` / `% -1`)
 //! - checked float `/` (zero)
@@ -219,7 +219,7 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
     let mut module = ObjectModule::new(
         ObjectBuilder::new(
             isa,
-            "kestrel".to_string(),
+            "krell".to_string(),
             cranelift_module::default_libcall_names(),
         )
         .map_err(|e| format!("object builder error: {e}"))?,
@@ -230,7 +230,7 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
     // Embed source filename for friendly runtime error messages.
     let (src_file_id, src_file_len) = emit_data_symbol(
         &mut module,
-        "__kestrel_src_file",
+        "__krell_src_file",
         program.source_file.as_bytes(),
     )?;
 
@@ -273,7 +273,7 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
         });
     }
 
-    // Declare all Kestrel functions.
+    // Declare all Krell functions.
     let ptr_type = module.target_config().pointer_type();
     let mut func_ids: HashMap<String, FuncId> = HashMap::new();
     let mut func_sigs: HashMap<String, (Vec<Ty>, Ty, bool)> = HashMap::new();
@@ -301,7 +301,7 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
     let mut entry_sig = module.make_signature();
     entry_sig.call_conv = CallConv::WindowsFastcall;
     let entry_id = module
-        .declare_function("kestrel_entry", Linkage::Export, &entry_sig)
+        .declare_function("krell_entry", Linkage::Export, &entry_sig)
         .map_err(|e| format!("declare entry: {e}"))?;
 
     for f in &program.functions {
@@ -367,310 +367,265 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
             .map_err(|e| format!("declare {name}: {e}"))
     };
     Ok(RtFuncs {
-        new_string: mk(module, "kestrel_rt_new_string", &[ptr, i64t], Some(i64t))?,
-        retain: mk(module, "kestrel_rt_retain", &[i64t], None)?,
-        release: mk(module, "kestrel_rt_release", &[i64t], None)?,
-        concat: mk(module, "kestrel_rt_concat", &[i64t, i64t], Some(i64t))?,
-        str_eq: mk(module, "kestrel_rt_str_eq", &[i64t, i64t], Some(i64t))?,
+        new_string: mk(module, "krell_rt_new_string", &[ptr, i64t], Some(i64t))?,
+        retain: mk(module, "krell_rt_retain", &[i64t], None)?,
+        release: mk(module, "krell_rt_release", &[i64t], None)?,
+        concat: mk(module, "krell_rt_concat", &[i64t, i64t], Some(i64t))?,
+        str_eq: mk(module, "krell_rt_str_eq", &[i64t, i64t], Some(i64t))?,
         register_struct: mk(
             module,
-            "kestrel_rt_register_struct",
+            "krell_rt_register_struct",
             &[i64t, ptr, i64t, i64t],
             None,
         )?,
         register_struct_field: mk(
             module,
-            "kestrel_rt_register_struct_field",
+            "krell_rt_register_struct_field",
             &[i64t, i64t, ptr, i64t, i64t],
             None,
         )?,
-        struct_new: mk(module, "kestrel_rt_struct_new", &[i64t, i64t], Some(i64t))?,
+        struct_new: mk(module, "krell_rt_struct_new", &[i64t, i64t], Some(i64t))?,
         struct_init_field: mk(
             module,
-            "kestrel_rt_struct_init_field",
+            "krell_rt_struct_init_field",
             &[i64t, i64t, i64t],
             None,
         )?,
         struct_get: mk(
             module,
-            "kestrel_rt_struct_get",
+            "krell_rt_struct_get",
             &[i64t, i64t, i64t],
             Some(i64t),
         )?,
         struct_set: mk(
             module,
-            "kestrel_rt_struct_set",
+            "krell_rt_struct_set",
             &[i64t, i64t, i64t, i64t],
             None,
         )?,
-        array_new: mk(module, "kestrel_rt_array_new", &[i64t], Some(i64t))?,
-        array_push_init: mk(module, "kestrel_rt_array_push_init", &[i64t, i64t], None)?,
-        array_push: mk(module, "kestrel_rt_array_push", &[i64t, i64t], None)?,
-        array_len: mk(module, "kestrel_rt_array_len", &[i64t], Some(i64t))?,
+        array_new: mk(module, "krell_rt_array_new", &[i64t], Some(i64t))?,
+        array_push_init: mk(module, "krell_rt_array_push_init", &[i64t, i64t], None)?,
+        array_push: mk(module, "krell_rt_array_push", &[i64t, i64t], None)?,
+        array_len: mk(module, "krell_rt_array_len", &[i64t], Some(i64t))?,
         array_pop: mk(
             module,
-            "kestrel_rt_array_pop",
+            "krell_rt_array_pop",
             &[i64t, ptr, i64t, i64t],
             Some(i64t),
         )?,
         array_remove_at: mk(
             module,
-            "kestrel_rt_array_remove_at",
+            "krell_rt_array_remove_at",
             &[i64t, i64t, ptr, i64t, i64t],
             Some(i64t),
         )?,
-        int_to_str: mk(module, "kestrel_rt_int_to_str", &[i64t], Some(i64t))?,
-        float_to_str: mk(module, "kestrel_rt_float_to_str", &[types::F64], Some(i64t))?,
-        bool_to_str: mk(module, "kestrel_rt_bool_to_str", &[i64t], Some(i64t))?,
-        str_len: mk(module, "kestrel_rt_str_len", &[i64t], Some(i64t))?,
-        str_trim: mk(module, "kestrel_rt_str_trim", &[i64t], Some(i64t))?,
-        str_to_upper: mk(module, "kestrel_rt_str_to_upper", &[i64t], Some(i64t))?,
-        str_to_lower: mk(module, "kestrel_rt_str_to_lower", &[i64t], Some(i64t))?,
-        str_contains: mk(module, "kestrel_rt_str_contains", &[i64t, i64t], Some(i64t))?,
+        int_to_str: mk(module, "krell_rt_int_to_str", &[i64t], Some(i64t))?,
+        float_to_str: mk(module, "krell_rt_float_to_str", &[types::F64], Some(i64t))?,
+        bool_to_str: mk(module, "krell_rt_bool_to_str", &[i64t], Some(i64t))?,
+        str_len: mk(module, "krell_rt_str_len", &[i64t], Some(i64t))?,
+        str_trim: mk(module, "krell_rt_str_trim", &[i64t], Some(i64t))?,
+        str_to_upper: mk(module, "krell_rt_str_to_upper", &[i64t], Some(i64t))?,
+        str_to_lower: mk(module, "krell_rt_str_to_lower", &[i64t], Some(i64t))?,
+        str_contains: mk(module, "krell_rt_str_contains", &[i64t, i64t], Some(i64t))?,
         str_starts_with: mk(
             module,
-            "kestrel_rt_str_starts_with",
+            "krell_rt_str_starts_with",
             &[i64t, i64t],
             Some(i64t),
         )?,
-        str_ends_with: mk(
-            module,
-            "kestrel_rt_str_ends_with",
-            &[i64t, i64t],
-            Some(i64t),
-        )?,
+        str_ends_with: mk(module, "krell_rt_str_ends_with", &[i64t, i64t], Some(i64t))?,
         str_substr: mk(
             module,
-            "kestrel_rt_str_substr",
+            "krell_rt_str_substr",
             &[i64t, i64t, i64t, ptr, i64t, i64t],
             Some(i64t),
         )?,
         str_replace: mk(
             module,
-            "kestrel_rt_str_replace",
+            "krell_rt_str_replace",
             &[i64t, i64t, i64t],
             Some(i64t),
         )?,
-        str_split: mk(
-            module,
-            "kestrel_rt_str_split",
-            &[i64t, i64t, ptr],
-            Some(i64t),
-        )?,
-        str_parse_int: mk(module, "kestrel_rt_str_parse_int", &[i64t, ptr], Some(i64t))?,
+        str_split: mk(module, "krell_rt_str_split", &[i64t, i64t, ptr], Some(i64t))?,
+        str_parse_int: mk(module, "krell_rt_str_parse_int", &[i64t, ptr], Some(i64t))?,
         str_parse_float: mk(
             module,
-            "kestrel_rt_str_parse_float",
+            "krell_rt_str_parse_float",
             &[i64t, ptr],
             Some(types::F64),
         )?,
-        math_abs_int: mk(module, "kestrel_rt_math_abs_int", &[i64t], Some(i64t))?,
+        math_abs_int: mk(module, "krell_rt_math_abs_int", &[i64t], Some(i64t))?,
         math_abs_float: mk(
             module,
-            "kestrel_rt_math_abs_float",
+            "krell_rt_math_abs_float",
             &[types::F64],
             Some(types::F64),
         )?,
-        math_min_int: mk(module, "kestrel_rt_math_min_int", &[i64t, i64t], Some(i64t))?,
+        math_min_int: mk(module, "krell_rt_math_min_int", &[i64t, i64t], Some(i64t))?,
         math_min_float: mk(
             module,
-            "kestrel_rt_math_min_float",
+            "krell_rt_math_min_float",
             &[types::F64, types::F64],
             Some(types::F64),
         )?,
-        math_max_int: mk(module, "kestrel_rt_math_max_int", &[i64t, i64t], Some(i64t))?,
+        math_max_int: mk(module, "krell_rt_math_max_int", &[i64t, i64t], Some(i64t))?,
         math_max_float: mk(
             module,
-            "kestrel_rt_math_max_float",
+            "krell_rt_math_max_float",
             &[types::F64, types::F64],
             Some(types::F64),
         )?,
         math_floor: mk(
             module,
-            "kestrel_rt_math_floor",
+            "krell_rt_math_floor",
             &[types::F64],
             Some(types::F64),
         )?,
         math_ceil: mk(
             module,
-            "kestrel_rt_math_ceil",
+            "krell_rt_math_ceil",
             &[types::F64],
             Some(types::F64),
         )?,
         math_round: mk(
             module,
-            "kestrel_rt_math_round",
+            "krell_rt_math_round",
             &[types::F64],
             Some(types::F64),
         )?,
         math_sqrt: mk(
             module,
-            "kestrel_rt_math_sqrt",
+            "krell_rt_math_sqrt",
             &[types::F64],
             Some(types::F64),
         )?,
         math_pow: mk(
             module,
-            "kestrel_rt_math_pow",
+            "krell_rt_math_pow",
             &[types::F64, types::F64],
             Some(types::F64),
         )?,
-        int_to_float: mk(module, "kestrel_rt_int_to_float", &[i64t], Some(types::F64))?,
+        int_to_float: mk(module, "krell_rt_int_to_float", &[i64t], Some(types::F64))?,
         float_to_int: mk(
             module,
-            "kestrel_rt_float_to_int",
+            "krell_rt_float_to_int",
             &[types::F64, ptr],
             Some(i64t),
         )?,
-        file_exists: mk(module, "kestrel_rt_file_exists", &[i64t], Some(i64t))?,
-        read_file: mk(module, "kestrel_rt_read_file", &[i64t, ptr], Some(i64t))?,
-        write_file: mk(module, "kestrel_rt_write_file", &[i64t, i64t, ptr], None)?,
-        append_file: mk(module, "kestrel_rt_append_file", &[i64t, i64t, ptr], None)?,
-        input_line: mk(module, "kestrel_rt_input_line", &[i64t, ptr], Some(i64t))?,
-        json_object: mk(module, "kestrel_rt_json_object", &[], Some(i64t))?,
-        collect_cycles: mk(module, "kestrel_rt_collect_cycles", &[], Some(i64t))?,
-        rt_spawn: mk(module, "kestrel_rt_spawn", &[ptr], Some(i64t))?,
-        rt_join: mk(module, "kestrel_rt_join", &[i64t], None)?,
-        rt_args: mk(module, "kestrel_rt_args", &[], Some(i64t))?,
-        rt_time_ms: mk(module, "kestrel_rt_time_ms", &[], Some(i64t))?,
-        rt_sleep: mk(module, "kestrel_rt_sleep", &[i64t], None)?,
-        rt_env: mk(module, "kestrel_rt_env", &[i64t, ptr], Some(i64t))?,
-        rt_list_dir: mk(module, "kestrel_rt_list_dir", &[i64t, ptr], Some(i64t))?,
-        rt_make_dir: mk(module, "kestrel_rt_make_dir", &[i64t, ptr], None)?,
-        rt_delete_file: mk(module, "kestrel_rt_delete_file", &[i64t, ptr], None)?,
-        rt_http_get: mk(module, "kestrel_rt_http_get", &[i64t, ptr], Some(i64t))?,
-        rt_http_post: mk(
-            module,
-            "kestrel_rt_http_post",
-            &[i64t, i64t, ptr],
-            Some(i64t),
-        )?,
-        json_array: mk(module, "kestrel_rt_json_array", &[], Some(i64t))?,
-        json_from_str: mk(module, "kestrel_rt_json_from_str", &[i64t], Some(i64t))?,
-        json_from_int: mk(module, "kestrel_rt_json_from_int", &[i64t], Some(i64t))?,
+        file_exists: mk(module, "krell_rt_file_exists", &[i64t], Some(i64t))?,
+        read_file: mk(module, "krell_rt_read_file", &[i64t, ptr], Some(i64t))?,
+        write_file: mk(module, "krell_rt_write_file", &[i64t, i64t, ptr], None)?,
+        append_file: mk(module, "krell_rt_append_file", &[i64t, i64t, ptr], None)?,
+        input_line: mk(module, "krell_rt_input_line", &[i64t, ptr], Some(i64t))?,
+        json_object: mk(module, "krell_rt_json_object", &[], Some(i64t))?,
+        collect_cycles: mk(module, "krell_rt_collect_cycles", &[], Some(i64t))?,
+        rt_spawn: mk(module, "krell_rt_spawn", &[ptr], Some(i64t))?,
+        rt_join: mk(module, "krell_rt_join", &[i64t], None)?,
+        rt_args: mk(module, "krell_rt_args", &[], Some(i64t))?,
+        rt_time_ms: mk(module, "krell_rt_time_ms", &[], Some(i64t))?,
+        rt_sleep: mk(module, "krell_rt_sleep", &[i64t], None)?,
+        rt_env: mk(module, "krell_rt_env", &[i64t, ptr], Some(i64t))?,
+        rt_list_dir: mk(module, "krell_rt_list_dir", &[i64t, ptr], Some(i64t))?,
+        rt_make_dir: mk(module, "krell_rt_make_dir", &[i64t, ptr], None)?,
+        rt_delete_file: mk(module, "krell_rt_delete_file", &[i64t, ptr], None)?,
+        rt_http_get: mk(module, "krell_rt_http_get", &[i64t, ptr], Some(i64t))?,
+        rt_http_post: mk(module, "krell_rt_http_post", &[i64t, i64t, ptr], Some(i64t))?,
+        json_array: mk(module, "krell_rt_json_array", &[], Some(i64t))?,
+        json_from_str: mk(module, "krell_rt_json_from_str", &[i64t], Some(i64t))?,
+        json_from_int: mk(module, "krell_rt_json_from_int", &[i64t], Some(i64t))?,
         json_from_float: mk(
             module,
-            "kestrel_rt_json_from_float",
+            "krell_rt_json_from_float",
             &[types::F64],
             Some(i64t),
         )?,
-        json_from_bool: mk(module, "kestrel_rt_json_from_bool", &[i64t], Some(i64t))?,
-        json_stringify: mk(module, "kestrel_rt_json_stringify", &[i64t], Some(i64t))?,
-        json_parse: mk(module, "kestrel_rt_json_parse", &[i64t, ptr], Some(i64t))?,
-        json_get: mk(
-            module,
-            "kestrel_rt_json_get",
-            &[i64t, i64t, ptr],
-            Some(i64t),
-        )?,
-        json_at: mk(module, "kestrel_rt_json_at", &[i64t, i64t, ptr], Some(i64t))?,
-        json_as_string: mk(
-            module,
-            "kestrel_rt_json_as_string",
-            &[i64t, ptr],
-            Some(i64t),
-        )?,
-        json_as_int: mk(module, "kestrel_rt_json_as_int", &[i64t, ptr], Some(i64t))?,
+        json_from_bool: mk(module, "krell_rt_json_from_bool", &[i64t], Some(i64t))?,
+        json_stringify: mk(module, "krell_rt_json_stringify", &[i64t], Some(i64t))?,
+        json_parse: mk(module, "krell_rt_json_parse", &[i64t, ptr], Some(i64t))?,
+        json_get: mk(module, "krell_rt_json_get", &[i64t, i64t, ptr], Some(i64t))?,
+        json_at: mk(module, "krell_rt_json_at", &[i64t, i64t, ptr], Some(i64t))?,
+        json_as_string: mk(module, "krell_rt_json_as_string", &[i64t, ptr], Some(i64t))?,
+        json_as_int: mk(module, "krell_rt_json_as_int", &[i64t, ptr], Some(i64t))?,
         json_as_float: mk(
             module,
-            "kestrel_rt_json_as_float",
+            "krell_rt_json_as_float",
             &[i64t, ptr],
             Some(types::F64),
         )?,
-        json_as_bool: mk(module, "kestrel_rt_json_as_bool", &[i64t, ptr], Some(i64t))?,
-        json_set: mk(
-            module,
-            "kestrel_rt_json_set",
-            &[i64t, i64t, i64t, ptr],
-            None,
-        )?,
-        json_push: mk(module, "kestrel_rt_json_push", &[i64t, i64t, ptr], None)?,
-        run_entry: mk(module, "kestrel_rt_run_entry", &[ptr], None)?,
+        json_as_bool: mk(module, "krell_rt_json_as_bool", &[i64t, ptr], Some(i64t))?,
+        json_set: mk(module, "krell_rt_json_set", &[i64t, i64t, i64t, ptr], None)?,
+        json_push: mk(module, "krell_rt_json_push", &[i64t, i64t, ptr], None)?,
+        run_entry: mk(module, "krell_rt_run_entry", &[ptr], None)?,
         call_enter_named: mk(
             module,
-            "kestrel_rt_call_enter_named",
+            "krell_rt_call_enter_named",
             &[ptr, i64t, ptr, i64t, i64t],
             None,
         )?,
-        call_exit: mk(module, "kestrel_rt_call_exit", &[], None)?,
+        call_exit: mk(module, "krell_rt_call_exit", &[], None)?,
         limit_push: mk(
             module,
-            "kestrel_rt_limit_push",
+            "krell_rt_limit_push",
             &[ptr, i64t, i64t, i64t, i64t, i64t],
             None,
         )?,
-        limit_pop: mk(module, "kestrel_rt_limit_pop", &[], None)?,
-        step_check: mk(module, "kestrel_rt_step_check", &[ptr, i64t, i64t], None)?,
+        limit_pop: mk(module, "krell_rt_limit_pop", &[], None)?,
+        step_check: mk(module, "krell_rt_step_check", &[ptr, i64t, i64t], None)?,
         perm_push: mk(
             module,
-            "kestrel_rt_perm_push",
+            "krell_rt_perm_push",
             &[ptr, i64t, i64t, ptr, i64t, i64t, ptr, i64t, i64t],
             None,
         )?,
-        perm_pop: mk(module, "kestrel_rt_perm_pop", &[], None)?,
+        perm_pop: mk(module, "krell_rt_perm_pop", &[], None)?,
         array_get: mk(
             module,
-            "kestrel_rt_array_get",
+            "krell_rt_array_get",
             &[i64t, i64t, i64t, ptr, i64t, i64t],
             Some(i64t),
         )?,
         array_set: mk(
             module,
-            "kestrel_rt_array_set",
+            "krell_rt_array_set",
             &[i64t, i64t, i64t, i64t, ptr, i64t, i64t],
             None,
         )?,
-        map_new: mk(module, "kestrel_rt_map_new", &[i64t, i64t], Some(i64t))?,
+        map_new: mk(module, "krell_rt_map_new", &[i64t, i64t], Some(i64t))?,
         map_set_init: mk(
             module,
-            "kestrel_rt_map_set_init",
+            "krell_rt_map_set_init",
             &[i64t, i64t, i64t, i64t, i64t],
             None,
         )?,
         map_set: mk(
             module,
-            "kestrel_rt_map_set",
+            "krell_rt_map_set",
             &[i64t, i64t, i64t, i64t, i64t],
             None,
         )?,
         map_get: mk(
             module,
-            "kestrel_rt_map_get",
+            "krell_rt_map_get",
             &[i64t, i64t, i64t, i64t, ptr],
             Some(i64t),
         )?,
-        map_has: mk(
-            module,
-            "kestrel_rt_map_has",
-            &[i64t, i64t, i64t],
-            Some(i64t),
-        )?,
+        map_has: mk(module, "krell_rt_map_has", &[i64t, i64t, i64t], Some(i64t))?,
         map_remove: mk(
             module,
-            "kestrel_rt_map_remove",
+            "krell_rt_map_remove",
             &[i64t, i64t, i64t, i64t],
             Some(i64t),
         )?,
-        map_len: mk(module, "kestrel_rt_map_len", &[i64t], Some(i64t))?,
-        map_keys: mk(module, "kestrel_rt_map_keys", &[i64t], Some(i64t))?,
-        panic_div_zero: mk(
-            module,
-            "kestrel_rt_panic_div_zero",
-            &[ptr, i64t, i64t],
-            None,
-        )?,
-        panic_overflow: mk(
-            module,
-            "kestrel_rt_panic_overflow",
-            &[ptr, i64t, i64t],
-            None,
-        )?,
-        panic_error: mk(module, "kestrel_rt_panic_error", &[i64t], None)?,
-        say_int: mk(module, "kestrel_rt_say_int", &[i64t], None)?,
-        say_float: mk(module, "kestrel_rt_say_float", &[types::F64], None)?,
-        say_bool: mk(module, "kestrel_rt_say_bool", &[i64t], None)?,
-        say_string: mk(module, "kestrel_rt_say_string", &[i64t], None)?,
-        say_heap: mk(module, "kestrel_rt_say_heap", &[i64t], None)?,
+        map_len: mk(module, "krell_rt_map_len", &[i64t], Some(i64t))?,
+        map_keys: mk(module, "krell_rt_map_keys", &[i64t], Some(i64t))?,
+        panic_div_zero: mk(module, "krell_rt_panic_div_zero", &[ptr, i64t, i64t], None)?,
+        panic_overflow: mk(module, "krell_rt_panic_overflow", &[ptr, i64t, i64t], None)?,
+        panic_error: mk(module, "krell_rt_panic_error", &[i64t], None)?,
+        say_int: mk(module, "krell_rt_say_int", &[i64t], None)?,
+        say_float: mk(module, "krell_rt_say_float", &[types::F64], None)?,
+        say_bool: mk(module, "krell_rt_say_bool", &[i64t], None)?,
+        say_string: mk(module, "krell_rt_say_string", &[i64t], None)?,
+        say_heap: mk(module, "krell_rt_say_heap", &[i64t], None)?,
     })
 }
 
@@ -787,8 +742,8 @@ fn define_crt_entry(
     let mut sig = module.make_signature();
     sig.call_conv = CallConv::WindowsFastcall;
     let crt_id = module
-        .declare_function("kestrel_main_crt", Linkage::Export, &sig)
-        .map_err(|e| format!("declare kestrel_main_crt: {e}"))?;
+        .declare_function("krell_main_crt", Linkage::Export, &sig)
+        .map_err(|e| format!("declare krell_main_crt: {e}"))?;
 
     let mut ctx = module.make_context();
     ctx.func.signature = sig;
@@ -808,7 +763,7 @@ fn define_crt_entry(
 
     module
         .define_function(crt_id, &mut ctx)
-        .map_err(|e| format!("define kestrel_main_crt: {e}"))?;
+        .map_err(|e| format!("define krell_main_crt: {e}"))?;
     module.clear_context(&mut ctx);
     Ok(())
 }
@@ -965,7 +920,7 @@ fn define_function(
     {
         let mut dd = DataDescription::new();
         dd.define(f.name.as_bytes().to_vec().into_boxed_slice());
-        let sym = format!("__kestrel_trace_fn_{}", f.name);
+        let sym = format!("__krell_trace_fn_{}", f.name);
         let name_id = module
             .declare_data(&sym, Linkage::Local, false, false)
             .map_err(|e| format!("declare trace fn data {sym}: {e}"))?;
@@ -989,7 +944,7 @@ fn define_function(
     if let Some(lim) = f.limit {
         let mut dd = DataDescription::new();
         dd.define(f.name.as_bytes().to_vec().into_boxed_slice());
-        let sym = format!("__kestrel_fn_name_{}", f.name);
+        let sym = format!("__krell_fn_name_{}", f.name);
         let name_id = module
             .declare_data(&sym, Linkage::Local, false, false)
             .map_err(|e| format!("declare fn name data {sym}: {e}"))?;
@@ -1039,7 +994,7 @@ fn define_function(
             Ok((p, l))
         };
         let (nptr, nlen) = mk_str(
-            &format!("__kestrel_perm_fn_{}", f.name),
+            &format!("__krell_perm_fn_{}", f.name),
             &f.name,
             &mut builder,
         )?;
@@ -1055,7 +1010,7 @@ fn define_function(
                 builder.ins().iconst(types::I64, 0),
             ),
             ir::FsPerm::Prefix(pre) => {
-                let (p, l) = mk_str(&format!("__kestrel_perm_r_{}", f.name), pre, &mut builder)?;
+                let (p, l) = mk_str(&format!("__krell_perm_r_{}", f.name), pre, &mut builder)?;
                 (builder.ins().iconst(types::I64, 2), p, l)
             }
         };
@@ -1071,7 +1026,7 @@ fn define_function(
                 builder.ins().iconst(types::I64, 0),
             ),
             ir::FsPerm::Prefix(pre) => {
-                let (p, l) = mk_str(&format!("__kestrel_perm_w_{}", f.name), pre, &mut builder)?;
+                let (p, l) = mk_str(&format!("__krell_perm_w_{}", f.name), pre, &mut builder)?;
                 (builder.ins().iconst(types::I64, 2), p, l)
             }
         };
@@ -2773,7 +2728,7 @@ mod tests {
         ];
         let lines = vec![1; instrs.len()];
         let prog = Program {
-            source_file: "verify.ks".to_string(),
+            source_file: "verify.krl".to_string(),
             string_table: vec!["box".to_string()],
             structs,
             has_limits: false,
@@ -2808,7 +2763,7 @@ mod tests {
             Instr::ReturnVoid,
         ];
         let prog = Program {
-            source_file: "rem.ks".to_string(),
+            source_file: "rem.krl".to_string(),
             string_table: vec![],
             structs: vec![],
             has_limits: false,

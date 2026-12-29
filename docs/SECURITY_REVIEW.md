@@ -1,4 +1,4 @@
-# Kestrel Security & Hardening Review
+# Krell Security & Hardening Review
 
 Date: 2026-12-29
 
@@ -16,7 +16,7 @@ Date: 2026-12-29
 - **Fixes:**
   - Moved active permission frames to `thread_local!` `THREAD_PERMS: RefCell<Vec<PermFrame>>` with an unpoppable `THREAD_PERM_FLOOR`.
   - Moved active `@limit` frames to `thread_local!` `THREAD_CONTRACTS: RefCell<Vec<Arc<Mutex<ContractFrame>>>>` with an unpoppable `THREAD_CONTRACT_FLOOR`.
-  - `kestrel_rt_spawn()` snapshots and installs the caller's active `THREAD_PERMS` and **clones the `Arc` pointers** of `THREAD_CONTRACTS` (sharing the **exact same** remaining memory & step budgets across parent, child, and grandchild — spawning 1 or 100 threads cannot multiply budget!).
+  - `krell_rt_spawn()` snapshots and installs the caller's active `THREAD_PERMS` and **clones the `Arc` pointers** of `THREAD_CONTRACTS` (sharing the **exact same** remaining memory & step budgets across parent, child, and grandchild — spawning 1 or 100 threads cannot multiply budget!).
   - Verified by `sec_thread_inherits_allow_and_cannot_escape` and `sec_limit_per_thread_tree_1_100_nested_and_isolation` (1-thread escape, 100-thread escape, nested spawns, parent returning before child finishes, and unrelated-thread isolation).
 
 ### 2. Path Permission Hardening (`@allow(fs.read / fs.write)`)
@@ -29,7 +29,7 @@ Date: 2026-12-29
 ### 3. Shared Memory, Threads & `collect_cycles()`
 - `GLOBAL_STORE` (`OnceLock<Mutex<Store>>`) serializes all heap allocation, refcount updates, and `collect_cycles()` across threads.
 - `CALL_DEPTH` and `CALL_STACK` remain `thread_local!` so each thread maintains its own independent call depth guard and stack trace.
-- Verified by `sec_collect_cycles_concurrent_with_threads` (4 concurrent worker threads allocating/releasing while the main thread repeatedly calls `kestrel_rt_collect_cycles()`, ending at `live_count == 0`).
+- Verified by `sec_collect_cycles_concurrent_with_threads` (4 concurrent worker threads allocating/releasing while the main thread repeatedly calls `krell_rt_collect_cycles()`, ending at `live_count == 0`).
 
 ### 4. HTTPS / TLS Certificate Validation
 - On `windows-msvc`, Linux, and macOS, `ureq v2.12.1` uses `native-tls` (Windows SChannel) with strict certificate verification enabled by default.
@@ -37,7 +37,7 @@ Date: 2026-12-29
 
 ### 5. Supply Chain, Licenses & DLL Audit
 - Added 23 verified upstream license files in `LICENSES/` covering `ureq`, `native-tls`, `schannel`, `memchr`, `url`, `idna`, `base64`, `log`, `once_cell`, `smallvec`, `stable_deref_trait`, and ICU4X (`Unicode-3.0`).
-- Updated `packaging/windows/MANIFEST.md` with the complete `cargo tree` inventory of crates linked into `kestrel_runtime.dll`.
+- Updated `packaging/windows/MANIFEST.md` with the complete `cargo tree` inventory of crates linked into `krell_runtime.dll`.
 - `.github/workflows/ci.yml` fails CI if any file in `LICENSES/` is missing from the release zip, and audits `dumpbin /dependents` against the Windows system DLL allowlist.
 
 ## Known Limits (Honest Disclosures)

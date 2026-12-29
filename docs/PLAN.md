@@ -1,4 +1,4 @@
-# Kestrel — Build Plan
+# Krell — Build Plan
 
 ## Working rules (apply to all milestones)
 
@@ -8,7 +8,7 @@
 3. No stubs, no `unwrap()` on user input; the compiler must never panic on
    bad code. Errors use file, line, caret, plain-English reason, suggested
    fix; `--json` for machine-readable output.
-4. All files live inside `E:\project\kestrel`.
+4. All files live inside `E:\project\krell`.
 5. No green/cyberpunk styling for any future UI (Apple-style, flat).
 6. Commit after each step (git repo initialized at the project root).
 7. Never delete a test without asking first. Ask before installing anything.
@@ -18,20 +18,20 @@
 ### Milestone 1 — pipeline + hello world (done)
 
 - [x] Toolchain ready: cargo/rustc on PATH; MSVC Build Tools (cl.exe/link.exe).
-- [x] Workspace `E:\project\kestrel` with crates: `lexer`, `parser`, `types`, `ir`, `codegen`, `runtime`, `cli`.
+- [x] Workspace `E:\project\krell` with crates: `lexer`, `parser`, `types`, `ir`, `codegen`, `runtime`, `cli`.
 - [x] `lexer`: `logos`-based tokenizer, positions, comments, string escapes.
 - [x] `parser`: recursive descent + Pratt expression parsing; AST with `Span`.
 - [x] `types`: type checker (int/float/bool/string, let/var, block scoping, if/else, while, functions, inference, spanned diagnostics).
 - [x] `ir`: linear stack-based IR with string folding and block scoping.
-- [x] `codegen`: Cranelift (`cranelift-object`) → COFF object; native `i64`/`f64`/`i64` for primitives; refcounted string calls; exports `kestrel_entry`.
+- [x] `codegen`: Cranelift (`cranelift-object`) → COFF object; native `i64`/`f64`/`i64` for primitives; refcounted string calls; exports `krell_entry`.
 - [x] `runtime`: staticlib with refcounted string store, `concat`, `str_eq`, `say_*`.
 - [x] `cli`: clap-based `new`, `check [--json]`, `build`, `run`; friendly error rendering honoring `NO_COLOR`.
-- [x] `examples/hello.ks`; `kestrel run examples/hello.ks` prints `Hello, Jojin` and `5`.
+- [x] `examples/hello.krl`; `krell run examples/hello.krl` prints `Hello, Jojin` and `5`.
 - [x] End-to-end tests: hello, recursion (fib), float math, 10M loop + string concat, dead-string no-growth, string UAF cases.
 
 ### Milestone 2 — structs and arrays (done)
 
-Scope: **structs and arrays only**. All 7 crates implemented, tested, and verified with `KESTREL_CHECK_LEAKS=1`.
+Scope: **structs and arrays only**. All 7 crates implemented, tested, and verified with `KRELL_CHECK_LEAKS=1`.
 
 Design details live in `spec/grammar.md`. Build order:
 
@@ -72,24 +72,24 @@ Design details live in `spec/grammar.md`. Build order:
 
 5. **`runtime`**
    - [x] Unify `Store` to hold `HeapObj::Str(String)`, `HeapObj::Array { elem_kind, items }`, and `HeapObj::Struct { struct_id, fields }` with one handle space (handle `0` reserved as null) and one free-list.
-   - [x] Add generic `kestrel_rt_retain(h)` / `kestrel_rt_release(h)` with **iterative** release (explicit work stack `Vec<i64>`, no recursion) for arrays and structs.
+   - [x] Add generic `krell_rt_retain(h)` / `krell_rt_release(h)` with **iterative** release (explicit work stack `Vec<i64>`, no recursion) for arrays and structs.
    - [x] Store `StructMeta` (type name, field names, `ValKind`s) and `ValKind` on arrays so `say()` formats structs/arrays cleanly (cycle-safe with `<cycle>`).
-   - [x] Add `kestrel_rt_array_new`, `kestrel_rt_array_push_init`, `kestrel_rt_array_push`, `kestrel_rt_array_len`, `kestrel_rt_array_get`, `kestrel_rt_array_set`.
-   - [x] Add `kestrel_rt_struct_new`, `kestrel_rt_struct_init_field`, `kestrel_rt_struct_get`, `kestrel_rt_struct_set`.
-   - [x] Add `kestrel_rt_panic_div_zero`, `kestrel_rt_panic_overflow`, and `kestrel_rt_panic_oob` printing friendly stderr message with file:line and calling `std::process::exit(1)`.
+   - [x] Add `krell_rt_array_new`, `krell_rt_array_push_init`, `krell_rt_array_push`, `krell_rt_array_len`, `krell_rt_array_get`, `krell_rt_array_set`.
+   - [x] Add `krell_rt_struct_new`, `krell_rt_struct_init_field`, `krell_rt_struct_get`, `krell_rt_struct_set`.
+   - [x] Add `krell_rt_panic_div_zero`, `krell_rt_panic_overflow`, and `krell_rt_panic_oob` printing friendly stderr message with file:line and calling `std::process::exit(1)`.
    - [x] Runtime unit tests: refcount aliasing, iterative release of a **100,000-deep chain**, `say()` formatting on structs/arrays/cycles, ID reuse, self-assign safety.
 
 6. **`codegen`**
-   - [x] Embed `program.source_file` as a local data symbol (`__kestrel_src_file`).
+   - [x] Embed `program.source_file` as a local data symbol (`__krell_src_file`).
    - [x] Declare new runtime externs and pass `(file_ptr, file_len, line)` where runtime errors can happen.
-   - [x] Emit checked `BinOp::Div` / `BinOp::Rem` (int `rhs == 0`, float `rhs == 0.0`, and `i64::MIN / -1` / `% -1` trap guard) calling `kestrel_rt_panic_div_zero` / `kestrel_rt_panic_overflow`.
+   - [x] Emit checked `BinOp::Div` / `BinOp::Rem` (int `rhs == 0`, float `rhs == 0.0`, and `i64::MIN / -1` / `% -1` trap guard) calling `krell_rt_panic_div_zero` / `krell_rt_panic_overflow`.
    - [x] Lower struct/array IR instructions with retain-on-read, release-old-on-write, release-on-Pop, release-on-Return/ReturnVoid.
    - [x] Pass `source_file` from `cli` into `ir::lower_with_file`.
 
 7. **`cli` & end-to-end verification**
    - [x] Pass input filename to `ir::lower_with_file`.
    - [x] Add E2E tests (structs, nested arrays, array of structs, `push`, `len`, `for-in`, early return, aliasing, self-assign, OOB, div/mod zero, float div zero, `i64::MIN / -1`).
-   - [x] Add `examples/structs.ks` and `examples/arrays.ks`.
+   - [x] Add `examples/structs.krl` and `examples/arrays.krl`.
    - [x] Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all`, update `AGENTS.md`, `README.md`, commit, and push.
 
 ### Milestone 3 — errors, then maps, then imports
@@ -106,9 +106,9 @@ Work order: **1. Error handling → 2. Maps → 3. Modules/imports** (finish and
 - [ ] `parser`: add `TypeName::Fallible(Option<Box<TypeName>>)`, `StmtKind::Fail`, `ExprKind::Try`, `ExprKind::Or`, `ExprKind::Catch`.
 - [ ] `types`: enforce handling of all `T !` / `!` values, `fail`/`try` inside fallible functions only, `string` error payload, exiting `catch` block, `main() -> !`.
 - [ ] `ir`: add `FunctionInstr::is_fallible`, `Fail`, `CallFallible` + `err_slot` handling for `try`, short-circuit `or`, and `catch`.
-- [ ] `runtime`: add `kestrel_rt_panic_error(err_handle: i64) -> !`.
-- [ ] `codegen`: hidden `err_out: *mut i64` param on fallible functions, `kestrel_entry` support for `main() -> !`, `try`/`or`/`catch` lowering with full heap cleanup.
-- [ ] E2E tests (with `KESTREL_CHECK_LEAKS=1` + green MSVC CI).
+- [ ] `runtime`: add `krell_rt_panic_error(err_handle: i64) -> !`.
+- [ ] `codegen`: hidden `err_out: *mut i64` param on fallible functions, `krell_entry` support for `main() -> !`, `try`/`or`/`catch` lowering with full heap cleanup.
+- [ ] E2E tests (with `KRELL_CHECK_LEAKS=1` + green MSVC CI).
 
 #### Stage 3.2 — Maps (`map[K, V]`) — after 3.1 is complete
 - `m[k]` uses the same `err_out: *mut i64` convention (zero heap allocation on hit).
@@ -123,7 +123,7 @@ Work order: **1. Error handling → 2. Maps → 3. Modules/imports** (finish and
 - [x] Stage 4.2: Math & conversions (`abs`, `min`, `max`, `floor`, `ceil`, `round`, `pow`, `sqrt`, `to_float`, fallible `to_int`).
 - [x] Stage 4.3: File I/O & keyboard input (`read_file`, `write_file`, `append_file`, `file_exists`, `input`).
 - [x] Stage 4.4: JSON via `serde_json` (opaque `json` type, deep-copy `json_set`/`json_push`, `MAX_JSON_DEPTH = 128`).
-- [x] Standalone Windows packaging (`lld-link.exe` + `kestrel_runtime.dll`, zero non-Windows DLL dependencies) — `v0.1.0` and `v0.1.1` pre-releases.
+- [x] Standalone Windows packaging (`lld-link.exe` + `krell_runtime.dll`, zero non-Windows DLL dependencies) — `v0.1.0` and `v0.1.1` pre-releases.
 
 ### Milestone 5 — Resource Contracts (**design only, awaiting approval**)
 
@@ -152,16 +152,16 @@ Full design lives in `spec/grammar.md` (Section 10). No compiler code yet.
 
 ### Milestone 6 — Memory & Visibility (done)
 - [x] `pub fun` / `pub struct` module visibility (`lexer`, `parser`, `cli/src/modules.rs`; backwards-compatible when a module uses no `pub`).
-- [x] Iterative `collect_cycles() -> int` root-counting + mark-sweep cycle collector (`runtime`, `types`, `ir`, `codegen`, `cli/src/modules.rs`), verified freeing unreachable `struct Node { children: [Node] }` cycles with `KESTREL_CHECK_LEAKS=1`.
+- [x] Iterative `collect_cycles() -> int` root-counting + mark-sweep cycle collector (`runtime`, `types`, `ir`, `codegen`, `cli/src/modules.rs`), verified freeing unreachable `struct Node { children: [Node] }` cycles with `KRELL_CHECK_LEAKS=1`.
 
 ### Milestone 7 — Standard Library & Networking (done)
 - [x] Stage 7.1: `args()`, `env(name) -> string !`, `time_ms() -> int`, `sleep(ms)`, `list_dir(path) -> [string] !`, `make_dir(path) -> !`, `delete_file(path) -> !` (pure Rust `std`, enforcing `@allow(fs.read / fs.write)`).
 - [x] Stage 7.2: `http_get(url) -> string !` and `http_post(url, body) -> string !` over `std::net::TcpStream` (`http://` only, zero new dependencies), actively enforcing `@allow(net: true / false)`.
 
 ### Milestone 8 — Tooling & DX (done)
-- [x] `kestrel fmt [--check] <file>`: deterministic source formatter (4-space indent, LF newlines, comment/string-safe, idempotent; unit + E2E tests).
-- [x] Zero-allocation runtime stack traces on errors (`kestrel_rt_call_enter_named`).
-- [x] Minimal stdio LSP server (`kestrel lsp`) publishing live `textDocument/publishDiagnostics` (unit + stdio E2E tests).
+- [x] `krell fmt [--check] <file>`: deterministic source formatter (4-space indent, LF newlines, comment/string-safe, idempotent; unit + E2E tests).
+- [x] Zero-allocation runtime stack traces on errors (`krell_rt_call_enter_named`).
+- [x] Minimal stdio LSP server (`krell lsp`) publishing live `textDocument/publishDiagnostics` (unit + stdio E2E tests).
 
 ### Later (only on request)
 

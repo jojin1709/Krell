@@ -30,12 +30,12 @@ jobs:
       - name: Run examples with leak check & peak memory report
         shell: pwsh
         env:
-          KESTREL_CHECK_LEAKS: "1"
-          KESTREL_REPORT_PEAK_MEM: "1"
+          KRELL_CHECK_LEAKS: "1"
+          KRELL_REPORT_PEAK_MEM: "1"
         run: |
-          cargo run -p cli -- run examples/hello.ks
-          cargo run -p cli -- run examples/structs.ks
-          cargo run -p cli -- run examples/arrays.ks
+          cargo run -p cli -- run examples/hello.krl
+          cargo run -p cli -- run examples/structs.krl
+          cargo run -p cli -- run examples/arrays.krl
 
   package-windows:
     runs-on: windows-latest
@@ -57,40 +57,40 @@ jobs:
         shell: pwsh
         run: |
           $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/clang+llvm-19.1.7-x86_64-pc-windows-msvc.tar.xz"
-          New-Item -ItemType Directory -Force -Path dist/kestrel/tools, dist/kestrel/lib, _llvm | Out-Null
+          New-Item -ItemType Directory -Force -Path dist/krell/tools, dist/krell/lib, _llvm | Out-Null
           curl.exe -fsSL $url -o _llvm/llvm.tar.xz
           tar.exe -xf _llvm/llvm.tar.xz -C _llvm --strip-components=2 "clang+llvm-19.1.7-x86_64-pc-windows-msvc/bin/lld-link.exe"
-          Copy-Item _llvm/lld-link.exe dist/kestrel/tools/lld-link.exe -Force
+          Copy-Item _llvm/lld-link.exe dist/krell/tools/lld-link.exe -Force
           Remove-Item -Recurse -Force _llvm
 
       - name: Assemble v0.1.0 release zip and SHA-256 checksum
         shell: pwsh
         run: |
-          Copy-Item target/release/cli.exe dist/kestrel/kestrel.exe -Force
-          Copy-Item target/release/kestrel_runtime.dll dist/kestrel/lib/kestrel_runtime.dll -Force
-          Copy-Item target/release/kestrel_runtime.dll.lib dist/kestrel/lib/kestrel_runtime.dll.lib -Force
-          Copy-Item -Recurse LICENSES dist/kestrel/LICENSES
-          Copy-Item -Recurse examples dist/kestrel/examples
-          Get-ChildItem -Path dist/kestrel/examples -Recurse -Include *.exe, *.obj | Remove-Item -Force
-          Copy-Item LICENSE-MIT dist/kestrel/LICENSE-MIT -Force
-          Copy-Item LICENSE-APACHE dist/kestrel/LICENSE-APACHE -Force
-          Copy-Item LICENSE dist/kestrel/LICENSE -Force
-          Copy-Item INSTALL.md dist/kestrel/INSTALL.md -Force
-          Copy-Item CHANGELOG.md dist/kestrel/CHANGELOG.md -Force
-          Copy-Item packaging/windows/MANIFEST.md dist/kestrel/MANIFEST.md -Force
-          Copy-Item README.md dist/kestrel/README.md -Force
+          Copy-Item target/release/cli.exe dist/krell/krell.exe -Force
+          Copy-Item target/release/krell_runtime.dll dist/krell/lib/krell_runtime.dll -Force
+          Copy-Item target/release/krell_runtime.dll.lib dist/krell/lib/krell_runtime.dll.lib -Force
+          Copy-Item -Recurse LICENSES dist/krell/LICENSES
+          Copy-Item -Recurse examples dist/krell/examples
+          Get-ChildItem -Path dist/krell/examples -Recurse -Include *.exe, *.obj | Remove-Item -Force
+          Copy-Item LICENSE-MIT dist/krell/LICENSE-MIT -Force
+          Copy-Item LICENSE-APACHE dist/krell/LICENSE-APACHE -Force
+          Copy-Item LICENSE dist/krell/LICENSE -Force
+          Copy-Item INSTALL.md dist/krell/INSTALL.md -Force
+          Copy-Item CHANGELOG.md dist/krell/CHANGELOG.md -Force
+          Copy-Item packaging/windows/MANIFEST.md dist/krell/MANIFEST.md -Force
+          Copy-Item README.md dist/krell/README.md -Force
 
-          Compress-Archive -Path dist/kestrel/* -DestinationPath kestrel-windows-x86_64.zip -Force
-          $hash = (Get-FileHash kestrel-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  kestrel-windows-x86_64.zip" | Set-Content -Path kestrel-windows-x86_64.zip.sha256 -Encoding ascii
+          Compress-Archive -Path dist/krell/* -DestinationPath krell-windows-x86_64.zip -Force
+          $hash = (Get-FileHash krell-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  krell-windows-x86_64.zip" | Set-Content -Path krell-windows-x86_64.zip.sha256 -Encoding ascii
 
           Write-Host "=== Artifact ==="
-          Get-Item kestrel-windows-x86_64.zip | Select-Object Name, Length
-          Get-Content kestrel-windows-x86_64.zip.sha256
+          Get-Item krell-windows-x86_64.zip | Select-Object Name, Length
+          Get-Content krell-windows-x86_64.zip.sha256
 
           Write-Host "=== Zip contents ==="
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path kestrel-windows-x86_64.zip).Path)
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path krell-windows-x86_64.zip).Path)
           $entryNames = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
           $entryNames | Sort-Object | ForEach-Object {
             $e = $zip.Entries | Where-Object { ($_.FullName -replace '\\', '/') -eq $_ } | Select-Object -First 1
@@ -110,10 +110,10 @@ jobs:
       - name: Upload release zip & checksum artifact (no GitHub Release published)
         uses: actions/upload-artifact@v4
         with:
-          name: kestrel-windows-x86_64
+          name: krell-windows-x86_64
           path: |
-            kestrel-windows-x86_64.zip
-            kestrel-windows-x86_64.zip.sha256
+            krell-windows-x86_64.zip
+            krell-windows-x86_64.zip.sha256
 
   test-release-zip:
     needs: package-windows
@@ -122,18 +122,18 @@ jobs:
       - name: Download release zip artifact
         uses: actions/download-artifact@v4
         with:
-          name: kestrel-windows-x86_64
+          name: krell-windows-x86_64
           path: _dist
 
       - name: Verify SHA-256, run examples on clean PATH, and check DLL dependents
         shell: pwsh
         env:
-          KESTREL_CHECK_LEAKS: "1"
+          KRELL_CHECK_LEAKS: "1"
         run: |
           # Verify SHA-256 checksum
-          $expectedLine = (Get-Content _dist/kestrel-windows-x86_64.zip.sha256).Trim()
+          $expectedLine = (Get-Content _dist/krell-windows-x86_64.zip.sha256).Trim()
           $expectedHash = ($expectedLine -split '\s+')[0].ToLower()
-          $actualHash = (Get-FileHash _dist/kestrel-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          $actualHash = (Get-FileHash _dist/krell-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
           if ($expectedHash -ne $actualHash) {
             throw "SHA-256 mismatch! expected=$expectedHash actual=$actualHash"
           }
@@ -146,7 +146,7 @@ jobs:
             throw "Could not locate dumpbin.exe for dependency audit"
           }
 
-          Expand-Archive -Path _dist/kestrel-windows-x86_64.zip -DestinationPath _kestrel -Force
+          Expand-Archive -Path _dist/krell-windows-x86_64.zip -DestinationPath _krell -Force
 
           # Keep only minimal Windows system dirs on PATH (strip Rust, Cargo, MinGW, VS, LLVM).
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
@@ -156,22 +156,22 @@ jobs:
             }
           }
 
-          $kestrel = (Resolve-Path "_kestrel/kestrel.exe").Path
-          $ver1 = & $kestrel --version
-          $ver2 = & $kestrel version
+          $krell = (Resolve-Path "_krell/krell.exe").Path
+          $ver1 = & $krell --version
+          $ver2 = & $krell version
           Write-Host "Version flags: '$ver1' / '$ver2'"
-          if ($ver1 -ne "kestrel 0.4.0" -or $ver2 -ne "kestrel 0.4.0") {
+          if ($ver1 -ne "krell 0.5.0" -or $ver2 -ne "krell 0.5.0") {
             throw "Unexpected version output: '$ver1' / '$ver2'"
           }
 
           $examples = @(
-            "_kestrel/examples/hello.ks",
-            "_kestrel/examples/structs.ks",
-            "_kestrel/examples/arrays.ks",
-            "_kestrel/examples/maps.ks",
-            "_kestrel/examples/modules/main.ks",
-            "_kestrel/examples/todo/main.ks",
-            "_kestrel/examples/config.ks"
+            "_krell/examples/hello.krl",
+            "_krell/examples/structs.krl",
+            "_krell/examples/arrays.krl",
+            "_krell/examples/maps.krl",
+            "_krell/examples/modules/main.krl",
+            "_krell/examples/todo/main.krl",
+            "_krell/examples/config.krl"
           )
           $outDir = "_out"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
@@ -179,18 +179,18 @@ jobs:
           foreach ($ex in $examples) {
             $idx++
             Write-Host "=== run $ex ==="
-            & $kestrel run $ex
-            if ($LASTEXITCODE -ne 0) { throw "kestrel run failed for $ex" }
+            & $krell run $ex
+            if ($LASTEXITCODE -ne 0) { throw "krell run failed for $ex" }
             $exeOut = Join-Path $outDir "ex_$idx.exe"
             Write-Host "=== build $ex -o $exeOut ==="
-            $buildOut = & $kestrel build $ex -o $exeOut
+            $buildOut = & $krell build $ex -o $exeOut
             Write-Host $buildOut
-            if ($LASTEXITCODE -ne 0) { throw "kestrel build failed for $ex" }
-            if (-not ($buildOut -match "Copied kestrel_runtime\.dll")) {
-              throw "Expected kestrel build to report copying kestrel_runtime.dll"
+            if ($LASTEXITCODE -ne 0) { throw "krell build failed for $ex" }
+            if (-not ($buildOut -match "Copied krell_runtime\.dll")) {
+              throw "Expected krell build to report copying krell_runtime.dll"
             }
-            if (-not (Test-Path (Join-Path $outDir "kestrel_runtime.dll"))) {
-              throw "Expected kestrel_runtime.dll next to $exeOut"
+            if (-not (Test-Path (Join-Path $outDir "krell_runtime.dll"))) {
+              throw "Expected krell_runtime.dll next to $exeOut"
             }
             & $exeOut
             if ($LASTEXITCODE -ne 0) { throw "built exe failed for $ex" }
@@ -199,9 +199,9 @@ jobs:
           # Run dumpbin /dependents on all 4 binaries and fail on any non-Windows DLL
           Write-Host "=== dumpbin /dependents audit ==="
           $targets = @(
-            "_kestrel/kestrel.exe",
-            "_kestrel/tools/lld-link.exe",
-            "_kestrel/lib/kestrel_runtime.dll",
+            "_krell/krell.exe",
+            "_krell/tools/lld-link.exe",
+            "_krell/lib/krell_runtime.dll",
             "_out/ex_1.exe"
           )
           $allowedExact = @(
@@ -225,7 +225,7 @@ jobs:
             "powrprof.dll",
             "secur32.dll",
             "shlwapi.dll",
-            "kestrel_runtime.dll"
+            "krell_runtime.dll"
           )
           $bad = @()
           foreach ($t in $targets) {
@@ -254,9 +254,9 @@ jobs:
           Write-Host "dumpbin audit PASSED: zero non-Windows DLL dependencies!"
 
           # Verify deep recursion exits with code 1 and a friendly message (no raw stack overflow).
-          $recFile = Join-Path $outDir "_deep_rec.ks"
+          $recFile = Join-Path $outDir "_deep_rec.krl"
           "fun boom(n: int) -> int {`n    return boom(n + 1) + 1`n}`nfun main() {`n    say(boom(0))`n}`n" | Set-Content -Path $recFile -Encoding ascii
-          $recOut = & $kestrel run $recFile 2>&1
+          $recOut = & $krell run $recFile 2>&1
           $recCode = $LASTEXITCODE
           if ($recCode -ne 1 -or -not ("$recOut" -match "maximum call depth")) {
             throw "Expected friendly call-depth error with exit 1, got exit=$recCode output=$recOut"
@@ -265,8 +265,8 @@ jobs:
 
           # Verify release build refuses to fall back to rustc when bundled tools are missing.
           New-Item -ItemType Directory -Force -Path _broken | Out-Null
-          Copy-Item _kestrel/kestrel.exe _broken/kestrel.exe -Force
-          $brokenOut = & "_broken/kestrel.exe" build _kestrel/examples/hello.ks 2>&1
+          Copy-Item _krell/krell.exe _broken/krell.exe -Force
+          $brokenOut = & "_broken/krell.exe" build _krell/examples/hello.krl 2>&1
           if ($LASTEXITCODE -eq 0) { throw "Expected broken release build to fail without falling back to rustc" }
           Write-Host "Verified no rustc fallback: $brokenOut"
           $global:LASTEXITCODE = 0

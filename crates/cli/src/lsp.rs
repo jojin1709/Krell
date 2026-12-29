@@ -1,14 +1,14 @@
-//! Minimal Language Server Protocol (LSP) server (`kestrel lsp`).
+//! Minimal Language Server Protocol (LSP) server (`krell lsp`).
 //!
 //! Speaks JSON-RPC 2.0 with `Content-Length` framing over stdin/stdout and
-//! publishes live `textDocument/publishDiagnostics` whenever a `.ks` file is
+//! publishes live `textDocument/publishDiagnostics` whenever a `.krl` file is
 //! opened or changed. Zero extra crate dependencies.
 
 use std::io::{self, BufRead, BufReader, Write};
 
 use crate::{check_phase, json_escape, Diag};
 
-/// Check in-memory Kestrel source text and return a single `Diag` on error.
+/// Check in-memory Krell source text and return a single `Diag` on error.
 fn check_source_text(path: &str, source: &str) -> Option<Diag> {
     let tokens = match lexer::lex(source) {
         Ok(t) => t,
@@ -143,7 +143,7 @@ fn format_publish_diagnostics(uri: &str, diag: Option<&Diag>) -> String {
             let col = d.col.saturating_sub(1);
             let msg = format!("{} (hint: {})", d.message, d.help);
             format!(
-                "{{\"range\":{{\"start\":{{\"line\":{line},\"character\":{col}}},\"end\":{{\"line\":{line},\"character\":{}}}}},\"severity\":1,\"source\":\"kestrel\",\"message\":\"{}\"}}",
+                "{{\"range\":{{\"start\":{{\"line\":{line},\"character\":{col}}},\"end\":{{\"line\":{line},\"character\":{}}}}},\"severity\":1,\"source\":\"krell\",\"message\":\"{}\"}}",
                 col + 1,
                 json_escape(&msg)
             )
@@ -166,7 +166,7 @@ pub fn handle_message(msg: &str) -> (Vec<String>, bool) {
             let id = extract_json_id(msg).unwrap_or_else(|| "null".to_string());
             let ver = env!("CARGO_PKG_VERSION");
             replies.push(format!(
-                "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1}},\"serverInfo\":{{\"name\":\"kestrel-lsp\",\"version\":\"{ver}\"}}}}}}"
+                "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1}},\"serverInfo\":{{\"name\":\"krell-lsp\",\"version\":\"{ver}\"}}}}}}"
             ));
         }
         "textDocument/didOpen" | "textDocument/didChange" => {
@@ -223,17 +223,17 @@ mod tests {
         let (init_replies, exit) =
             handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
         assert!(!exit);
-        assert!(init_replies[0].contains("kestrel-lsp"));
+        assert!(init_replies[0].contains("krell-lsp"));
         assert!(init_replies[0].contains("\"textDocumentSync\":1"));
 
         let (bad_replies, _) = handle_message(
-            r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a.ks","text":"fun main() { let x: int = \"oops\" }"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a.krl","text":"fun main() { let x: int = \"oops\" }"}}}"#,
         );
         assert!(bad_replies[0].contains("publishDiagnostics"));
         assert!(bad_replies[0].contains("\"severity\":1"));
 
         let (ok_replies, _) = handle_message(
-            r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a.ks"},"contentChanges":[{"text":"fun main() { say(1) }"}]}}"#,
+            r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a.krl"},"contentChanges":[{"text":"fun main() { say(1) }"}]}}"#,
         );
         assert!(ok_replies[0].contains("\"diagnostics\":[]"));
 

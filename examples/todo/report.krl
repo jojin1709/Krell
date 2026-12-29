@@ -1,5 +1,5 @@
-import "models.ks"
-import "store.ks"
+import "models.krl"
+import "store.krl"
 
 fun print_board(b: models.Board) {
     say("Board:")

@@ -123,9 +123,9 @@
   "Import": {
     "prefix": "import",
     "body": [
-      "import \"${1:module.ks}\""
+      "import \"${1:module.krl}\""
     ],
-    "description": "Import another Kestrel module"
+    "description": "Import another Krell module"
   },
   "Say": {
     "prefix": "say",

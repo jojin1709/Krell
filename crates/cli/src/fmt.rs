@@ -1,4 +1,4 @@
-//! Kestrel source formatter (`kestrel fmt [--check] <file>`).
+//! Krell source formatter (`krell fmt [--check] <file>`).
 //!
 //! Normalizes indentation (4 spaces per brace depth), trims trailing
 //! whitespace, collapses runs of blank lines, and ensures a trailing newline
@@ -53,7 +53,7 @@ fn brace_deltas(line: &str) -> (i32, i32) {
     (leading_close, balance)
 }
 
-/// Format Kestrel source code deterministically (4-space indent, LF newlines,
+/// Format Krell source code deterministically (4-space indent, LF newlines,
 /// single trailing newline).
 pub fn format_source(src: &str) -> String {
     let normalized = src.replace("\r\n", "\n").replace('\r', "\n");

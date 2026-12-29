@@ -1,8 +1,8 @@
 {
-  "name": "kestrel-lang",
-  "displayName": "Kestrel",
-  "description": "Syntax highlighting, snippets, live LSP errors, and Run/Format commands for Kestrel (.ks).",
-  "version": "0.4.0",
+  "name": "krell-lang",
+  "displayName": "Krell",
+  "description": "Syntax highlighting, snippets, live LSP errors, and Run/Format commands for Krell (.krl).",
+  "version": "0.5.0",
   "publisher": "jojin1709",
   "license": "MIT OR Apache-2.0",
   "icon": "icon.png",
@@ -11,59 +11,59 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/jojin1709/kestrel.git"
+    "url": "https://github.com/jojin1709/krell.git"
   },
   "categories": [
     "Programming Languages"
   ],
   "activationEvents": [
-    "onLanguage:kestrel"
+    "onLanguage:krell"
   ],
   "main": "./extension.js",
   "contributes": {
     "languages": [
       {
-        "id": "kestrel",
+        "id": "krell",
         "aliases": [
-          "Kestrel",
-          "kestrel"
+          "Krell",
+          "krell"
         ],
         "extensions": [
-          ".ks"
+          ".krl"
         ],
         "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
       {
-        "language": "kestrel",
-        "scopeName": "source.kestrel",
-        "path": "./syntaxes/kestrel.tmLanguage.json"
+        "language": "krell",
+        "scopeName": "source.krell",
+        "path": "./syntaxes/krell.tmLanguage.json"
       }
     ],
     "snippets": [
       {
-        "language": "kestrel",
-        "path": "./snippets/kestrel.json"
+        "language": "krell",
+        "path": "./snippets/krell.json"
       }
     ],
     "commands": [
       {
-        "command": "kestrel.runFile",
-        "title": "Kestrel: Run File"
+        "command": "krell.runFile",
+        "title": "Krell: Run File"
       },
       {
-        "command": "kestrel.formatFile",
-        "title": "Kestrel: Format File"
+        "command": "krell.formatFile",
+        "title": "Krell: Format File"
       }
     ],
     "configuration": {
-      "title": "Kestrel",
+      "title": "Krell",
       "properties": {
-        "kestrel.path": {
+        "krell.path": {
           "type": "string",
-          "default": "kestrel",
-          "description": "Path to the kestrel executable (for example, C:\\kestrel\\kestrel.exe). Defaults to looking up 'kestrel' on PATH."
+          "default": "krell",
+          "description": "Path to the krell executable (for example, C:\\krell\\krell.exe). Defaults to looking up 'krell' on PATH."
         }
       }
     }

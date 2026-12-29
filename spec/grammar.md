@@ -1,4 +1,4 @@
-# Kestrel Language Specification (Milestone 1 + Milestone 2 + Milestone 3 Design)
+# Krell Language Specification (Milestone 1 + Milestone 2 + Milestone 3 Design)
 
 Status:
 - **Milestone 1** — implemented (lexer, parser, type checker, IR, Cranelift codegen, refcounted string runtime, CLI `new`/`check`/`build`/`run`).
@@ -212,7 +212,7 @@ sides to be int/float (`==`/`!=` also work for `bool` and `string`).
 
 ## 5. Memory ownership model (Milestone 2)
 
-Kestrel uses **no garbage collector**. Value types are handled as follows:
+Krell uses **no garbage collector**. Value types are handled as follows:
 
 - **Primitives (`int`, `float`, `bool`)**: stored directly as native Cranelift
   values (`i64`, `f64`, `i64`) and copied by value.
@@ -225,7 +225,7 @@ Kestrel uses **no garbage collector**. Value types are handled as follows:
 When two variables point to the same array or struct, **both variables share
 the same underlying object** (they do NOT deep-copy):
 
-```kestrel
+```krell
 var a = [1, 2, 3]
 var b = a        // a and b point to the SAME array (refcount = 2)
 b[0] = 99        // mutates the shared array
@@ -234,7 +234,7 @@ say(a[0])        // prints 99
 
 The same rule applies to structs:
 
-```kestrel
+```krell
 var p = Point { x: 1, y: 2 }
 var q = p        // p and q point to the SAME Point (refcount = 2)
 q.x = 10
@@ -328,11 +328,11 @@ at any depth, and `say()` prints readable output for every type.
 
 Every compile error is reported as:
 
-    file.ks:LINE:COL  message
+    file.krl:LINE:COL  message
     <caret line with a caret under the offending token>
 
 followed by a plain-English reason and a suggested fix. `--json` on
-`kestrel check` emits machine-readable errors.
+`krell check` emits machine-readable errors.
 
 ### Runtime errors (Milestone 2)
 
@@ -351,10 +351,10 @@ traps (`SIGFPE` / `STATUS_INTEGER_DIVIDE_BY_ZERO`) or Rust panics:
 When triggered, the runtime prints a friendly message to `stderr` with the
 source file and line number, then exits cleanly with code `1`:
 
-    runtime error at path/to/file.ks:12
+    runtime error at path/to/file.krl:12
       index 5 is out of bounds for array of length 3
 
-    runtime error at path/to/file.ks:7
+    runtime error at path/to/file.krl:7
       division by zero is not allowed
 
 To support this, codegen embeds the source filename as a read-only data symbol
@@ -369,8 +369,8 @@ in `FunctionInstr`).
 
 #### Example code
 
-```kestrel
-// math.ks
+```krell
+// math.krl
 struct Vec2 {
     x: int,
     y: int,
@@ -381,10 +381,10 @@ fun add(a: int, b: int) -> int {
 }
 ```
 
-```kestrel
-// main.ks
-import "math.ks"
-import "utils/strings.ks" as str
+```krell
+// main.krl
+import "math.krl"
+import "utils/strings.krl" as str
 
 fun main() {
     let v = math.Vec2 { x: 2, y: 3 }
@@ -395,7 +395,7 @@ fun main() {
 
 #### Rules
 - Imports appear only at the top of a file and are resolved relative to the **importing file's directory**.
-- Default alias is the file stem (`"math.ks"` → `math`, `"utils/strings.ks"` → `strings`). `as IDENT` overrides the alias.
+- Default alias is the file stem (`"math.krl"` → `math`, `"utils/strings.krl"` → `strings`). `as IDENT` overrides the alias.
 - Module-qualified access: `mod.fn(...)` and `mod.Struct { ... }` / `mod.Struct`.
 - All top-level `fun` and `struct` declarations in an imported file are accessible under its alias (visibility modifiers like `pub` are out of scope for M3).
 - Only the entry file's `main()` runs; imported files may omit `main()` (if present, it is not invoked).
@@ -403,20 +403,20 @@ fun main() {
 
 #### Compile errors
 - **Missing file**: points at the `import` string literal with the resolved path and hint.
-- **Circular import**: DFS `loading_stack` detects cycles and prints the full chain (`a.ks -> b.ks -> a.ks`).
+- **Circular import**: DFS `loading_stack` detects cycles and prints the full chain (`a.krl -> b.krl -> a.krl`).
 - **Duplicate alias or duplicate import** in the same file.
 - **Unknown module alias** or **unknown function/struct** in an imported module.
 
 #### Runtime behaviour & memory ownership
 - Zero runtime import cost: everything is statically resolved and compiled into one native `.exe` with mangled internal names (`__mod<id>_<name>`).
-- Struct metadata for imported structs is registered in `kestrel_entry` alongside entry-file structs.
+- Struct metadata for imported structs is registered in `krell_entry` alongside entry-file structs.
 - Ownership ABI is identical to single-file programs (caller passes owned handles; callee releases locals on return).
 
 #### Tests
 - Basic import, `as` alias, nested subdirectory import, imported struct creation/field mutation.
 - Diamond import (no duplicate symbol/metadata errors).
 - Missing file error, circular import error (`a -> b -> a` and 3-file cycle), duplicate alias error, unknown member error.
-- E2E with `KESTREL_CHECK_LEAKS=1`.
+- E2E with `KRELL_CHECK_LEAKS=1`.
 
 ---
 
@@ -426,7 +426,7 @@ Errors are **visible in function return types** (`T !` or `!` for void-or-error)
 
 #### Example code
 
-```kestrel
+```krell
 fun divide(a: int, b: int) -> int ! {
     if (b == 0) {
         fail "cannot divide by zero"
@@ -483,7 +483,7 @@ fun main() {
 - `catch err { ... }` block that can fall through without exiting (`return`/`fail`/`break`/`continue`).
 
 - **No hidden exceptions** and **no heap allocation on the success path** for fallible results (including future `m[k]` map lookups).
-- `or` does not clash with any existing operator (Kestrel has no `||` operator).
+- `or` does not clash with any existing operator (Krell has no `||` operator).
 - `main` may be declared `fun main() -> !`: if it fails, the runtime prints the error message to `stderr` and exits with code `1`.
 - Ignoring a fallible result (`T !` or `!`) as a bare statement or passing it where `T` is expected is a compile error.
 - `expr or fallback` is **short-circuiting**: `fallback` is evaluated **only** when `expr` fails.
@@ -492,21 +492,21 @@ fun main() {
 - Every fallible function `fun f(...) -> T !` (or `-> !`) receives a hidden last parameter `err_out: *mut i64` pointing to a caller-owned stack slot initialized to `0`.
 - **On success (`Ok`)**: leave `*err_out == 0` and return `T` directly in the normal return register (`rax` for `i64`/handle, `xmm0` for `f64`; void for `-> !`). Zero heap allocation occurs.
 - **On failure (`Err`)**: store the owned error `string` handle into `*err_out` (non-zero handle) and return a dummy `0` (`0.0` for `f64`) that the caller ignores.
-- Future map lookups `m[k]` use the exact same convention (`kestrel_rt_map_get(..., err_out: *mut i64) -> i64`).
+- Future map lookups `m[k]` use the exact same convention (`krell_rt_map_get(..., err_out: *mut i64) -> i64`).
 
 #### Runtime behaviour & memory ownership
 - No `HeapObj::Result` allocation is needed on either path — only the error `string` itself is a normal refcounted handle when an error actually happens.
 - `try`: checks `err_slot != 0`; if set, releases all heap locals in the current function, writes `err_slot` into the caller's `err_out`, and returns immediately.
 - `or`: branches on `err_slot != 0`; on success uses `val` and skips `fallback`; on error releases `err_slot` and evaluates `fallback`.
 - `catch err { ... }`: branches on `err_slot != 0`; on error binds `err` (immutable `string`, owning `err_slot`), runs the exiting handler block, and releases `err` on exit.
-- `main() -> !`: `kestrel_entry` passes a stack `err_slot = 0` to `main`; if `err_slot != 0` on return, calls `kestrel_rt_panic_error(err_slot)` which prints the error to `stderr` and exits with code `1`.
+- `main() -> !`: `krell_entry` passes a stack `err_slot = 0` to `main`; if `err_slot != 0` on return, calls `krell_rt_panic_error(err_slot)` which prints the error to `stderr` and exits with code `1`.
 - `say()` on a fallible type is a compile error (caller must unwrap first).
 
 #### Tests
 - `divide` success/failure via `or` (confirming `fallback` does **not** run on success), `catch`, and `try` propagation across multiple functions.
 - `fun main() -> !` exiting with code `1` and printing the error message to `stderr`.
 - Void-or-error `-> !` functions.
-- Heap value inside `T !` (e.g. `fun load() -> string !`, `-> [int] !`) verifying zero leaks on both `ok` and `err` paths with `KESTREL_CHECK_LEAKS=1`.
+- Heap value inside `T !` (e.g. `fun load() -> string !`, `-> [int] !`) verifying zero leaks on both `ok` and `err` paths with `KRELL_CHECK_LEAKS=1`.
 - Compile errors: unhandled `T !` / `!`, `fail` outside fallible function, `try` outside fallible function, non-string `fail`, mismatched `or` type, falling through `catch`.
 
 ---
@@ -515,7 +515,7 @@ fun main() {
 
 #### Example code
 
-```kestrel
+```krell
 fun main() {
     let scores = { "alice": 10, "bob": 20 }
     scores["carol"] = 30
@@ -585,7 +585,7 @@ fun main() {
 - Nested maps (`map[string, [int]]`, `map[string, Point]`), aliasing, `say()` formatting + cycle detection.
 - Mutating map during `for-in` (snapshot prevents UAF / infinite loop).
 - Compile errors: invalid key types, empty `{}` without type, unhandled `m[k]`, type mismatches.
-- E2E with `KESTREL_CHECK_LEAKS=1` (zero live heap objects at exit).
+- E2E with `KRELL_CHECK_LEAKS=1` (zero live heap objects at exit).
 
 ---
 
@@ -596,7 +596,7 @@ fun main() {
 - **`str(x)` builtin**: converts `int`, `float`, or `bool` to `string`.
 - **`pop(xs)` and `remove_at(xs, i)` builtins**: remove and return an element from `[T]`. `pop()` on an empty array and `remove_at()` out of bounds print a friendly runtime error with file and line and exit `1`.
 - **Void `catch` fallthrough**: for a void fallible call (`-> !`), the `catch err { ... }` block may fall through without `return`/`fail`/`break`/`continue`. Value-returning `catch` blocks (`-> T !`) must still diverge.
-- **CLI**: `kestrel build [-o <path>] <file>` writes the compiled executable to `<path>`.
+- **CLI**: `krell build [-o <path>] <file>` writes the compiled executable to `<path>`.
 
 ---
 
@@ -655,7 +655,7 @@ Size units use binary powers of two (`1KB = 1024`, `1MB = 1_048_576`, `1GB = 1_0
 
 #### Example
 
-```kestrel
+```krell
 @limit(memory: 64MB, steps: 1_000_000)
 fun process(items: [int]) -> int ! {
     var total = 0
@@ -691,7 +691,7 @@ fun main() {
 | Positive constant bounds | Compile time | Values must be compile-time integer/size constants `> 0` that fit in `u64`. Dynamic expressions are rejected. |
 | Function-only placement | Compile time | `@limit` may only decorate a `fun` declaration (not `struct`, statements, or `import`). |
 | Statically obvious nesting conflict | Compile time | If a `@limit` function calls another `@limit` function whose constant bound is **larger** than its own, warn or note that the tighter outer bound always wins at runtime. |
-| Actual memory usage | **Runtime only** | Kestrel cannot statically predict input sizes, loop counts, string lengths, or map growth. |
+| Actual memory usage | **Runtime only** | Krell cannot statically predict input sizes, loop counts, string lengths, or map growth. |
 | Actual step count | **Runtime only** | Determining whether an arbitrary function terminates within `N` steps is undecidable (halting problem). |
 
 ### 10.3 How Memory and Steps Are Counted
@@ -718,11 +718,11 @@ fun main() {
 
 - **For non-fallible functions (`fun f()`)**: the runtime prints a friendly error to `stderr` with the source file, line number, function name, and which limit was exceeded, then exits cleanly with code `1`:
   ```text
-  runtime error at path/to/file.ks:14
+  runtime error at path/to/file.krl:14
     step limit exceeded in 'spin' (limit: 10000 steps)
   ```
   ```text
-  runtime error at path/to/file.ks:22
+  runtime error at path/to/file.krl:22
     memory limit exceeded in 'process' (limit: 64 MB)
   ```
 - **For fallible functions (`fun f() -> T !` or `-> !`)**:
@@ -751,9 +751,9 @@ When a function `outer()` with `@limit(memory: 64MB, steps: 1_000_000)` calls `i
 
 ### 10.7 What We Cannot Prove (Honest Limits)
 
-Kestrel explicitly does **not** guarantee:
+Krell explicitly does **not** guarantee:
 - **Static termination or memory proofs**: `@limit` is a runtime circuit-breaker, not a formal proof. A program can still hit a limit on certain inputs at runtime.
-- **Hard OS RSS caps**: the memory counter tracks Kestrel's own `Store` heap objects (with reasonable size estimates), **not** total process virtual memory, stack frames, `lld`/runtime code pages, or transient Rust library allocations inside `serde_json` or `std::fs`.
+- **Hard OS RSS caps**: the memory counter tracks Krell's own `Store` heap objects (with reasonable size estimates), **not** total process virtual memory, stack frames, `lld`/runtime code pages, or transient Rust library allocations inside `serde_json` or `std::fs`.
 - **Wall-clock time limits**: `steps` counts calls and loop back-edges, not nanoseconds. A single huge `read_file` or `json_parse` call executes inside Rust and is not preempted mid-call.
 - **Multi-threaded isolation**: the runtime is currently single-threaded.
 
@@ -761,7 +761,7 @@ Kestrel explicitly does **not** guarantee:
 
 As a **separate future stage** (not part of Stage 5.1), capability annotations would restrict side effects explicitly on functions:
 
-```kestrel
+```krell
 @allow(fs.read: "data/", net: false)
 fun load_report(name: string) -> string ! {
     return try read_file("data/" + name)
@@ -770,7 +770,7 @@ fun load_report(name: string) -> string ! {
 
 - Default-deny inside annotated scopes: calling `write_file` inside a function marked `@allow(fs.read: "...")` is a **compile error** when statically visible, and a **runtime permission error** for dynamic paths (e.g. rejecting `../` path traversal outside `"data/"`).
 - Nested permission scopes follow the same **tighten-only** rule as `@limit`.
-- Network permissions wait until Kestrel actually has networking APIs in the standard library.
+- Network permissions wait until Krell actually has networking APIs in the standard library.
 - Because `main()` without `@allow` remains unrestricted, existing Milestone 1–4 programs keep working without changes.
 
 ### 10.9 Planned Build Order (when approved)
@@ -781,7 +781,7 @@ fun load_report(name: string) -> string ! {
 4. **`ir`**: carry `LimitContract { max_memory: Option<u64>, max_steps: Option<u64> }` on `FunctionInstr`; emit step-check markers at loop back-edges and call entries (only when program uses `@limit`).
 5. **`runtime`**: thread-local contract stack, byte tracking on `Store` alloc/free, step decrement helper, friendly `stderr` error + exit `1`.
 6. **`codegen`**: push/pop contract frame around `@limit` functions; emit step checks on call entries & loop back-edges when `program.has_limits`.
-7. **`cli` & E2E tests**: step limit exceeded, memory limit exceeded, nested tighten-only limits, unannotated helper inheriting caller's budget, zero-overhead check when unused, and `KESTREL_CHECK_LEAKS=1` verification.
+7. **`cli` & E2E tests**: step limit exceeded, memory limit exceeded, nested tighten-only limits, unannotated helper inheriting caller's budget, zero-overhead check when unused, and `KRELL_CHECK_LEAKS=1` verification.
 
 
 

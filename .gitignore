@@ -3,4 +3,4 @@ Cargo.lock
 
 examples/**/*.exe
 examples/**/*.obj
-examples/__kestrel_shim.rs
+examples/__krell_shim.rs
