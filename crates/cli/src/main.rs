@@ -531,6 +531,10 @@ fn main() {
     for extra in linker_extra_args(cfg!(all(windows, target_env = "gnu"))) {
         cmd.arg("-C").arg(extra);
     }
+    if cfg!(target_os = "linux") {
+        cmd.arg("-C").arg("link-arg=-lssl");
+        cmd.arg("-C").arg("link-arg=-lcrypto");
+    }
 
     let output = cmd
         .output()
