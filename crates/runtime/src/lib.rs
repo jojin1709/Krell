@@ -3448,6 +3448,7 @@ mod tests {
 
     #[test]
     fn string_new_concat_release() {
+        let _g = test_store_guard();
         let a = unsafe { krell_rt_new_string(b"Hello, ".as_ptr() as i64, 7) };
         let b = unsafe { krell_rt_new_string(b"Jojin".as_ptr() as i64, 5) };
         let c = krell_rt_concat(a, b);
@@ -3461,6 +3462,7 @@ mod tests {
 
     #[test]
     fn retain_keeps_string() {
+        let _g = test_store_guard();
         let a = unsafe { krell_rt_new_string(b"hi".as_ptr() as i64, 2) };
         krell_rt_str_retain(a);
         krell_rt_str_release(a);
