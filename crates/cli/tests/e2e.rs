@@ -1972,3 +1972,46 @@ fun main() {
     );
     assert!(out.contains("greet: നമസ്കാരം"), "stdout: {out}");
 }
+
+#[test]
+fn e2e_enums_and_match() {
+    let src = r#"
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+fun describe(c: Color) -> string {
+    match c {
+        Color.Red => return "red"
+        Color.Green => return "green"
+        _ => return "other"
+    }
+}
+
+fun main() {
+    let c = Color.Green
+    say(describe(c))
+    say(describe(Color.Blue))
+    say(c == Color.Green)
+    match 2 {
+        1 => say("one")
+        2 => say("two")
+        _ => say("many")
+    }
+    match "hi" {
+        "bye" => say("bad")
+        "hi" => say("matched-str")
+        _ => say("none")
+    }
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("green"), "stdout: {out}");
+    assert!(out.contains("other"), "stdout: {out}");
+    assert!(out.contains("true"), "stdout: {out}");
+    assert!(out.contains("two"), "stdout: {out}");
+    assert!(out.contains("matched-str"), "stdout: {out}");
+}

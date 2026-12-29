@@ -30,6 +30,10 @@ enum RawToken {
     KwIn,
     #[token("struct")]
     KwStruct,
+    #[token("enum")]
+    KwEnum,
+    #[token("match")]
+    KwMatch,
     #[token("return")]
     KwReturn,
     #[token("break")]
@@ -63,6 +67,8 @@ enum RawToken {
 
     #[token("->")]
     Arrow,
+    #[token("=>")]
+    FatArrow,
     #[token("==")]
     EqEq,
     #[token("!=")]
@@ -196,6 +202,8 @@ pub enum TokenKind {
     KwFor,
     KwIn,
     KwStruct,
+    KwEnum,
+    KwMatch,
     KwReturn,
     KwBreak,
     KwContinue,
@@ -218,6 +226,7 @@ pub enum TokenKind {
     Percent,
     Assign,
     Arrow,
+    FatArrow,
     EqEq,
     NotEq,
     Lt,
@@ -278,6 +287,8 @@ fn to_kind(raw: RawToken) -> TokenKind {
         RawToken::KwFor => TokenKind::KwFor,
         RawToken::KwIn => TokenKind::KwIn,
         RawToken::KwStruct => TokenKind::KwStruct,
+        RawToken::KwEnum => TokenKind::KwEnum,
+        RawToken::KwMatch => TokenKind::KwMatch,
         RawToken::KwReturn => TokenKind::KwReturn,
         RawToken::KwBreak => TokenKind::KwBreak,
         RawToken::KwContinue => TokenKind::KwContinue,
@@ -294,6 +305,7 @@ fn to_kind(raw: RawToken) -> TokenKind {
         RawToken::True => TokenKind::True,
         RawToken::False => TokenKind::False,
         RawToken::Arrow => TokenKind::Arrow,
+        RawToken::FatArrow => TokenKind::FatArrow,
         RawToken::EqEq => TokenKind::EqEq,
         RawToken::NotEq => TokenKind::NotEq,
         RawToken::LtEq => TokenKind::LtEq,

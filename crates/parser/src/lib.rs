@@ -52,6 +52,30 @@ pub struct StructDef {
 }
 
 #[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub name: String,
+    pub name_span: Span,
+    pub is_pub: bool,
+    pub variants: Vec<(String, Span)>,
+}
+
+#[derive(Debug, Clone)]
+pub enum MatchPattern {
+    EnumVariant { enum_name: String, variant: String },
+    Int(i64),
+    Str(String),
+    Bool(bool),
+    Wildcard,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: MatchPattern,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
@@ -167,6 +191,10 @@ pub enum StmtKind {
         then: Vec<Stmt>,
         else_branch: Option<Vec<Stmt>>,
     },
+    Match {
+        expr: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
     While {
         cond: Box<Expr>,
         body: Vec<Stmt>,
@@ -226,6 +254,7 @@ pub struct ImportDecl {
 pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
     pub functions: Vec<Function>,
 }
 
@@ -254,6 +283,8 @@ fn kind_name(kind: &TokenKind) -> &'static str {
         TokenKind::KwFor => "keyword 'for'",
         TokenKind::KwIn => "keyword 'in'",
         TokenKind::KwStruct => "keyword 'struct'",
+        TokenKind::KwEnum => "keyword 'enum'",
+        TokenKind::KwMatch => "keyword 'match'",
         TokenKind::KwReturn => "keyword 'return'",
         TokenKind::KwBreak => "keyword 'break'",
         TokenKind::KwContinue => "keyword 'continue'",
@@ -276,6 +307,7 @@ fn kind_name(kind: &TokenKind) -> &'static str {
         TokenKind::Percent => "'%'",
         TokenKind::Assign => "'='",
         TokenKind::Arrow => "'->'",
+        TokenKind::FatArrow => "'=>'",
         TokenKind::EqEq => "'=='",
         TokenKind::NotEq => "'!='",
         TokenKind::Lt => "'<'",
@@ -456,10 +488,11 @@ impl<'a> Parser<'a> {
     fn parse_program(&mut self) -> Result<Program, Diagnostic> {
         let mut imports = Vec::new();
         let mut structs = Vec::new();
+        let mut enums = Vec::new();
         let mut functions = Vec::new();
         while !self.at(&TokenKind::Eof) {
             if self.at(&TokenKind::KwImport) {
-                if !structs.is_empty() || !functions.is_empty() {
+                if !structs.is_empty() || !enums.is_empty() || !functions.is_empty() {
                     return Err(
                         self.err_at("'import' declarations must appear at the top of the file")
                     );
@@ -472,6 +505,10 @@ impl<'a> Parser<'a> {
                     let mut sd = self.parse_struct_def()?;
                     sd.is_pub = true;
                     structs.push(sd);
+                } else if self.at(&TokenKind::KwEnum) {
+                    let mut ed = self.parse_enum_def()?;
+                    ed.is_pub = true;
+                    enums.push(ed);
                 } else if self.at(&TokenKind::KwFun) {
                     let mut f = self.parse_function()?;
                     f.is_pub = true;
@@ -479,12 +516,14 @@ impl<'a> Parser<'a> {
                 } else {
                     return Err(self.err_at_span(
                         pub_sp,
-                        "expected 'fun' or 'struct' after 'pub'",
-                        "Use `pub fun ...` or `pub struct ...` to export a declaration.",
+                        "expected 'fun', 'struct', or 'enum' after 'pub'",
+                        "Use `pub fun ...`, `pub struct ...`, or `pub enum ...` to export a declaration.",
                     ));
                 }
             } else if self.at(&TokenKind::KwStruct) {
                 structs.push(self.parse_struct_def()?);
+            } else if self.at(&TokenKind::KwEnum) {
+                enums.push(self.parse_enum_def()?);
             } else if self.at(&TokenKind::At) {
                 let mut annotations = Vec::new();
                 while self.at(&TokenKind::At) {
@@ -518,7 +557,87 @@ impl<'a> Parser<'a> {
         Ok(Program {
             imports,
             structs,
+            enums,
             functions,
+        })
+    }
+
+    fn parse_enum_def(&mut self) -> Result<EnumDef, Diagnostic> {
+        self.expect(&TokenKind::KwEnum)?;
+        let (name, name_span) = self.expect_ident()?;
+        self.expect(&TokenKind::LBrace)?;
+        let mut variants = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let (vname, vspan) = self.expect_ident()?;
+            variants.push((vname, vspan));
+            self.eat(&TokenKind::Comma);
+        }
+        self.expect(&TokenKind::RBrace)?;
+        Ok(EnumDef {
+            name,
+            name_span,
+            is_pub: false,
+            variants,
+        })
+    }
+
+    fn parse_match_stmt(&mut self, sp: Span) -> Result<Stmt, Diagnostic> {
+        let expr = Box::new(self.parse_expr_no_struct()?);
+        self.expect(&TokenKind::LBrace)?;
+        let mut arms = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let arm_sp = self.peek_span();
+            let pattern = if let Some(TokenKind::Ident(s)) = self.peek().map(|t| t.kind.clone()) {
+                if s == "_" {
+                    self.advance();
+                    MatchPattern::Wildcard
+                } else {
+                    let name = s;
+                    self.advance();
+                    self.expect(&TokenKind::Dot)?;
+                    let (variant, _) = self.expect_ident()?;
+                    MatchPattern::EnumVariant {
+                        enum_name: name,
+                        variant,
+                    }
+                }
+            } else if let Some(TokenKind::Int(n)) = self.peek().map(|t| t.kind.clone()) {
+                self.advance();
+                MatchPattern::Int(n)
+            } else if self.eat(&TokenKind::Minus) {
+                if let Some(TokenKind::Int(n)) = self.peek().map(|t| t.kind.clone()) {
+                    self.advance();
+                    MatchPattern::Int(-n)
+                } else {
+                    return Err(self.err_at("expected integer after '-' in match pattern"));
+                }
+            } else if let Some(TokenKind::Str(s)) = self.peek().map(|t| t.kind.clone()) {
+                self.advance();
+                MatchPattern::Str(s)
+            } else if self.eat(&TokenKind::True) {
+                MatchPattern::Bool(true)
+            } else if self.eat(&TokenKind::False) {
+                MatchPattern::Bool(false)
+            } else {
+                return Err(self.err_at("expected match pattern (Enum.Variant, literal, or '_')"));
+            };
+            self.expect(&TokenKind::FatArrow)?;
+            let body = if self.at(&TokenKind::LBrace) {
+                self.parse_block()?
+            } else {
+                vec![self.parse_stmt()?]
+            };
+            self.eat(&TokenKind::Comma);
+            arms.push(MatchArm {
+                pattern,
+                body,
+                span: arm_sp,
+            });
+        }
+        self.expect(&TokenKind::RBrace)?;
+        Ok(Stmt {
+            kind: StmtKind::Match { expr, arms },
+            span: sp,
         })
     }
 
@@ -767,6 +886,9 @@ impl<'a> Parser<'a> {
                 span: sp,
             });
         }
+        if self.eat(&TokenKind::KwMatch) {
+            return self.parse_match_stmt(sp);
+        }
         if self.eat(&TokenKind::KwIf) {
             let mut branches = Vec::new();
             let cond = Box::new(self.parse_expr_no_struct()?);
@@ -774,6 +896,9 @@ impl<'a> Parser<'a> {
             branches.push((sp, cond, then));
             let mut final_else: Option<Vec<Stmt>> = None;
             while self.eat(&TokenKind::KwElse) {
+                if self.eat(&TokenKind::KwMatch) {
+                    return self.parse_match_stmt(sp);
+                }
                 if self.eat(&TokenKind::KwIf) {
                     let elif_sp = self.peek_span();
                     let elif_cond = Box::new(self.parse_expr_no_struct()?);

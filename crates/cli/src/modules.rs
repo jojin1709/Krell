@@ -108,6 +108,7 @@ impl Loader {
         Ok(Program {
             imports: Vec::new(),
             structs: merged_structs,
+            enums: ast.enums,
             functions: merged_funcs,
         })
     }
@@ -464,6 +465,15 @@ impl Loader {
             StmtKind::Return { expr } => {
                 if let Some(e) = expr {
                     self.rewrite_expr(file, e, self_mod, local_structs, local_funcs, aliases)?;
+                }
+                Ok(())
+            }
+            StmtKind::Match { expr, arms } => {
+                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)?;
+                for arm in arms {
+                    for st in &mut arm.body {
+                        self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                    }
                 }
                 Ok(())
             }

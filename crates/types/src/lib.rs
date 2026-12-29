@@ -14,8 +14,8 @@
 //! The checker never panics; all problems are reported as `Diagnostic` with span and hint.
 
 use parser::{
-    AnnValue, Annotation, BinOp, Expr, ExprKind, Function, Program, Span, Stmt, StmtKind,
-    StructDef, TypeName, UnaryOp,
+    AnnValue, Annotation, BinOp, EnumDef, Expr, ExprKind, Function, MatchPattern, Program, Span,
+    Stmt, StmtKind, StructDef, TypeName, UnaryOp,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -26,6 +26,7 @@ pub enum Type {
     Bool,
     String,
     Struct(String),
+    Enum(String),
     Array(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Json,
@@ -41,6 +42,7 @@ impl Type {
             Type::Bool => "bool".to_string(),
             Type::String => "string".to_string(),
             Type::Struct(name) => name.clone(),
+            Type::Enum(name) => name.clone(),
             Type::Array(inner) => format!("[{}]", inner.display_name()),
             Type::Map(k, v) => format!("map[{}, {}]", k.display_name(), v.display_name()),
             Type::Json => "json".to_string(),
@@ -95,6 +97,8 @@ struct Checker {
     funcs: HashMap<String, Function>,
     struct_defs: Vec<StructDef>,
     structs: HashMap<String, StructInfo>,
+    enum_defs: Vec<EnumDef>,
+    enums: HashMap<String, Vec<String>>,
     loop_depth: usize,
     cur_fn_fallible: bool,
     cur_fn_declared: Option<Type>,
@@ -108,6 +112,8 @@ impl Checker {
             funcs: HashMap::new(),
             struct_defs: program.structs.clone(),
             structs: HashMap::new(),
+            enum_defs: program.enums.clone(),
+            enums: HashMap::new(),
             loop_depth: 0,
             cur_fn_fallible: false,
             cur_fn_declared: None,
@@ -143,11 +149,13 @@ impl Checker {
                     Ok(Type::Json)
                 } else if self.structs.contains_key(name) {
                     Ok(Type::Struct(name.clone()))
+                } else if self.enums.contains_key(name) {
+                    Ok(Type::Enum(name.clone()))
                 } else {
                     Err(diag(
                         span,
                         format!("unknown type '{}'", name),
-                        "Define this struct with `struct Name { ... }` or check the spelling.",
+                        "Define this struct or enum before using it as a type.",
                     ))
                 }
             }
@@ -259,8 +267,42 @@ impl Checker {
         Ok(())
     }
 
+    fn register_enums(&mut self) -> Result<(), Diagnostic> {
+        for ed in &self.enum_defs {
+            if self.enums.contains_key(&ed.name) || self.structs.contains_key(&ed.name) {
+                return Err(diag(
+                    ed.name_span,
+                    format!("type '{}' is already defined", ed.name),
+                    "Give each enum and struct a unique name.",
+                ));
+            }
+            if ed.variants.is_empty() {
+                return Err(diag(
+                    ed.name_span,
+                    format!("enum '{}' must declare at least one variant", ed.name),
+                    "Add a variant inside the braces, e.g. `Red`.",
+                ));
+            }
+            let mut seen = HashSet::new();
+            let mut list = Vec::new();
+            for (vname, vspan) in &ed.variants {
+                if !seen.insert(vname.clone()) {
+                    return Err(diag(
+                        *vspan,
+                        format!("duplicate variant '{}' in enum '{}'", vname, ed.name),
+                        "Give each variant a unique name.",
+                    ));
+                }
+                list.push(vname.clone());
+            }
+            self.enums.insert(ed.name.clone(), list);
+        }
+        Ok(())
+    }
+
     fn check_program(&mut self) -> Result<(), Diagnostic> {
         self.register_structs()?;
+        self.register_enums()?;
         self.register_functions()?;
         let names: Vec<String> = self.funcs.keys().cloned().collect();
         for name in names {
@@ -310,6 +352,14 @@ impl Checker {
                 } if Self::block_always_returns(then) && Self::block_always_returns(else_stmts) => {
                     return true;
                 }
+                StmtKind::Match { arms, .. }
+                    if arms
+                        .iter()
+                        .any(|a| matches!(a.pattern, MatchPattern::Wildcard))
+                        && arms.iter().all(|a| Self::block_always_returns(&a.body)) =>
+                {
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -328,6 +378,14 @@ impl Checker {
                     else_branch: Some(else_stmts),
                     ..
                 } if Self::block_always_exits(then) && Self::block_always_exits(else_stmts) => {
+                    return true;
+                }
+                StmtKind::Match { arms, .. }
+                    if arms
+                        .iter()
+                        .any(|a| matches!(a.pattern, MatchPattern::Wildcard))
+                        && arms.iter().all(|a| Self::block_always_exits(&a.body)) =>
+                {
                     return true;
                 }
                 _ => {}
@@ -774,6 +832,108 @@ impl Checker {
                 }
                 Ok(None)
             }
+            StmtKind::Match { expr, arms } => {
+                let scrut_ty = self.check_expr(expr)?;
+                if !matches!(
+                    scrut_ty,
+                    Type::Enum(_) | Type::Int | Type::String | Type::Bool
+                ) {
+                    return Err(diag(
+                        expr.span,
+                        format!("cannot match on type {}", scrut_ty.display_name()),
+                        "Match works on enums, int, string, and bool values.",
+                    ));
+                }
+                let mut has_wildcard = false;
+                let mut covered_variants = HashSet::new();
+                for arm in arms {
+                    match &arm.pattern {
+                        MatchPattern::Wildcard => {
+                            has_wildcard = true;
+                        }
+                        MatchPattern::EnumVariant { enum_name, variant } => {
+                            let Type::Enum(ref expected_enum) = scrut_ty else {
+                                return Err(diag(
+                                    arm.span,
+                                    format!(
+                                        "enum pattern '{enum_name}.{variant}' does not match type {}",
+                                        scrut_ty.display_name()
+                                    ),
+                                    "Use a pattern matching the matched expression's type.",
+                                ));
+                            };
+                            if enum_name != expected_enum {
+                                return Err(diag(
+                                    arm.span,
+                                    format!(
+                                        "pattern enum '{enum_name}' does not match expected enum '{expected_enum}'"
+                                    ),
+                                    format!("Use `{expected_enum}.<Variant>` here."),
+                                ));
+                            }
+                            let valid = self
+                                .enums
+                                .get(enum_name)
+                                .map(|vs| vs.contains(variant))
+                                .unwrap_or(false);
+                            if !valid {
+                                return Err(diag(
+                                    arm.span,
+                                    format!("enum '{enum_name}' has no variant '{variant}'"),
+                                    "Check the variant name in the enum definition.",
+                                ));
+                            }
+                            if !covered_variants.insert(variant.clone()) {
+                                return Err(diag(
+                                    arm.span,
+                                    format!("duplicate match arm for '{enum_name}.{variant}'"),
+                                    "Remove the duplicate arm.",
+                                ));
+                            }
+                        }
+                        MatchPattern::Int(_) if scrut_ty == Type::Int => {}
+                        MatchPattern::Str(_) if scrut_ty == Type::String => {}
+                        MatchPattern::Bool(_) if scrut_ty == Type::Bool => {}
+                        _ => {
+                            return Err(diag(
+                                arm.span,
+                                format!(
+                                    "match pattern does not match type {}",
+                                    scrut_ty.display_name()
+                                ),
+                                "Use a pattern of the same type or `_` as a wildcard.",
+                            ));
+                        }
+                    }
+                    self.push_scope();
+                    for st in &arm.body {
+                        self.check_stmt(st, ctx)?;
+                    }
+                    self.pop_scope();
+                }
+                if let Type::Enum(ref ename) = scrut_ty {
+                    if !has_wildcard {
+                        if let Some(all_variants) = self.enums.get(ename) {
+                            let missing: Vec<&str> = all_variants
+                                .iter()
+                                .filter(|v| !covered_variants.contains(*v))
+                                .map(String::as_str)
+                                .collect();
+                            if !missing.is_empty() {
+                                return Err(diag(
+                                    s.span,
+                                    format!(
+                                        "non-exhaustive match on '{ename}': missing {}",
+                                        missing.join(", ")
+                                    ),
+                                    "Handle all variants or add a `_ => ...` wildcard arm.",
+                                ));
+                            }
+                        }
+                    }
+                }
+                Ok(None)
+            }
             StmtKind::If {
                 cond,
                 then,
@@ -1085,6 +1245,18 @@ impl Checker {
                 Ok(Type::Array(Box::new(elem_ty)))
             }
             ExprKind::Field { object, name } => {
+                if let ExprKind::Var(enum_name) = &object.kind {
+                    if let Some(variants) = self.enums.get(enum_name) {
+                        if !variants.contains(name) {
+                            return Err(diag(
+                                e.span,
+                                format!("enum '{}' has no variant '{}'", enum_name, name),
+                                "Check the variant name in the enum definition.",
+                            ));
+                        }
+                        return Ok(Type::Enum(enum_name.clone()));
+                    }
+                }
                 let ot = self.check_expr(object)?;
                 let Type::Struct(sname) = ot else {
                     return Err(diag(

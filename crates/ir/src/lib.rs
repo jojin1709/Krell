@@ -371,6 +371,7 @@ struct Lowerer {
     string_index: HashMap<String, usize>,
     structs: Vec<StructLayout>,
     struct_ids: HashMap<String, usize>,
+    enums: HashMap<String, HashMap<String, i64>>,
     scopes: Vec<HashMap<String, usize>>,
     scope_heap_slots: Vec<Vec<usize>>,
     loop_stack: Vec<LoopCtx>,
@@ -395,6 +396,7 @@ impl Lowerer {
             string_index: HashMap::new(),
             structs: Vec::new(),
             struct_ids: HashMap::new(),
+            enums: HashMap::new(),
             scopes: vec![HashMap::new()],
             scope_heap_slots: vec![Vec::new()],
             loop_stack: Vec::new(),
@@ -421,6 +423,9 @@ impl Lowerer {
             TypeName::Named(name) => {
                 if name == "json" {
                     return Ok(ValType::Json);
+                }
+                if self.enums.contains_key(name) {
+                    return Ok(ValType::Int);
                 }
                 let &id = self
                     .struct_ids
@@ -524,7 +529,14 @@ impl Lowerer {
     }
 
     fn lower_program(mut self, program: &AstProgram) -> Result<Program, String> {
-        // Pass 1: register struct IDs and names so self/forward references work.
+        // Pass 1: register struct IDs and enum variant tags.
+        for ed in &program.enums {
+            let mut tags = HashMap::new();
+            for (idx, (vname, _)) in ed.variants.iter().enumerate() {
+                tags.insert(vname.clone(), idx as i64);
+            }
+            self.enums.insert(ed.name.clone(), tags);
+        }
         for sd in &program.structs {
             let id = self.structs.len();
             self.struct_ids.insert(sd.name.clone(), id);
@@ -790,6 +802,83 @@ impl Lowerer {
                 if ty != Some(ValType::Void) {
                     self.emit(Instr::Pop);
                 }
+                Ok(())
+            }
+            StmtKind::Match { expr, arms } => {
+                self.push_scope();
+                let (_, scrut_ty) = self.lower_expr_expect(expr, None)?;
+                let scrut_ty = scrut_ty.unwrap_or(ValType::Int);
+                let is_heap = scrut_ty.is_heap();
+                let tmp_slot = self.fresh_slot(scrut_ty);
+                if is_heap {
+                    if let Some(hs) = self.scope_heap_slots.last_mut() {
+                        hs.push(tmp_slot);
+                    }
+                }
+                self.emit(Instr::SetVar(tmp_slot));
+
+                let mut end_jumps = Vec::new();
+                for arm in arms {
+                    match &arm.pattern {
+                        parser::MatchPattern::Wildcard => {
+                            self.push_scope();
+                            for st in &arm.body {
+                                self.lower_stmt(st)?;
+                            }
+                            self.pop_scope_and_release();
+                            break;
+                        }
+                        pat => {
+                            self.emit(Instr::GetVar(tmp_slot));
+                            match pat {
+                                parser::MatchPattern::EnumVariant { enum_name, variant } => {
+                                    let tag = self
+                                        .enums
+                                        .get(enum_name)
+                                        .and_then(|m| m.get(variant))
+                                        .copied()
+                                        .ok_or_else(|| {
+                                            format!(
+                                                "internal error: unknown enum variant '{enum_name}.{variant}'"
+                                            )
+                                        })?;
+                                    self.emit(Instr::PushInt(tag));
+                                    self.emit(Instr::BinOp(BinOp::Eq));
+                                }
+                                parser::MatchPattern::Int(n) => {
+                                    self.emit(Instr::PushInt(*n));
+                                    self.emit(Instr::BinOp(BinOp::Eq));
+                                }
+                                parser::MatchPattern::Bool(b) => {
+                                    self.emit(Instr::PushBool(*b));
+                                    self.emit(Instr::BinOp(BinOp::Eq));
+                                }
+                                parser::MatchPattern::Str(s) => {
+                                    let sid = self.intern(s);
+                                    self.emit(Instr::PushStr(sid));
+                                    self.emit(Instr::BinOp(BinOp::Eq));
+                                }
+                                parser::MatchPattern::Wildcard => unreachable!(),
+                            }
+                            let skip_arm = self.current();
+                            self.emit(Instr::JumpIfFalse(usize::MAX));
+                            self.push_scope();
+                            for st in &arm.body {
+                                self.lower_stmt(st)?;
+                            }
+                            self.pop_scope_and_release();
+                            end_jumps.push(self.current());
+                            self.emit(Instr::Jump(usize::MAX));
+                            let next = self.current();
+                            self.patch(skip_arm, next);
+                        }
+                    }
+                }
+                let end_target = self.current();
+                for j in end_jumps {
+                    self.patch(j, end_target);
+                }
+                self.pop_scope_and_release();
                 Ok(())
             }
             StmtKind::If {
@@ -1140,6 +1229,15 @@ impl Lowerer {
                 ))
             }
             ExprKind::Field { object, name } => {
+                if let ExprKind::Var(enum_name) = &object.kind {
+                    if let Some(tags) = self.enums.get(enum_name) {
+                        let &tag = tags.get(name).ok_or_else(|| {
+                            format!("internal error: unknown enum variant '{enum_name}.{name}'")
+                        })?;
+                        self.emit(Instr::PushInt(tag));
+                        return Ok((None, Some(ValType::Int)));
+                    }
+                }
                 let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
                 let Some(ValType::Struct(struct_id)) = obj_ty else {
                     return Err("internal error: field read on non-struct".to_string());
