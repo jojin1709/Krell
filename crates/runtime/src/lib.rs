@@ -9,7 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Kind codes passed across the C ABI (matches `ir::ValKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,8 +65,9 @@ enum HeapObj {
     Json(serde_json::Value),
 }
 
+type SharedContract = Arc<Mutex<ContractFrame>>;
+
 struct ContractFrame {
-    id: u64,
     func_name: String,
     max_memory: Option<u64>,
     mem_used: u64,
@@ -79,10 +80,9 @@ struct Entry {
     refs: i64,
     /// Tracked byte size of this object for `@limit(memory: ...)`.
     tracked_bytes: u64,
-    /// Highest active contract frame ID when allocated (`0` if untracked).
-    /// Because frame IDs strictly increase, a live frame was active at
-    /// allocation iff `frame.id <= alloc_frame_id`.
-    alloc_frame_id: u64,
+    /// Shared `@limit` contract frames that charged this object (`Vec::new()`
+    /// when no `@limit` is active — zero heap allocation).
+    alloc_contracts: Vec<SharedContract>,
 }
 
 fn estimate_json_bytes(v: &serde_json::Value) -> u64 {
@@ -236,8 +236,8 @@ struct Store {
     struct_metas: Vec<StructMeta>,
     free: Vec<i64>,
     live: i64,
-    contracts: Vec<ContractFrame>,
-    next_contract_id: u64,
+    /// Used only by direct local-`Store` unit tests; live programs use `THREAD_CONTRACTS`.
+    contracts: Vec<SharedContract>,
     perms: Vec<PermFrame>,
 }
 
@@ -249,7 +249,6 @@ impl Store {
             free: Vec::new(),
             live: 0,
             contracts: Vec::new(),
-            next_contract_id: 1,
             perms: Vec::new(),
         }
     }
@@ -296,11 +295,37 @@ impl Store {
     }
 
     #[inline]
-    fn charge_mem(&mut self, bytes: u64, file: &str, line: i64) -> Option<String> {
-        if self.contracts.is_empty() || bytes == 0 {
+    fn active_contracts(&self) -> Vec<SharedContract> {
+        THREAD_CONTRACTS.with(|cell| {
+            let tc = cell.borrow();
+            if tc.is_empty() && self.contracts.is_empty() {
+                Vec::new()
+            } else {
+                let mut out = Vec::with_capacity(tc.len() + self.contracts.len());
+                out.extend(tc.iter().cloned());
+                out.extend(self.contracts.iter().cloned());
+                out
+            }
+        })
+    }
+
+    #[inline]
+    fn has_active_contracts(&self) -> bool {
+        !self.contracts.is_empty() || THREAD_CONTRACTS.with(|cell| !cell.borrow().is_empty())
+    }
+
+    #[inline]
+    fn charge_contracts(
+        contracts: &[SharedContract],
+        bytes: u64,
+        file: &str,
+        line: i64,
+    ) -> Option<String> {
+        if contracts.is_empty() || bytes == 0 {
             return None;
         }
-        for frame in &mut self.contracts {
+        for c in contracts {
+            let mut frame = c.lock().unwrap_or_else(|e| e.into_inner());
             frame.mem_used = frame.mem_used.saturating_add(bytes);
             if let Some(limit) = frame.max_memory {
                 if frame.mem_used > limit {
@@ -317,56 +342,50 @@ impl Store {
 
     #[inline]
     fn charge_extra_for_entry(&mut self, id: i64, extra: u64) {
-        if self.contracts.is_empty() || extra == 0 {
+        if extra == 0 {
             return;
         }
+        let active = self.active_contracts();
         let Some(idx) = Self::slot_index(id) else {
             return;
         };
-        let alloc_id = if let Some(Some(entry)) = self.objects.get_mut(idx) {
-            if entry.alloc_frame_id == 0 {
-                entry.alloc_frame_id = self.contracts.last().map(|f| f.id).unwrap_or(0);
+        let to_charge = if let Some(Some(entry)) = self.objects.get_mut(idx) {
+            if entry.alloc_contracts.is_empty() && !active.is_empty() {
+                entry.alloc_contracts = active;
+            }
+            if entry.alloc_contracts.is_empty() {
+                return;
             }
             entry.tracked_bytes = entry.tracked_bytes.saturating_add(extra);
-            entry.alloc_frame_id
+            entry.alloc_contracts.clone()
         } else {
             return;
         };
-        for frame in &mut self.contracts {
-            if frame.id <= alloc_id {
-                frame.mem_used = frame.mem_used.saturating_add(extra);
-                if let Some(limit) = frame.max_memory {
-                    if frame.mem_used > limit {
-                        eprintln!(
-                            "runtime error: memory limit exceeded in '{}' (limit: {})",
-                            frame.func_name,
-                            format_bytes(limit)
-                        );
-                        std::process::exit(1);
-                    }
-                }
-            }
+        if let Some(msg) = Self::charge_contracts(&to_charge, extra, "<runtime>", 0) {
+            eprintln!("{msg}");
+            std::process::exit(1);
         }
     }
 
     #[inline]
-    fn release_mem(&mut self, bytes: u64, alloc_frame_id: u64) {
-        if alloc_frame_id == 0 || bytes == 0 || self.contracts.is_empty() {
+    fn release_mem(bytes: u64, contracts: &[SharedContract]) {
+        if bytes == 0 || contracts.is_empty() {
             return;
         }
-        for frame in &mut self.contracts {
-            if frame.id <= alloc_frame_id {
-                frame.mem_used = frame.mem_used.saturating_sub(bytes);
-            }
+        for c in contracts {
+            let mut frame = c.lock().unwrap_or_else(|e| e.into_inner());
+            frame.mem_used = frame.mem_used.saturating_sub(bytes);
         }
     }
 
     #[inline]
     fn charge_step(&mut self, file: &str, line: i64) -> Option<String> {
-        if self.contracts.is_empty() {
+        let active = self.active_contracts();
+        if active.is_empty() {
             return None;
         }
-        for frame in &mut self.contracts {
+        for c in &active {
+            let mut frame = c.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(rem) = frame.steps_remaining.as_mut() {
                 if *rem == 0 {
                     return Some(format!(
@@ -388,19 +407,18 @@ impl Store {
         None
     }
 
+    #[cfg(test)]
     fn push_limit(&mut self, func_name: String, max_memory: Option<u64>, max_steps: Option<u64>) {
-        let id = self.next_contract_id;
-        self.next_contract_id = self.next_contract_id.saturating_add(1);
-        self.contracts.push(ContractFrame {
-            id,
+        self.contracts.push(Arc::new(Mutex::new(ContractFrame {
             func_name,
             max_memory,
             mem_used: 0,
             max_steps,
             steps_remaining: max_steps,
-        });
+        })));
     }
 
+    #[cfg(test)]
     fn pop_limit(&mut self) {
         self.contracts.pop();
     }
@@ -427,22 +445,22 @@ impl Store {
     }
 
     fn insert(&mut self, obj: HeapObj) -> i64 {
-        let (tracked_bytes, alloc_frame_id) = if self.contracts.is_empty() {
-            (0, 0)
+        let active = self.active_contracts();
+        let tracked_bytes = if active.is_empty() {
+            0
         } else {
             let b = estimate_obj_bytes(&obj);
-            let fid = self.contracts.last().map(|f| f.id).unwrap_or(0);
-            if let Some(err) = self.charge_mem(b, "<runtime>", 0) {
+            if let Some(err) = Self::charge_contracts(&active, b, "<runtime>", 0) {
                 eprintln!("{err}");
                 std::process::exit(1);
             }
-            (b, fid)
+            b
         };
         let entry = Entry {
             obj,
             refs: 1,
             tracked_bytes,
-            alloc_frame_id,
+            alloc_contracts: active,
         };
         self.live += 1;
         if let Some(id) = self.free.pop() {
@@ -497,7 +515,7 @@ impl Store {
             if should_remove {
                 if let Some(entry) = self.objects[idx].take() {
                     self.live -= 1;
-                    self.release_mem(entry.tracked_bytes, entry.alloc_frame_id);
+                    Self::release_mem(entry.tracked_bytes, &entry.alloc_contracts);
                     self.free.push(id);
                     match entry.obj {
                         HeapObj::Str(_) => {}
@@ -641,7 +659,7 @@ impl Store {
             if !alive[idx] {
                 if let Some(entry) = self.objects[idx].take() {
                     self.live -= 1;
-                    self.release_mem(entry.tracked_bytes, entry.alloc_frame_id);
+                    Self::release_mem(entry.tracked_bytes, &entry.alloc_contracts);
                     self.free.push(id);
                     freed += 1;
                 }
@@ -983,6 +1001,8 @@ thread_local! {
     static CALL_STACK: RefCell<Vec<StackFrame>> = const { RefCell::new(Vec::new()) };
     static THREAD_PERMS: RefCell<Vec<PermFrame>> = const { RefCell::new(Vec::new()) };
     static THREAD_PERM_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static THREAD_CONTRACTS: RefCell<Vec<SharedContract>> = const { RefCell::new(Vec::new()) };
+    static THREAD_CONTRACT_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 type ThreadTable = (i64, HashMap<i64, std::thread::JoinHandle<()>>);
@@ -1047,7 +1067,7 @@ pub unsafe extern "C" fn kestrel_rt_call_enter(file_ptr: i64, file_len: i64, lin
         std::process::exit(1);
     }
     let step_err = with_store(|s| {
-        if s.contracts.is_empty() {
+        if !s.has_active_contracts() {
             None
         } else {
             let file = unsafe { read_utf8(file_ptr, file_len) };
@@ -1114,24 +1134,40 @@ pub unsafe extern "C" fn kestrel_rt_limit_push(
     has_steps: i64,
     max_steps: i64,
 ) {
-    let name = unsafe { read_utf8(func_ptr, func_len) };
-    let mem = if has_mem != 0 {
+    let func_name = unsafe { read_utf8(func_ptr, func_len) };
+    let max_memory = if has_mem != 0 {
         Some(max_mem as u64)
     } else {
         None
     };
-    let steps = if has_steps != 0 {
+    let max_steps = if has_steps != 0 {
         Some(max_steps as u64)
     } else {
         None
     };
-    with_store(|s| s.push_limit(name, mem, steps));
+    let frame = Arc::new(Mutex::new(ContractFrame {
+        func_name,
+        max_memory,
+        mem_used: 0,
+        max_steps,
+        steps_remaining: max_steps,
+    }));
+    THREAD_CONTRACTS.with(|cell| {
+        cell.borrow_mut().push(frame);
+    });
 }
 
-/// Pop the top `@limit(...)` resource contract frame.
+/// Pop the top `@limit(...)` resource contract frame for the current thread.
+/// Never pops inherited parent frames below `THREAD_CONTRACT_FLOOR`.
 #[no_mangle]
 pub extern "C" fn kestrel_rt_limit_pop() {
-    with_store(|s| s.pop_limit());
+    let floor = THREAD_CONTRACT_FLOOR.with(|c| c.get());
+    THREAD_CONTRACTS.with(|cell| {
+        let mut contracts = cell.borrow_mut();
+        if contracts.len() > floor {
+            contracts.pop();
+        }
+    });
 }
 
 fn decode_fs_perm(mode: i64, ptr: i64, len: i64) -> FsPermRule {
@@ -1193,7 +1229,7 @@ pub extern "C" fn kestrel_rt_perm_pop() {
 #[no_mangle]
 pub unsafe extern "C" fn kestrel_rt_step_check(file_ptr: i64, file_len: i64, line: i64) {
     let step_err = with_store(|s| {
-        if s.contracts.is_empty() {
+        if !s.has_active_contracts() {
             None
         } else {
             let file = unsafe { read_utf8(file_ptr, file_len) };
@@ -1230,15 +1266,22 @@ fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
 pub extern "C" fn kestrel_rt_spawn(entry: extern "C" fn()) -> i64 {
     let addr = entry as usize;
     let inherited_perms: Vec<PermFrame> = THREAD_PERMS.with(|cell| cell.borrow().clone());
+    let inherited_contracts: Vec<SharedContract> =
+        THREAD_CONTRACTS.with(|cell| cell.borrow().clone());
     let handle = match std::thread::Builder::new()
         .name("kestrel-worker".to_string())
         .stack_size(USER_STACK_SIZE)
         .spawn(move || {
-            let floor = inherited_perms.len();
+            let perm_floor = inherited_perms.len();
             THREAD_PERMS.with(|cell| {
                 *cell.borrow_mut() = inherited_perms;
             });
-            THREAD_PERM_FLOOR.with(|c| c.set(floor));
+            THREAD_PERM_FLOOR.with(|c| c.set(perm_floor));
+            let contract_floor = inherited_contracts.len();
+            THREAD_CONTRACTS.with(|cell| {
+                *cell.borrow_mut() = inherited_contracts;
+            });
+            THREAD_CONTRACT_FLOOR.with(|c| c.set(contract_floor));
             let f: extern "C" fn() = unsafe { std::mem::transmute(addr) };
             f();
         }) {
@@ -1927,7 +1970,7 @@ pub extern "C" fn kestrel_rt_array_push_init(h: i64, val: i64) {
 #[no_mangle]
 pub extern "C" fn kestrel_rt_array_push(h: i64, val: i64) {
     with_store(|s| {
-        let grew = if !s.contracts.is_empty() {
+        let grew = if s.has_active_contracts() {
             if let Some(entry) = s.get_mut(h) {
                 if let HeapObj::Array { items, .. } = &mut entry.obj {
                     let old_cap = items.capacity();
@@ -3645,9 +3688,9 @@ mod tests {
         // Memory tracking frees on release.
         st.push_limit("mem_fn".to_string(), Some(200), None);
         let s1 = st.insert(HeapObj::Str("hello world".to_string()));
-        assert!(st.contracts[0].mem_used > 0);
+        assert!(st.contracts[0].lock().unwrap().mem_used > 0);
         st.release(s1);
-        assert_eq!(st.contracts[0].mem_used, 0);
+        assert_eq!(st.contracts[0].lock().unwrap().mem_used, 0);
         st.pop_limit();
         assert_eq!(st.live_count(), 0);
     }
@@ -3853,5 +3896,107 @@ mod tests {
         let res = http_request("GET", &format!("https://127.0.0.1:{port}/"), None);
         let _ = srv.join();
         assert!(res.is_err(), "expected invalid TLS endpoint to be rejected");
+    }
+
+    #[test]
+    fn sec_limit_per_thread_tree_1_100_nested_and_isolation() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        // 1. Single spawned thread shares parent's step budget (cannot pop or escape).
+        unsafe {
+            kestrel_rt_limit_push(b"parent1".as_ptr() as i64, 7, 0, 0, 1, 3);
+        }
+        static HIT_1: AtomicBool = AtomicBool::new(false);
+        extern "C" fn child_1() {
+            kestrel_rt_limit_pop(); // must be a no-op (below floor)
+            for _ in 0..3 {
+                if with_store(|s| s.charge_step("t.ks", 1)).is_some() {
+                    HIT_1.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+        let t1 = kestrel_rt_spawn(child_1);
+        kestrel_rt_join(t1);
+        kestrel_rt_limit_pop();
+        assert!(HIT_1.load(Ordering::SeqCst), "1-thread escape succeeded!");
+
+        // 2. 100 spawned threads share a single `steps: 50` budget (no budget multiplication!).
+        unsafe {
+            kestrel_rt_limit_push(b"parent100".as_ptr() as i64, 9, 0, 0, 1, 50);
+        }
+        static HIT_100: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn child_100() {
+            if with_store(|s| s.charge_step("t.ks", 2)).is_some() {
+                HIT_100.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let mut tids = Vec::with_capacity(100);
+        for _ in 0..100 {
+            tids.push(kestrel_rt_spawn(child_100));
+        }
+        for tid in tids {
+            kestrel_rt_join(tid);
+        }
+        kestrel_rt_limit_pop();
+        assert!(
+            HIT_100.load(Ordering::SeqCst) >= 50,
+            "100 threads escaped shared 50-step budget! hits={}",
+            HIT_100.load(Ordering::SeqCst)
+        );
+
+        // 3. Nested spawns (parent -> child -> grandchild) share parent's budget.
+        unsafe {
+            kestrel_rt_limit_push(b"root_nest".as_ptr() as i64, 9, 0, 0, 1, 2);
+        }
+        static NEST_HIT: AtomicBool = AtomicBool::new(false);
+        extern "C" fn grandchild() {
+            if with_store(|s| s.charge_step("g.ks", 1)).is_some() {
+                NEST_HIT.store(true, Ordering::SeqCst);
+            }
+        }
+        extern "C" fn middle_child() {
+            let _ = with_store(|s| s.charge_step("m.ks", 1));
+            let g = kestrel_rt_spawn(grandchild);
+            kestrel_rt_join(g);
+        }
+        let mc = kestrel_rt_spawn(middle_child);
+        kestrel_rt_join(mc);
+        kestrel_rt_limit_pop();
+        assert!(
+            NEST_HIT.load(Ordering::SeqCst),
+            "nested grandchild escaped root budget!"
+        );
+
+        // 4. Parent returns (pops its Arc) before child finishes; child still enforces parent's budget.
+        static AFTER_PARENT_HIT: AtomicBool = AtomicBool::new(false);
+        extern "C" fn slow_child() {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if with_store(|s| s.charge_step("slow.ks", 1)).is_some() {
+                AFTER_PARENT_HIT.store(true, Ordering::SeqCst);
+            }
+        }
+        unsafe {
+            kestrel_rt_limit_push(b"early_parent".as_ptr() as i64, 12, 0, 0, 1, 1);
+        }
+        let sc = kestrel_rt_spawn(slow_child);
+        kestrel_rt_limit_pop(); // parent "returns" immediately!
+        kestrel_rt_join(sc);
+        assert!(
+            AFTER_PARENT_HIT.load(Ordering::SeqCst),
+            "child escaped after parent returned!"
+        );
+
+        // 5. Unrelated thread is completely unaffected by another thread's limit.
+        unsafe {
+            kestrel_rt_limit_push(b"tight_a".as_ptr() as i64, 7, 0, 0, 1, 1);
+        }
+        let other = std::thread::spawn(|| {
+            assert!(
+                with_store(|s| s.charge_step("other.ks", 1)).is_none(),
+                "unrelated thread was affected by another thread's @limit!"
+            );
+        });
+        other.join().unwrap();
+        kestrel_rt_limit_pop();
     }
 }
