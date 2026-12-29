@@ -2355,16 +2355,16 @@ impl Checker {
                         ));
                     }
                     let ty = self.check_expr(&args[0])?;
-                    if matches!(ty, Type::Int | Type::Float | Type::Bool) {
+                    if matches!(ty, Type::Int | Type::Float | Type::Bool | Type::String) {
                         return Ok(Type::String);
                     }
                     return Err(diag(
                         args[0].span,
                         format!(
-                            "'str' expects an int, float, or bool, found {}",
+                            "'str' expects an int, float, bool, or string, found {}",
                             ty.display_name()
                         ),
-                        "Pass an int, float, or bool to `str(...)`.",
+                        "Pass an int, float, bool, or string to `str(...)`.",
                     ));
                 }
                 if name == "pop" {

@@ -10,7 +10,15 @@ Syntax highlighting, snippets, live LSP diagnostics, and **Run** / **Format** co
 - **Krell: Run File** (`krell.runFile`)
 - **Krell: Format File** (`krell.formatFile`)
 
-## Install from `.vsix`
+## Install
+
+Install from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)**:
+
+```powershell
+code --install-extension jojin1709.krell-lang
+```
+
+Or install manually from `.vsix`:
 
 1. Download the `krell-windows-x86_64.zip` release from GitHub Releases and unzip it (for example, to `C:\krell\`).
 2. Install the extension from the packaged `.vsix`:

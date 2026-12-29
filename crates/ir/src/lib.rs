@@ -1433,9 +1433,11 @@ impl Lowerer {
                         Some(ValType::Int) => self.emit(Instr::IntToStr),
                         Some(ValType::Float) => self.emit(Instr::FloatToStr),
                         Some(ValType::Bool) => self.emit(Instr::BoolToStr),
+                        Some(ValType::Str) => {}
                         _ => {
                             return Err(
-                                "internal error: str() expects int, float, or bool".to_string()
+                                "internal error: str() expects int, float, bool, or string"
+                                    .to_string(),
                             );
                         }
                     }

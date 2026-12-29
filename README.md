@@ -171,13 +171,13 @@ cargo run -p cli -- run examples/config.krl
 
 ### VS Code Extension
 
-Download **`krell-lang-0.5.0.vsix`** from the **[`v0.5.0` pre-release](https://github.com/jojin1709/krell/releases/tag/v0.5.0)** (or use [`editors/vscode/krell-lang-0.5.0.vsix`](editors/vscode)) for syntax highlighting, snippets, live `krell lsp` errors, **Krell: Run File**, and **Krell: Format File**:
+Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** (or download `krell-lang-0.5.1.vsix` from [`editors/vscode/`](editors/vscode)):
 
 ```powershell
-code --install-extension krell-lang-0.5.0.vsix
+code --install-extension jojin1709.krell-lang
 ```
 
-Or in VS Code: **Extensions** → `...` → **Install from VSIX...**. Set `krell.path` in Settings if `krell.exe` is not on your `PATH`. See [`editors/vscode/README.md`](editors/vscode/README.md).
+Includes syntax highlighting, snippets, live errors, hover, go-to-definition, completion, Format Document (`krell lsp`), **Krell: Run File**, and **Krell: Format File**. Set `krell.path` in Settings if `krell.exe` is not on your `PATH`. See [`editors/vscode/README.md`](editors/vscode/README.md).
 
 ---
 

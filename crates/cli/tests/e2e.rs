@@ -1951,3 +1951,24 @@ fun main() {
     assert!(out.contains("worker-b:ok"), "stdout: {out}");
     assert!(out.contains("done"), "stdout: {out}");
 }
+
+#[test]
+fn e2e_fstring_interpolation() {
+    let src = r#"
+fun main() {
+    let name = "Jojin"
+    let n = 42
+    let ok = true
+    say(f"hi {name}, {n + 1}, {ok}, {{braces}}")
+    say(f"greet: {'നമസ്കാരം'}")
+}
+"#;
+    let src_valid = src.replace("'നമസ്കാരം'", "\"നമസ്കാരം\"");
+    let (out, err, code, _) = run_ks(&src_valid);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(
+        out.contains("hi Jojin, 43, true, {braces}"),
+        "stdout: {out}"
+    );
+    assert!(out.contains("greet: നമസ്കാരം"), "stdout: {out}");
+}

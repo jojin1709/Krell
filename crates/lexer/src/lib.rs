@@ -327,6 +327,214 @@ fn to_kind(raw: RawToken) -> TokenKind {
     }
 }
 
+/// Expand an `f"..."` interpolated string into `("literal" + str(expr) + ...)` tokens.
+fn lex_fstring(input: &str, start: usize, out: &mut Vec<Token>) -> Result<usize, Diagnostic> {
+    let (base_line, base_col) = line_col(input, start);
+    let bytes = input.as_bytes();
+    let mut i = start + 2; // skip `f"`
+    let mut lit = String::new();
+    let mut parts: Vec<Result<String, (String, usize, usize)>> = Vec::new();
+    let mut closed = false;
+
+    while i < bytes.len() {
+        let ch = input[i..].chars().next().unwrap_or('\0');
+        match ch {
+            '"' => {
+                if !lit.is_empty() {
+                    parts.push(Ok(std::mem::take(&mut lit)));
+                }
+                i += 1;
+                closed = true;
+                break;
+            }
+            '\n' => {
+                return Err(Diagnostic {
+                    message: "unterminated f-string literal".to_string(),
+                    line: base_line,
+                    col: base_col,
+                    help: "Add a closing \" to end the f-string.".to_string(),
+                });
+            }
+            '\\' => {
+                i += 1;
+                let esc = input[i..].chars().next().ok_or_else(|| Diagnostic {
+                    message: "unterminated escape in f-string".to_string(),
+                    line: base_line,
+                    col: base_col,
+                    help: "Finish the escape sequence and close the f-string.".to_string(),
+                })?;
+                match esc {
+                    '"' => lit.push('"'),
+                    '\\' => lit.push('\\'),
+                    'n' => lit.push('\n'),
+                    't' => lit.push('\t'),
+                    'r' => lit.push('\r'),
+                    other => {
+                        let (l, c) = line_col(input, i);
+                        return Err(Diagnostic {
+                            message: format!("unknown escape '\\{other}' in f-string"),
+                            line: l,
+                            col: c,
+                            help: "Use \\\", \\\\, \\n, \\t, or \\r.".to_string(),
+                        });
+                    }
+                }
+                i += esc.len_utf8();
+            }
+            '{' => {
+                if input[i + 1..].starts_with('{') {
+                    lit.push('{');
+                    i += 2;
+                    continue;
+                }
+                if !lit.is_empty() {
+                    parts.push(Ok(std::mem::take(&mut lit)));
+                }
+                let expr_start = i + 1;
+                let (el, ec) = line_col(input, i);
+                i += 1;
+                let mut depth = 1usize;
+                let mut in_str = false;
+                while i < bytes.len() && depth > 0 {
+                    let c = input[i..].chars().next().unwrap_or('\0');
+                    if in_str {
+                        if c == '\\' {
+                            i += 1;
+                            if let Some(next_c) = input[i..].chars().next() {
+                                i += next_c.len_utf8();
+                            }
+                            continue;
+                        }
+                        if c == '"' {
+                            in_str = false;
+                        }
+                    } else {
+                        match c {
+                            '"' => in_str = true,
+                            '{' => depth += 1,
+                            '}' => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    if depth > 0 {
+                        i += c.len_utf8();
+                    }
+                }
+                if depth != 0 {
+                    return Err(Diagnostic {
+                        message: "unclosed '{' in f-string".to_string(),
+                        line: el,
+                        col: ec,
+                        help: "Add a matching '}' or escape it as '{{'.".to_string(),
+                    });
+                }
+                let expr_src = input[expr_start..i].trim().to_string();
+                if expr_src.is_empty() {
+                    return Err(Diagnostic {
+                        message: "empty '{}' expression in f-string".to_string(),
+                        line: el,
+                        col: ec,
+                        help: "Put an expression inside {...}, e.g. f\"hi {name}\".".to_string(),
+                    });
+                }
+                parts.push(Err((expr_src, el, ec)));
+                i += 1; // skip '}'
+            }
+            '}' => {
+                if input[i + 1..].starts_with('}') {
+                    lit.push('}');
+                    i += 2;
+                    continue;
+                }
+                let (l, c) = line_col(input, i);
+                return Err(Diagnostic {
+                    message: "unmatched '}' in f-string".to_string(),
+                    line: l,
+                    col: c,
+                    help: "Escape a literal brace as '}}'.".to_string(),
+                });
+            }
+            other => {
+                lit.push(other);
+                i += other.len_utf8();
+            }
+        }
+    }
+
+    if !closed {
+        return Err(Diagnostic {
+            message: "unterminated f-string literal".to_string(),
+            line: base_line,
+            col: base_col,
+            help: "Add a closing \" to end the f-string.".to_string(),
+        });
+    }
+
+    if parts.is_empty() {
+        out.push(Token {
+            kind: TokenKind::Str(String::new()),
+            line: base_line,
+            col: base_col,
+        });
+        return Ok(i);
+    }
+
+    out.push(Token {
+        kind: TokenKind::LParen,
+        line: base_line,
+        col: base_col,
+    });
+    for (idx, part) in parts.into_iter().enumerate() {
+        if idx > 0 {
+            out.push(Token {
+                kind: TokenKind::Plus,
+                line: base_line,
+                col: base_col,
+            });
+        }
+        match part {
+            Ok(s) => out.push(Token {
+                kind: TokenKind::Str(s),
+                line: base_line,
+                col: base_col,
+            }),
+            Err((expr_src, el, ec)) => {
+                let mut inner = lex(&expr_src)?;
+                if matches!(inner.last().map(|t| &t.kind), Some(TokenKind::Eof)) {
+                    inner.pop();
+                }
+                out.push(Token {
+                    kind: TokenKind::Ident("str".to_string()),
+                    line: el,
+                    col: ec,
+                });
+                out.push(Token {
+                    kind: TokenKind::LParen,
+                    line: el,
+                    col: ec,
+                });
+                for mut tok in inner {
+                    tok.line = el;
+                    tok.col = ec;
+                    out.push(tok);
+                }
+                out.push(Token {
+                    kind: TokenKind::RParen,
+                    line: el,
+                    col: ec,
+                });
+            }
+        }
+    }
+    out.push(Token {
+        kind: TokenKind::RParen,
+        line: base_line,
+        col: base_col,
+    });
+
+    Ok(i)
+}
+
 /// Lex a Krell source file into tokens. The returned vector always ends
 /// with an `Eof` token. On lexical errors, returns `Err` with position info.
 pub fn lex(input: &str) -> Result<Vec<Token>, Diagnostic> {
@@ -351,6 +559,19 @@ pub fn lex(input: &str) -> Result<Vec<Token>, Diagnostic> {
                     });
                 }
             }
+        }
+
+        // Skip leading whitespace before checking for `f"..."` strings.
+        if let Some(ch) = input[offset..].chars().next() {
+            if matches!(ch, ' ' | '\t' | '\r' | '\n') {
+                offset += ch.len_utf8();
+                continue;
+            }
+        }
+
+        if input[offset..].starts_with("f\"") {
+            offset = lex_fstring(input, offset, &mut tokens)?;
+            continue;
         }
 
         let mut lexer = RawToken::lexer(&input[offset..]);
@@ -606,5 +827,23 @@ mod tests {
                 TokenKind::Eof,
             ]
         );
+    }
+
+    #[test]
+    fn fstring_lexes_and_reports_errors() {
+        let got = kinds(r#"f"hi {name}, {1 + 2} {{ok}}""#);
+        assert_eq!(got.first(), Some(&TokenKind::LParen));
+        assert!(got.contains(&TokenKind::Str("hi ".to_string())));
+        assert!(got.contains(&TokenKind::Ident("str".to_string())));
+        assert!(got.contains(&TokenKind::Ident("name".to_string())));
+        assert!(got.contains(&TokenKind::Str(" {ok}".to_string())));
+
+        assert_eq!(
+            kinds(r#"f"""#),
+            vec![TokenKind::Str(String::new()), TokenKind::Eof]
+        );
+        assert!(lex(r#"f"bad {}""#).is_err());
+        assert!(lex(r#"f"bad {x""#).is_err());
+        assert!(lex(r#"f"bad }""#).is_err());
     }
 }
