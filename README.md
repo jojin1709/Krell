@@ -23,6 +23,7 @@
 <p align="center">Pure Rust + Cranelift · Native executables · Structs, arrays &amp; maps · Explicit errors · Modules · File I/O &amp; JSON · Resource Contracts · No GC</p>
 
 <p align="center">
+  <a href="https://jojin1709.github.io/Krell/playground.html"><strong>Try Playground</strong></a> ·
   <a href="spec/grammar.md">Language Spec</a> ·
   <a href="INSTALL.md">Install Guide</a> ·
   <a href="docs/PLAN.md">Build Plan</a> ·
@@ -43,7 +44,7 @@
 
 ## Why Krell
 
-- **Clean, Readable Syntax** — Small keyword surface, type inference for `let`/`var`, no semicolons, `struct`, `map`, `import`, `for-in`, `if`/`else if`/`else`, `while`, `break`, `continue`, short-circuiting `&&`/`||`, and `str()`.
+- **Clean, Readable Syntax** — Small keyword surface, type inference for `let`/`var`, no semicolons, `struct`, `enum`/`match`, `f"..."` string interpolation, `map`, `import`, `for-in`, `if`/`else if`/`else`, `while`, `break`, `continue`, short-circuiting `&&`/`||`, and `str()`.
 - **Explicit Error Handling (No Hidden Exceptions)** — Fallible functions (`-> T !` / `-> !`) use a hidden `err_out` pointer with **zero heap allocation on the success path**. Callers handle errors with `try`, short-circuiting `or`, or `catch err { ... }` (void `-> !` calls may fall through after `catch`). `main() -> !` prints the error and exits `1`.
 - **Native Speed via Cranelift** — Compiles straight to native `x86_64` COFF object code and links with bundled `lld-link.exe` against `krell_runtime.dll` (no interpreter, VM, or external C toolchain required in release builds).
 - **No Garbage Collector** — `int`, `float`, and `bool` are native Cranelift values (`i64`/`f64`/`i64`). Heap values (`string`, `struct`, `[T]`, `map[K, V]`, `json`) live in a thread-safe reference-counted slab `Store` (`OnceLock<Mutex<Store>>`) with **iterative** release (verified at 100,000+ depth) and on-demand `collect_cycles()`.
@@ -135,6 +136,12 @@ Download **`krell-windows-x86_64.zip`** (and optional `.sha256` checksum) from t
 
 > **Note on distributing built apps:** `krell build` automatically copies `krell_runtime.dll` next to your output `.exe`. Keep `krell_runtime.dll` in the same folder when sharing the executable. See [INSTALL.md](INSTALL.md) for full details.
 
+### Install via crates.io (Rust users)
+
+```powershell
+cargo install krell-cli
+```
+
 ### Build from source (requires Rust)
 
 > **Requirements:** Rust toolchain (`cargo` / `rustc`). On Windows, either `x86_64-pc-windows-msvc` (with VS Build Tools) or `x86_64-pc-windows-gnu` works. Dev/debug builds use `rustc` as the linker fallback when bundled `tools\lld-link.exe` is not present; release builds never fall back to `rustc`.
@@ -165,9 +172,10 @@ cargo run -p cli -- run examples/config.krl
 | `krell check [--json] <file>` | Lex, parse, load imports, and type-check a file without emitting an executable. |
 | `krell build [-o <path>] <file>` | Compile to native object code, link `<name>.exe` (or `<path>`), and copy `krell_runtime.dll` next to it (when using the bundled toolchain). |
 | `krell run <file>` | Build and execute the resulting native executable (`KRELL_CHECK_LEAKS=1` checks zero live heap objects; `KRELL_REPORT_PEAK_MEM=1` prints peak working set MB). |
+| `krell test [path]` | Discover and run `*_test.krl` files with `KRELL_CHECK_LEAKS=1`, reporting pass/fail timings. |
 | `krell fmt [--check] <file>` | Format a `.krl` source file in place (4-space indent, LF newlines, idempotent) or check formatting in CI. |
-| `krell lsp` | Run the minimal stdio Language Server Protocol server. |
-| `krell version` / `--version` | Print the Krell version (`krell 0.5.0`). |
+| `krell lsp` | Run the stdio Language Server Protocol server (diagnostics, hover, definition, completion, formatting). |
+| `krell version` / `--version` | Print the Krell version (`krell 0.5.2`). |
 
 ### VS Code Extension
 

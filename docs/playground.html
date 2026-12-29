@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Krell Playground — Try Krell in your browser</title>
+  <link rel="icon" type="image/svg+xml" href="assets/emblem.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .pg-main { padding: 6.5rem 0 4rem; min-height: 85vh; }
+    .pg-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
+    .pg-title { font-family: "Instrument Serif", Georgia, serif; font-size: clamp(2.2rem, 4vw, 3.2rem); line-height: 1.05; margin: 0; color: #1f1b16; }
+    .pg-note { font-size: 0.9rem; color: #5c5349; margin: 0.35rem 0 0; }
+    .pg-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; }
+    .pg-select {
+      font-family: "Inter", sans-serif; font-size: 0.88rem; padding: 0.55rem 0.9rem;
+      border-radius: 10px; border: 1px solid #ddd3c5; background: #fffdf9; color: #1f1b16;
+    }
+    .pg-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 1.25rem; }
+    @media (max-width: 860px) { .pg-grid { grid-template-columns: 1fr; } }
+    .pg-card {
+      background: #fffdf9; border: 1px solid #e5dccf; border-radius: 16px;
+      overflow: hidden; box-shadow: 0 8px 30px rgba(31, 27, 22, 0.04); display: flex; flex-direction: column;
+    }
+    .pg-bar {
+      display: flex; align-items: center; justify-content: space-between; padding: 0.7rem 1rem;
+      border-bottom: 1px solid #ebe3d6; background: #faf5ed; font-size: 0.82rem; color: #5c5349;
+      font-family: "JetBrains Mono", monospace;
+    }
+    .pg-editor {
+      width: 100%; min-height: 360px; border: 0; resize: vertical; padding: 1.1rem 1.25rem;
+      font-family: "JetBrains Mono", monospace; font-size: 0.9rem; line-height: 1.65;
+      background: #fffdf9; color: #1f1b16; outline: none; tab-size: 4;
+    }
+    .pg-output {
+      margin: 0; padding: 1.1rem 1.25rem; min-height: 360px; white-space: pre-wrap; word-break: break-word;
+      font-family: "JetBrains Mono", monospace; font-size: 0.88rem; line-height: 1.65;
+      background: #1e1b18; color: #f5efe6; flex: 1;
+    }
+    .pg-err { color: #ff8c7a; }
+    .pg-meta { font-size: 0.78rem; color: #7a7064; margin-top: 0.9rem; }
+  </style>
+</head>
+<body>
+  <header class="site-header" id="site-header">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand" aria-label="Krell Home">
+        <img class="brand-emblem" src="assets/emblem.svg" width="30" height="30" alt="" aria-hidden="true" />
+        <span class="brand-wordmark">Krell</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="index.html">Home</a>
+        <a href="index.html#examples">Examples</a>
+        <a href="index.html#quickstart">Quick Start</a>
+        <a href="https://github.com/jojin1709/Krell" class="nav-github" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="pg-main">
+    <div class="container">
+      <div class="pg-head">
+        <div>
+          <h1 class="pg-title">Krell Playground</h1>
+          <p class="pg-note">Lightweight browser interpreter preview — for native speed, download Krell or run <code>cargo install krell-cli</code>.</p>
+        </div>
+        <div class="pg-controls">
+          <select id="preset" class="pg-select" aria-label="Example preset">
+            <option value="hello">Hello &amp; f-Strings</option>
+            <option value="enums">Enums &amp; match</option>
+            <option value="arrays">Arrays &amp; for-in</option>
+            <option value="maps">Maps</option>
+            <option value="fib">Recursion (fib)</option>
+          </select>
+          <button id="run-btn" class="btn btn-primary" type="button">Run</button>
+          <button id="clear-btn" class="btn btn-secondary" type="button">Clear Output</button>
+        </div>
+      </div>
+
+      <div class="pg-grid">
+        <div class="pg-card">
+          <div class="pg-bar">
+            <span>main.krl</span>
+            <span>Ctrl + Enter to run</span>
+          </div>
+          <textarea id="editor" class="pg-editor" spellcheck="false" aria-label="Krell source code editor"></textarea>
+        </div>
+
+        <div class="pg-card">
+          <div class="pg-bar">
+            <span>output</span>
+            <span id="status">Ready</span>
+          </div>
+          <pre id="output" class="pg-output"></pre>
+        </div>
+      </div>
+
+      <p class="pg-meta">
+        Supports <code>fun</code>, <code>let</code>/<code>var</code>, <code>if</code>/<code>else if</code>/<code>else</code>,
+        <code>while</code>, <code>for-in</code>, <code>enum</code>/<code>match</code>, <code>f"..."</code>,
+        arrays, maps, <code>say()</code>, <code>len()</code>, <code>push()</code>, and <code>str()</code>.
+        For file I/O, JSON, HTTPS, threads, and <code>@limit</code>/<code>@allow</code>, run natively on your machine.
+      </p>
+    </div>
+  </main>
+
+  <script>
+    const PRESETS = {
+      hello: `fun add(a: int, b: int) -> int {
+    return a + b
+}
+
+fun main() {
+    let name = "Krell"
+    let total = add(2, 3)
+    say(f"Hello from {name}!")
+    say(f"2 + 3 = {total}")
+}`,
+      enums: `enum Color {
+    Red
+    Green
+    Blue
+}
+
+fun describe(c: Color) -> string {
+    match c {
+        Color.Red => return "red"
+        Color.Green => return "green"
+        _ => return "other"
+    }
+}
+
+fun main() {
+    let c = Color.Green
+    say(describe(c))
+    say(describe(Color.Blue))
+    say(f"is green? {c == Color.Green}")
+}`,
+      arrays: `fun main() {
+    let nums = [10, 20, 30]
+    push(nums, 40)
+    var sum = 0
+    for n in nums {
+        sum = sum + n
+    }
+    say(f"count = {len(nums)}, sum = {sum}")
+    say(nums)
+}`,
+      maps: `fun main() {
+    let scores = { "alice": 10, "bob": 20 }
+    scores["carol"] = 30
+    say(f"players = {len(scores)}")
+    say(scores["bob"])
+    say(scores)
+}`,
+      fib: `fun fib(n: int) -> int {
+    if (n <= 1) {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fun main() {
+    var i = 0
+    while (i <= 10) {
+        say(f"fib({i}) = {fib(i)}")
+        i = i + 1
+    }
+}`
+    };
+
+    const editor = document.getElementById('editor');
+    const output = document.getElementById('output');
+    const preset = document.getElementById('preset');
+    const status = document.getElementById('status');
+
+    function formatVal(v) {
+      if (v === null || v === undefined) return 'null';
+      if (Array.isArray(v)) return '[' + v.map(formatVal).join(', ') + ']';
+      if (v instanceof Map) {
+        const parts = [];
+        for (const [k, val] of v.entries()) parts.push(`${JSON.stringify(k)}: ${formatVal(val)}`);
+        return '{' + parts.join(', ') + '}';
+      }
+      if (typeof v === 'object' && v.__enum) return `${v.__enum}.${v.__var}`;
+      return String(v);
+    }
+
+    function tokenize(src) {
+      const toks = [];
+      let i = 0, line = 1;
+      while (i < src.length) {
+        const ch = src[i];
+        if (ch === ' ' || ch === '\t' || ch === '\r') { i++; continue; }
+        if (ch === '\n') { line++; i++; continue; }
+        if (ch === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
+        if (ch === 'f' && src[i + 1] === '"') {
+          i += 2;
+          const parts = [];
+          let lit = '';
+          while (i < src.length && src[i] !== '"') {
+            if (src[i] === '\\') {
+              i++;
+              const e = src[i++];
+              lit += e === 'n' ? '\n' : e === 't' ? '\t' : e === 'r' ? '\r' : e;
+            } else if (src[i] === '{') {
+              if (src[i + 1] === '{') { lit += '{'; i += 2; continue; }
+              if (lit) { parts.push({ t: 'lit', v: lit }); lit = ''; }
+              i++;
+              let d = 1, s = i;
+              while (i < src.length && d > 0) {
+                if (src[i] === '{') d++;
+                else if (src[i] === '}') d--;
+                if (d > 0) i++;
+              }
+              parts.push({ t: 'expr', v: src.slice(s, i) });
+              i++;
+            } else if (src[i] === '}' && src[i + 1] === '}') {
+              lit += '}'; i += 2;
+            } else { lit += src[i++]; }
+          }
+          if (src[i] !== '"') throw new Error(`Line ${line}: unterminated f-string`);
+          if (lit) parts.push({ t: 'lit', v: lit });
+          i++;
+          toks.push({ k: 'fstr', v: parts, line });
+          continue;
+        }
+        if (ch === '"') {
+          i++; let s = '';
+          while (i < src.length && src[i] !== '"') {
+            if (src[i] === '\\') {
+              i++; const e = src[i++];
+              s += e === 'n' ? '\n' : e === 't' ? '\t' : e === 'r' ? '\r' : e;
+            } else s += src[i++];
+          }
+          if (src[i] !== '"') throw new Error(`Line ${line}: unterminated string`);
+          i++; toks.push({ k: 'str', v: s, line }); continue;
+        }
+        if (/[0-9]/.test(ch)) {
+          let s = '';
+          while (i < src.length && /[0-9_.]/.test(src[i])) s += src[i++];
+          toks.push({ k: 'num', v: Number(s.replace(/_/g, '')), line }); continue;
+        }
+        if (/[A-Za-z_]/.test(ch)) {
+          let s = '';
+          while (i < src.length && /[A-Za-z0-9_]/.test(src[i])) s += src[i++];
+          toks.push({ k: 'id', v: s, line }); continue;
+        }
+        const two = src.slice(i, i + 2);
+        if (['->', '=>', '==', '!=', '<=', '>=', '&&', '||'].includes(two)) {
+          toks.push({ k: 'op', v: two, line }); i += 2; continue;
+        }
+        toks.push({ k: 'op', v: ch, line }); i++;
+      }
+      toks.push({ k: 'eof', v: '', line });
+      return toks;
+    }
+
+    function runKrell(src) {
+      const lines = [];
+      const toks = tokenize(src);
+      let pos = 0;
+      const peek = (o = 0) => toks[pos + o] || { k: 'eof', v: '', line: 0 };
+      const eat = (v) => (peek().v === v ? toks[pos++] : null);
+      const expect = (v) => {
+        const t = peek();
+        if (t.v !== v) throw new Error(`Line ${t.line}: expected '${v}', found '${t.v}'`);
+        return toks[pos++];
+      };
+
+      const funcs = new Map();
+      const enums = new Map();
+
+      function skipType() {
+        if (peek().v === '[') { pos++; skipType(); expect(']'); return; }
+        if (peek().v === 'map') { pos++; expect('['); skipType(); expect(','); skipType(); expect(']'); return; }
+        pos++;
+      }
+
+      function parseBlock() {
+        expect('{');
+        const body = [];
+        while (peek().v !== '}' && peek().k !== 'eof') body.push(parseStmt());
+        expect('}');
+        return body;
+      }
+
+      function parseStmt() {
+        const t = peek();
+        if (t.k === 'id' && (t.v === 'let' || t.v === 'var')) {
+          pos++;
+          const name = toks[pos++].v;
+          if (eat(':')) skipType();
+          expect('=');
+          return { s: 'decl', name, expr: parseExpr() };
+        }
+        if (t.k === 'id' && t.v === 'if') {
+          pos++;
+          const cond = parseExpr();
+          const thenB = parseBlock();
+          let elseB = null;
+          if (peek().k === 'id' && peek().v === 'else') {
+            pos++;
+            elseB = peek().v === 'if' ? [parseStmt()] : parseBlock();
+          }
+          return { s: 'if', cond, thenB, elseB };
+        }
+        if (t.k === 'id' && t.v === 'while') {
+          pos++;
+          return { s: 'while', cond: parseExpr(), body: parseBlock() };
+        }
+        if (t.k === 'id' && t.v === 'for') {
+          pos++;
+          const v = toks[pos++].v;
+          expect('in');
+          const iter = parseExpr();
+          return { s: 'for', v, iter, body: parseBlock() };
+        }
+        if (t.k === 'id' && t.v === 'match') {
+          pos++;
+          const expr = parseExpr();
+          expect('{');
+          const arms = [];
+          while (peek().v !== '}' && peek().k !== 'eof') {
+            let pat;
+            if (peek().v === '_') { pos++; pat = { wild: true }; }
+            else if (peek().k === 'num' || peek().k === 'str') { pat = { lit: toks[pos++].v }; }
+            else if (peek().v === 'true' || peek().v === 'false') { pat = { lit: toks[pos++].v === 'true' }; }
+            else {
+              const en = toks[pos++].v; expect('.'); const vr = toks[pos++].v;
+              pat = { en, vr };
+            }
+            expect('=>');
+            const body = peek().v === '{' ? parseBlock() : [parseStmt()];
+            eat(',');
+            arms.push({ pat, body });
+          }
+          expect('}');
+          return { s: 'match', expr, arms };
+        }
+        if (t.k === 'id' && t.v === 'return') {
+          pos++;
+          const expr = (peek().v === '}' || peek().k === 'eof') ? null : parseExpr();
+          return { s: 'ret', expr };
+        }
+        if (t.k === 'id' && t.v === 'break') { pos++; return { s: 'break' }; }
+        if (t.k === 'id' && t.v === 'continue') { pos++; return { s: 'cont' }; }
+        const lhs = parseExpr();
+        if (eat('=')) return { s: 'assign', lhs, rhs: parseExpr() };
+        return { s: 'expr', expr: lhs };
+      }
+
+      function parseExpr(minP = 0) {
+        let left = parseUnary();
+        const prec = { '||': 1, '&&': 2, '==': 3, '!=': 3, '<': 4, '<=': 4, '>': 4, '>=': 4, '+': 5, '-': 5, '*': 6, '/': 6, '%': 6 };
+        while (peek().k === 'op' && prec[peek().v] !== undefined && prec[peek().v] >= minP) {
+          const op = toks[pos++].v;
+          const right = parseExpr(prec[op] + 1);
+          left = { e: 'bin', op, left, right };
+        }
+        return left;
+      }
+
+      function parseUnary() {
+        if (eat('-')) return { e: 'neg', x: parseUnary() };
+        if (eat('!')) return { e: 'not', x: parseUnary() };
+        return parsePostfix();
+      }
+
+      function parsePostfix() {
+        let x = parsePrimary();
+        while (true) {
+          if (eat('(')) {
+            const args = [];
+            while (peek().v !== ')' && peek().k !== 'eof') {
+              args.push(parseExpr());
+              eat(',');
+            }
+            expect(')');
+            x = { e: 'call', callee: x, args };
+          } else if (eat('[')) {
+            const idx = parseExpr();
+            expect(']');
+            x = { e: 'idx', obj: x, idx };
+          } else if (eat('.')) {
+            const field = toks[pos++].v;
+            x = { e: 'field', obj: x, field };
+          } else break;
+        }
+        return x;
+      }
+
+      function parsePrimary() {
+        const t = peek();
+        if (t.k === 'num' || t.k === 'str' || t.k === 'fstr') { pos++; return { e: t.k, v: t.v }; }
+        if (t.k === 'id' && t.v === 'true') { pos++; return { e: 'bool', v: true }; }
+        if (t.k === 'id' && t.v === 'false') { pos++; return { e: 'bool', v: false }; }
+        if (t.k === 'id') { pos++; return { e: 'var', v: t.v }; }
+        if (eat('(')) { const x = parseExpr(); expect(')'); return x; }
+        if (eat('[')) {
+          const els = [];
+          while (peek().v !== ']' && peek().k !== 'eof') { els.push(parseExpr()); eat(','); }
+          expect(']');
+          return { e: 'arr', els };
+        }
+        if (eat('{')) {
+          const entries = [];
+          while (peek().v !== '}' && peek().k !== 'eof') {
+            const k = parseExpr(); expect(':'); const v = parseExpr(); entries.push([k, v]); eat(',');
+          }
+          expect('}');
+          return { e: 'map', entries };
+        }
+        throw new Error(`Line ${t.line}: unexpected token '${t.v}'`);
+      }
+
+      while (peek().k !== 'eof') {
+        const t = peek();
+        if (t.v === 'pub') { pos++; continue; }
+        if (t.v === 'enum') {
+          pos++;
+          const name = toks[pos++].v;
+          expect('{');
+          const vars = new Map();
+          let idx = 0;
+          while (peek().v !== '}' && peek().k !== 'eof') { vars.set(toks[pos++].v, idx++); eat(','); }
+          expect('}');
+          enums.set(name, vars);
+        } else if (t.v === 'fun') {
+          pos++;
+          const name = toks[pos++].v;
+          expect('(');
+          const params = [];
+          while (peek().v !== ')' && peek().k !== 'eof') {
+            const pn = toks[pos++].v; expect(':'); skipType(); params.push(pn); eat(',');
+          }
+          expect(')');
+          if (eat('->')) skipType();
+          eat('!');
+          funcs.set(name, { params, body: parseBlock() });
+        } else {
+          throw new Error(`Line ${t.line}: unexpected top-level '${t.v}'`);
+        }
+      }
+
+      const RET = { __sig: 'ret' }, BRK = { __sig: 'brk' }, CNT = { __sig: 'cnt' };
+      let steps = 0;
+      const tick = () => { if (++steps > 50000) throw new Error('Execution step limit exceeded (50,000 steps)'); };
+
+      function evalExpr(ex, env) {
+        tick();
+        if (ex.e === 'num' || ex.e === 'str' || ex.e === 'bool') return ex.v;
+        if (ex.e === 'fstr') {
+          return ex.v.map((p) => {
+            if (p.t === 'lit') return p.v;
+            const sub = runKrellExpr(p.v, env);
+            return formatVal(sub);
+          }).join('');
+        }
+        if (ex.e === 'var') {
+          if (env.has(ex.v)) return env.get(ex.v);
+          if (enums.has(ex.v)) return { __enumType: ex.v };
+          throw new Error(`Unknown variable '${ex.v}'`);
+        }
+        if (ex.e === 'arr') return ex.els.map((a) => evalExpr(a, env));
+        if (ex.e === 'map') {
+          const m = new Map();
+          for (const [k, v] of ex.entries) m.set(evalExpr(k, env), evalExpr(v, env));
+          return m;
+        }
+        if (ex.e === 'neg') return -evalExpr(ex.x, env);
+        if (ex.e === 'not') return !evalExpr(ex.x, env);
+        if (ex.e === 'field') {
+          const o = evalExpr(ex.obj, env);
+          if (o && o.__enumType && enums.get(o.__enumType).has(ex.field)) {
+            return { __enum: o.__enumType, __var: ex.field, __tag: enums.get(o.__enumType).get(ex.field) };
+          }
+          return o[ex.field];
+        }
+        if (ex.e === 'idx') {
+          const o = evalExpr(ex.obj, env);
+          const idx = evalExpr(ex.idx, env);
+          return o instanceof Map ? o.get(idx) : o[idx];
+        }
+        if (ex.e === 'bin') {
+          if (ex.op === '&&') return evalExpr(ex.left, env) && evalExpr(ex.right, env);
+          if (ex.op === '||') return evalExpr(ex.left, env) || evalExpr(ex.right, env);
+          const a = evalExpr(ex.left, env), b = evalExpr(ex.right, env);
+          const av = a && a.__enum ? a.__tag : a;
+          const bv = b && b.__enum ? b.__tag : b;
+          switch (ex.op) {
+            case '+': return a + b;
+            case '-': return a - b;
+            case '*': return a * b;
+            case '/': return a / b;
+            case '%': return a % b;
+            case '==': return av === bv;
+            case '!=': return av !== bv;
+            case '<': return a < b;
+            case '<=': return a <= b;
+            case '>': return a > b;
+            case '>=': return a >= b;
+          }
+        }
+        if (ex.e === 'call' && ex.callee.e === 'var') {
+          const name = ex.callee.v;
+          const args = ex.args.map((a) => evalExpr(a, env));
+          if (name === 'say') { lines.push(formatVal(args[0])); return null; }
+          if (name === 'str') return formatVal(args[0]);
+          if (name === 'len') return args[0] instanceof Map ? args[0].size : [...args[0]].length;
+          if (name === 'push') { args[0].push(args[1]); return null; }
+          if (name === 'pop') return args[0].pop();
+          const fn = funcs.get(name);
+          if (!fn) throw new Error(`Unknown function '${name}'`);
+          const local = new Map();
+          fn.params.forEach((p, idx) => local.set(p, args[idx]));
+          const r = evalBlock(fn.body, local);
+          return r && r.__sig === 'ret' ? r.val : null;
+        }
+        throw new Error('Unsupported expression in browser preview');
+      }
+
+      function runKrellExpr(exprSrc, env) {
+        const savedToks = toks.slice();
+        const savedPos = pos;
+        const inner = tokenize(exprSrc);
+        toks.length = 0; toks.push(...inner); pos = 0;
+        const ast = parseExpr();
+        const val = evalExpr(ast, env);
+        toks.length = 0; toks.push(...savedToks); pos = savedPos;
+        return val;
+      }
+
+      function evalBlock(body, env) {
+        for (const st of body) {
+          tick();
+          if (st.s === 'decl') env.set(st.name, evalExpr(st.expr, env));
+          else if (st.s === 'expr') evalExpr(st.expr, env);
+          else if (st.s === 'assign') {
+            const val = evalExpr(st.rhs, env);
+            if (st.lhs.e === 'var') env.set(st.lhs.v, val);
+            else if (st.lhs.e === 'idx') {
+              const o = evalExpr(st.lhs.obj, env), k = evalExpr(st.lhs.idx, env);
+              if (o instanceof Map) o.set(k, val); else o[k] = val;
+            }
+          } else if (st.s === 'ret') return { __sig: 'ret', val: st.expr ? evalExpr(st.expr, env) : null };
+          else if (st.s === 'break') return BRK;
+          else if (st.s === 'cont') return CNT;
+          else if (st.s === 'if') {
+            const r = evalExpr(st.cond, env) ? evalBlock(st.thenB, env) : (st.elseB ? evalBlock(st.elseB, env) : null);
+            if (r) return r;
+          } else if (st.s === 'while') {
+            while (evalExpr(st.cond, env)) {
+              const r = evalBlock(st.body, env);
+              if (r === BRK) break;
+              if (r && r.__sig === 'ret') return r;
+            }
+          } else if (st.s === 'for') {
+            const col = evalExpr(st.iter, env);
+            const items = col instanceof Map ? [...col.keys()] : [...col];
+            for (const item of items) {
+              env.set(st.v, item);
+              const r = evalBlock(st.body, env);
+              if (r === BRK) break;
+              if (r && r.__sig === 'ret') return r;
+            }
+          } else if (st.s === 'match') {
+            const sv = evalExpr(st.expr, env);
+            for (const arm of st.arms) {
+              const p = arm.pat;
+              const hit = p.wild || (p.en ? (sv && sv.__enum === p.en && sv.__var === p.vr) : sv === p.lit);
+              if (hit) {
+                const r = evalBlock(arm.body, env);
+                if (r) return r;
+                break;
+              }
+            }
+          }
+        }
+        return null;
+      }
+
+      const mainFn = funcs.get('main');
+      if (!mainFn) throw new Error('Missing `fun main()`');
+      evalBlock(mainFn.body, new Map());
+      return lines.join('\n');
+    }
+
+    function execute() {
+      const t0 = performance.now();
+      output.classList.remove('pg-err');
+      try {
+        const res = runKrell(editor.value);
+        output.textContent = res || '(no output)';
+        status.textContent = `Ran in ${(performance.now() - t0).toFixed(1)} ms`;
+      } catch (err) {
+        output.classList.add('pg-err');
+        output.textContent = `Error: ${err.message}`;
+        status.textContent = 'Error';
+      }
+    }
+
+    preset.addEventListener('change', () => {
+      editor.value = PRESETS[preset.value];
+      execute();
+    });
+    document.getElementById('run-btn').addEventListener('click', execute);
+    document.getElementById('clear-btn').addEventListener('click', () => { output.textContent = ''; status.textContent = 'Cleared'; });
+    editor.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); execute(); }
+    });
+
+    editor.value = PRESETS.hello;
+    execute();
+  </script>
+</body>
+</html>
