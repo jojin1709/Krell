@@ -7,7 +7,9 @@ use clap::{Parser, Subcommand};
 
 mod fmt;
 mod lsp;
+mod manifest;
 mod modules;
+mod test_runner;
 
 #[derive(Parser)]
 #[command(name = "krell", version)]
@@ -26,24 +28,29 @@ enum Commands {
     },
     /// Check a Krell source file for errors (no output file).
     Check {
-        /// Path to a .krl source file
-        file: String,
+        /// Path to a .krl source file (defaults to krell.toml entry)
+        file: Option<String>,
         /// Emit machine-readable JSON errors
         #[arg(long)]
         json: bool,
     },
     /// Compile a Krell source file to a native executable.
     Build {
-        /// Path to a .krl source file
-        file: String,
+        /// Path to a .krl source file (defaults to krell.toml entry)
+        file: Option<String>,
         /// Optional output executable path
         #[arg(short = 'o', long = "output")]
         output: Option<String>,
     },
     /// Compile and run a Krell source file.
     Run {
-        /// Path to a .krl source file
-        file: String,
+        /// Path to a .krl source file (defaults to krell.toml entry)
+        file: Option<String>,
+    },
+    /// Discover and run *_test.krl files with leak checking.
+    Test {
+        /// File or directory to search for *_test.krl (defaults to ".")
+        path: Option<String>,
     },
     /// Format a Krell source file in place (or verify formatting with --check).
     Fmt {
@@ -63,11 +70,28 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Commands::New { name } => cmd_new(&name),
-        Commands::Check { file, json } => cmd_check(&file, json),
-        Commands::Build { file, output } => {
-            cmd_build(&file, output.as_deref()).map(|_| ()).into_exit()
-        }
-        Commands::Run { file } => cmd_run(&file),
+        Commands::Check { file, json } => match manifest::resolve_entry(file.as_deref()) {
+            Ok(path) => cmd_check(&path, json),
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Build { file, output } => match manifest::resolve_entry(file.as_deref()) {
+            Ok(path) => cmd_build(&path, output.as_deref()).map(|_| ()).into_exit(),
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Run { file } => match manifest::resolve_entry(file.as_deref()) {
+            Ok(path) => cmd_run(&path),
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Test { path } => test_runner::cmd_test(path.as_deref()),
         Commands::Fmt { file, check } => cmd_fmt(&file, check),
         Commands::Lsp => match lsp::run_stdio() {
             Ok(()) => ExitCode::SUCCESS,
@@ -134,8 +158,15 @@ fun main() {
         eprintln!("Couldn't write {}: {}", file.display(), e);
         return ExitCode::from(1);
     }
+    let toml =
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"hello.krl\"\n");
+    let manifest_path = dir.join("krell.toml");
+    if let Err(e) = fs::write(&manifest_path, toml) {
+        eprintln!("Couldn't write {}: {}", manifest_path.display(), e);
+        return ExitCode::from(1);
+    }
     println!("Created a new Krell project in {}/", name);
-    println!("  Try: krell run {}/hello.krl", name);
+    println!("  Try: cd {} && krell run", name);
     ExitCode::SUCCESS
 }
 

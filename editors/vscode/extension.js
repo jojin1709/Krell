@@ -187,6 +187,34 @@ class KrellLspClient {
     });
   }
 
+  hover(uri, line, character) {
+    return this.sendRequest('textDocument/hover', {
+      textDocument: { uri },
+      position: { line, character },
+    });
+  }
+
+  definition(uri, line, character) {
+    return this.sendRequest('textDocument/definition', {
+      textDocument: { uri },
+      position: { line, character },
+    });
+  }
+
+  completion(uri, line, character) {
+    return this.sendRequest('textDocument/completion', {
+      textDocument: { uri },
+      position: { line, character },
+    });
+  }
+
+  formatting(uri) {
+    return this.sendRequest('textDocument/formatting', {
+      textDocument: { uri },
+      options: { tabSize: 4, insertSpaces: true },
+    });
+  }
+
   async stop() {
     if (!this.proc) return;
     this.stopped = true;
@@ -352,9 +380,98 @@ async function formatActiveFile() {
   });
 }
 
+function toVsRange(lspRange) {
+  const startLine = lspRange && lspRange.start ? lspRange.start.line : 0;
+  const startChar = lspRange && lspRange.start ? lspRange.start.character : 0;
+  const endLine = lspRange && lspRange.end ? lspRange.end.line : startLine;
+  const endChar = lspRange && lspRange.end ? lspRange.end.character : startChar;
+  return new vscode.Range(startLine, startChar, endLine, endChar);
+}
+
+function registerLspProviders(context) {
+  const selector = { language: 'krell' };
+
+  context.subscriptions.push(
+    vscode.languages.registerHoverProvider(selector, {
+      async provideHover(doc, pos) {
+        if (!lspClient) return null;
+        try {
+          const res = await lspClient.hover(doc.uri.toString(), pos.line, pos.character);
+          if (!res || !res.contents) return null;
+          const value = typeof res.contents === 'string' ? res.contents : res.contents.value;
+          return value ? new vscode.Hover(new vscode.MarkdownString(value)) : null;
+        } catch {
+          return null;
+        }
+      },
+    }),
+    vscode.languages.registerDefinitionProvider(selector, {
+      async provideDefinition(doc, pos) {
+        if (!lspClient) return null;
+        try {
+          const res = await lspClient.definition(doc.uri.toString(), pos.line, pos.character);
+          if (!res || !res.uri || !res.range) return null;
+          return new vscode.Location(vscode.Uri.parse(res.uri), toVsRange(res.range));
+        } catch {
+          return null;
+        }
+      },
+    }),
+    vscode.languages.registerCompletionItemProvider(
+      selector,
+      {
+        async provideCompletionItems(doc, pos) {
+          if (!lspClient) return [];
+          try {
+            const res = await lspClient.completion(doc.uri.toString(), pos.line, pos.character);
+            const items = res && Array.isArray(res.items) ? res.items : [];
+            return items.map((item) => {
+              const ci = new vscode.CompletionItem(item.label, mapCompletionKind(item.kind));
+              if (item.detail) ci.detail = item.detail;
+              return ci;
+            });
+          } catch {
+            return [];
+          }
+        },
+      },
+      '.',
+      '@',
+    ),
+    vscode.languages.registerDocumentFormattingEditProvider(selector, {
+      async provideDocumentFormattingEdits(doc) {
+        if (!lspClient) return [];
+        try {
+          const edits = await lspClient.formatting(doc.uri.toString());
+          if (!Array.isArray(edits)) return [];
+          return edits.map((e) => vscode.TextEdit.replace(toVsRange(e.range), e.newText));
+        } catch {
+          return [];
+        }
+      },
+    }),
+  );
+}
+
+function mapCompletionKind(kind) {
+  switch (kind) {
+    case 3:
+      return vscode.CompletionItemKind.Function;
+    case 14:
+      return vscode.CompletionItemKind.Keyword;
+    case 22:
+      return vscode.CompletionItemKind.Struct;
+    case 25:
+      return vscode.CompletionItemKind.TypeParameter;
+    default:
+      return vscode.CompletionItemKind.Text;
+  }
+}
+
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('krell');
   context.subscriptions.push(diagnostics);
+  registerLspProviders(context);
 
   context.subscriptions.push(
     vscode.commands.registerCommand('krell.runFile', runActiveFile),

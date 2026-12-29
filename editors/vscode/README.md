@@ -6,7 +6,7 @@ Syntax highlighting, snippets, live LSP diagnostics, and **Run** / **Format** co
 
 - Syntax highlighting and bracket/comment configuration for `.krl` files
 - Code snippets (`main`, `main!`, `fun`, `pubfun`, `struct`, `let`, `var`, `if`, `ife`, `for`, `while`, `catch`, `limit`, `allow`, `import`, `say`)
-- Live errors via `krell lsp`
+- Live errors, hover, go-to-definition, completion, and Format Document via `krell lsp`
 - **Krell: Run File** (`krell.runFile`)
 - **Krell: Format File** (`krell.formatFile`)
 
@@ -15,9 +15,9 @@ Syntax highlighting, snippets, live LSP diagnostics, and **Run** / **Format** co
 1. Download the `krell-windows-x86_64.zip` release from GitHub Releases and unzip it (for example, to `C:\krell\`).
 2. Install the extension from the packaged `.vsix`:
    ```powershell
-   code --install-extension editors\vscode\krell-lang-0.5.0.vsix
+   code --install-extension editors\vscode\krell-lang-0.5.1.vsix
    ```
-   Or in VS Code: open **Extensions**, click `...`, choose **Install from VSIX...**, and select `krell-lang-0.5.0.vsix`.
+   Or in VS Code: open **Extensions**, click `...`, choose **Install from VSIX...**, and select `krell-lang-0.5.1.vsix`.
 3. Open **Settings** (`Ctrl+,`), search for **`krell.path`**, and set it to your `krell.exe` path (for example, `C:\krell\krell.exe`) if `krell` is not on your `PATH`.
 
 ## Commands
