@@ -8,6 +8,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.4.0] — 2026-12-29
+
+Pre-release adding developer tooling, runtime stack traces, HTTPS/TLS, multi-threading, and per-thread-tree safety limits.
+
+### Added
+- **Tooling & Diagnostics:**
+  - `kestrel fmt [--check] <file>` deterministic source formatter (4-space indent, LF newlines, comment/string-safe, idempotent).
+  - `kestrel lsp` minimal stdio Language Server Protocol server.
+  - Zero-allocation runtime stack traces (`kestrel_rt_call_enter_named`) on runtime errors.
+- **Networking & Concurrency:**
+  - **HTTPS/TLS** support in `http_get` / `http_post` via `ureq` (`native-tls` / Windows SChannel; zero OpenSSL DLLs, zero `vcruntime140.dll`). Gated on non-`windows-gnu` targets; `windows-gnu` keeps the `http://` fallback.
+  - **Multi-threading** with thread-safe `OnceLock<Mutex<Store>>`, `spawn(worker)`, and `join(t)`.
+- **Safety Limits & Hardening (not a secure sandbox):**
+  - `@allow` permissions are inherited per thread via `thread_local!` `THREAD_PERMS` with an unpoppable floor (`THREAD_PERM_FLOOR`), plus canonicalized/UNC/device path hardening.
+  - `@limit` resource contracts are enforced **per thread tree** via shared `Arc<Mutex<ContractFrame>>` budgets so spawned threads inherit and share the parent's remaining memory and step budget without creating extra budget; unrelated threads remain isolated.
+  - Added 23 verified upstream license files in `LICENSES/` and updated `packaging/windows/MANIFEST.md`.
+  - Added `docs/SECURITY_REVIEW.md` documenting findings and remaining known limits (including the filesystem check-then-open TOCTOU race).
+  - **121 tests passing** across all 7 crates (Windows MSVC CI 3/3 green).
+
+---
+
 ## [0.3.0] — 2026-12-28
 
 ### Added

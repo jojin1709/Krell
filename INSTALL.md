@@ -1,4 +1,4 @@
-# Installing Kestrel (v0.3.0) on Windows
+# Installing Kestrel (v0.4.0) on Windows
 
 You do **not** need Rust, Visual Studio, MinGW, or any extra installer to use Kestrel.
 
@@ -23,7 +23,7 @@ Open PowerShell or Command Prompt in that folder and run:
 You should see:
 
 ```text
-kestrel 0.3.0
+kestrel 0.4.0
 ```
 
 ## 3. Run your first program
@@ -51,11 +51,12 @@ If you want to run `kestrel` from any folder:
 4. Add `C:\kestrel` (the folder where `kestrel.exe` is).
 5. Restart PowerShell and run `kestrel version`.
 
-## Known Limits in v0.1.0
+## Known Limits in v0.4.0
 
 - **Windows `x86_64` only** (Linux and macOS are not built yet).
-- **Single-threaded runtime** (no threads or async yet).
-- **Reference cycles are not collected:** acyclic data is freed immediately with zero leaks, and `say()` prints `<cycle>` safely, but a cycle of structs/arrays stays alive until the program exits.
+- **`@allow` and `@limit` are safety limits, not a secure sandbox:** they guard against accidental runaway memory/steps and unintended file/network calls, not adversarial code or OS-level TOCTOU races.
+- **HTTPS/TLS uses Windows SChannel (`native-tls`)** in MSVC / release builds; `windows-gnu` source builds fall back to plain `http://` only.
 - **`sqrt()` on negative floats returns `NaN`** (standard IEEE 754).
 - **Recursion depth is capped at `100,000` calls** on a 128 MB user stack (exits cleanly with code `1` and a friendly message).
-- **No package manager, debugger, or language server (LSP) yet.**
+- **Reference cycles** are not collected automatically, but `collect_cycles() -> int` frees unreachable cycles on demand.
+- **No package manager or debugger yet.** (A minimal stdio LSP server is available via `kestrel lsp`.)

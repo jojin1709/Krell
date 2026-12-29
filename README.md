@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20x86__64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x86_64">
-  <img src="https://img.shields.io/badge/Status-Milestone%208%20%28fmt%29-238636?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-v0.4.0%20Pre--release-238636?style=flat-square" alt="Status">
   <a href="https://github.com/jojin1709/kestrel/actions/workflows/ci.yml"><img src="https://github.com/jojin1709/kestrel/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
   <br>
@@ -46,11 +46,12 @@
 - **Clean, Readable Syntax** — Small keyword surface, type inference for `let`/`var`, no semicolons, `struct`, `map`, `import`, `for-in`, `if`/`else if`/`else`, `while`, `break`, `continue`, short-circuiting `&&`/`||`, and `str()`.
 - **Explicit Error Handling (No Hidden Exceptions)** — Fallible functions (`-> T !` / `-> !`) use a hidden `err_out` pointer with **zero heap allocation on the success path**. Callers handle errors with `try`, short-circuiting `or`, or `catch err { ... }` (void `-> !` calls may fall through after `catch`). `main() -> !` prints the error and exits `1`.
 - **Native Speed via Cranelift** — Compiles straight to native `x86_64` COFF object code and links with bundled `lld-link.exe` against `kestrel_runtime.dll` (no interpreter, VM, or external C toolchain required in release builds).
-- **No Garbage Collector** — `int`, `float`, and `bool` are native Cranelift values (`i64`/`f64`/`i64`). Heap values (`string`, `struct`, `[T]`, `map[K, V]`, `json`) live in a single `thread_local!` reference-counted slab `Store` with **iterative** release (verified at 100,000+ depth).
-- **Checked Runtime Errors** — Array out-of-bounds, `pop()` on empty array, `remove_at()` out-of-bounds, `substr()` out-of-range, integer/float divide by zero, integer modulo by zero, `i64::MIN / -1`, and excessive recursion (`MAX_CALL_DEPTH = 100,000` on a 128 MB user stack) print a friendly message with file and line and exit with code `1`.
+- **No Garbage Collector** — `int`, `float`, and `bool` are native Cranelift values (`i64`/`f64`/`i64`). Heap values (`string`, `struct`, `[T]`, `map[K, V]`, `json`) live in a thread-safe reference-counted slab `Store` (`OnceLock<Mutex<Store>>`) with **iterative** release (verified at 100,000+ depth) and on-demand `collect_cycles()`.
+- **Checked Runtime Errors & Stack Traces** — Array out-of-bounds, `pop()` on empty array, `remove_at()` out-of-bounds, `substr()` out-of-range, integer/float divide by zero, integer modulo by zero, `i64::MIN / -1`, and excessive recursion (`MAX_CALL_DEPTH = 100,000` on a 128 MB user stack) print a friendly message with file, line, and zero-allocation runtime stack trace, and exit with code `1`.
 - **Friendly Compile Diagnostics** — Invalid syntax and type errors report file, line, column, caret, plain-English explanation, and a suggested fix, with `MAX_DEPTH = 128` on an 8 MB parser thread. Supports `NO_COLOR` and `--json` for tooling.
 - **Milestone 4 Standard Builtins** — Unicode-aware string functions (`len`, `substr`, `trim`, `to_upper`, `to_lower`, `contains`, `starts_with`, `ends_with`, `replace`, fallible `split`, `parse_int`, `parse_float`), math & conversions (`abs`, `min`, `max`, `floor`, `ceil`, `round`, `pow`, `sqrt`, `to_float`, fallible `to_int`), file I/O (`read_file`, `write_file`, `append_file`, `file_exists`), keyboard `input()`, and `serde_json` JSON (`json` type).
-- **Milestone 5 Resource Contracts & Permissions** — `@limit(memory: 64MB, steps: 1_000_000)` enforces live heap-byte and call/loop step budgets (zero extra loop instructions when unused, tighten-only nesting, friendly exit-`1` errors). `@allow(fs.read: "data/", fs.write: false, net: false)` enforces tighten-only file permissions with normalized `..` path-traversal rejection.
+- **Safety Limits (`@limit` & `@allow`) — not a secure sandbox** — `@limit(memory: 64MB, steps: 1_000_000)` enforces live heap-byte and call/loop step budgets **per thread tree** (spawned threads share the parent's remaining `Arc<Mutex<ContractFrame>>` budget; zero extra loop instructions when unused; tighten-only nesting). `@allow(fs.read: "data/", fs.write: false, net: false)` enforces tighten-only, thread-inherited file and network permissions with path normalization and UNC/device rejection. These are guardrails against accidental bugs, not a secure sandbox against untrusted code.
+- **Networking, Threads & Tooling (v0.4.0)** — `spawn(worker)` / `join(t)` multi-threading, HTTPS/TLS via Windows SChannel (`native-tls` on MSVC/release builds), `kestrel fmt [--check]`, and minimal stdio `kestrel lsp`.
 - **Simple, Modular Workspace** — Seven focused Rust crates (`lexer` → `parser` → `types` → `ir` → `codegen` → `runtime` → `cli`).
 
 ---
@@ -123,7 +124,7 @@ Nested `@limit` and `@allow` scopes are **tighten-only** (inner functions cannot
 
 ### Use Kestrel (no Rust, MinGW, or Visual Studio needed)
 
-Download **`kestrel-windows-x86_64.zip`** (and optional `.sha256` checksum) from the **[`v0.3.0` release](https://github.com/jojin1709/kestrel/releases/tag/v0.3.0)** and unzip it — nothing else to install:
+Download **`kestrel-windows-x86_64.zip`** (and optional `.sha256` checksum) from the **[`v0.4.0` pre-release](https://github.com/jojin1709/kestrel/releases/tag/v0.4.0)** and unzip it — nothing else to install:
 
 ```powershell
 .\kestrel.exe --version
@@ -165,17 +166,19 @@ cargo run -p cli -- run examples/config.ks
 | `kestrel build [-o <path>] <file>` | Compile to native object code, link `<name>.exe` (or `<path>`), and copy `kestrel_runtime.dll` next to it (when using the bundled toolchain). |
 | `kestrel run <file>` | Build and execute the resulting native executable (`KESTREL_CHECK_LEAKS=1` checks zero live heap objects; `KESTREL_REPORT_PEAK_MEM=1` prints peak working set MB). |
 | `kestrel fmt [--check] <file>` | Format a `.ks` source file in place (4-space indent, LF newlines, idempotent) or check formatting in CI. |
-| `kestrel version` / `--version` | Print the Kestrel version (`kestrel 0.3.0`). |
+| `kestrel lsp` | Run the minimal stdio Language Server Protocol server. |
+| `kestrel version` / `--version` | Print the Kestrel version (`kestrel 0.4.0`). |
 
 ---
 
 ## Known Limitations
 
 - **Recursion depth limit**: User programs run on a dedicated 128 MB stack thread. Calls nested deeper than `100,000` frames (`MAX_CALL_DEPTH = 100,000`) exit cleanly with code `1` and a friendly runtime error message instead of overflowing the OS stack.
-- **Reference cycles**: Kestrel uses pure reference counting with no cycle collector yet. Non-cyclic data is freed immediately when refcounts reach zero; deliberate reference cycles (e.g. via `struct Node { children: [Node] }` pointing back to an ancestor) stay live until process exit. `say()` detects cycles safely and prints `<cycle>`. (JSON values are deep-copied, so they cannot form cycles.)
+- **Reference cycles**: Acyclic data is freed immediately when refcounts reach zero; deliberate reference cycles stay live until `collect_cycles()` is called or process exit. `say()` detects cycles safely and prints `<cycle>`. (JSON values are deep-copied, so they cannot form cycles.)
 - **Direct struct self-containment**: `struct A { next: A }` (or mutual direct cycles `A -> B -> A`) is a compile error. Use array indirection (`[Node]`).
+- **`@allow` / `@limit` are safety limits, not a secure sandbox**: They guard against runaway budgets and accidental file/network access within a thread tree, but do not provide OS-level isolation (for example, filesystem checks have a check-then-open TOCTOU race). See [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md).
 - **`sqrt()` on negatives**: Returns `NaN` (standard IEEE 754 behavior).
-- **Platform & threading**: currently targets Windows `x86_64` with a single-threaded runtime (`thread_local! RefCell<Store>`).
+- **Platform & TLS**: currently targets Windows `x86_64` with multi-threaded `OnceLock<Mutex<Store>>`. HTTPS/TLS uses Windows SChannel (`native-tls`) on MSVC/release builds; `windows-gnu` source builds fall back to plain `http://`.
 
 ---
 
@@ -190,7 +193,7 @@ cargo run -p cli -- run examples/config.ks
 | **Milestone 5** | Resource Contracts (`@limit(memory: ..., steps: ...)`) with tracked live heap bytes, call/loop step budgets, zero loop overhead when unused, and tighten-only nesting; plus `@allow(fs.read: ..., fs.write: ..., net: ...)` with normalized `..` path-traversal rejection. | **Done** |
 | **Milestone 6** | Module visibility (`pub fun` / `pub struct`, backwards-compatible) and iterative `collect_cycles() -> int` root-counting + mark-sweep cycle collector. | **Done** |
 | **Milestone 7** | OS/CLI/directory stdlib (`args`, `env`, `time_ms`, `sleep`, `list_dir`, `make_dir`, `delete_file`) and dependency-free HTTP/1.1 (`http_get`, `http_post`, `http://` only) actively enforcing `@allow(net: ...)`. | **Done** |
-| **Milestone 8** | Developer tooling: `kestrel fmt [--check] <file>` deterministic source formatter (LSP planned next). | **In Progress** |
+| **Milestone 8** | Developer tooling: `kestrel fmt [--check] <file>`, minimal stdio `kestrel lsp`, runtime stack traces, HTTPS/TLS (`native-tls`), multi-threading (`spawn`/`join`), and per-thread-tree `@limit`/`@allow` safety limits. | **Done** |
 
 ---
 
