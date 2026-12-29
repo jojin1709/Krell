@@ -3763,8 +3763,11 @@ mod tests {
         assert!(!path_allowed_by_prefix(r"\\server\share\file.txt", "data/"));
         assert!(!path_allowed_by_prefix("//server/share/file.txt", "data/"));
         assert!(!path_allowed_by_prefix(r"\\?\C:\Windows\win.ini", "data/"));
-        // Windows case insensitivity
+        // Windows case insensitivity (case-sensitive on Unix)
+        #[cfg(windows)]
         assert!(path_allowed_by_prefix("DATA/ok.txt", "data/"));
+        #[cfg(not(windows))]
+        assert!(!path_allowed_by_prefix("DATA/ok.txt", "data/"));
         // Non-matching sibling prefix (`data2/` must NOT match `data`)
         assert!(!path_allowed_by_prefix("data2/ok.txt", "data"));
     }
