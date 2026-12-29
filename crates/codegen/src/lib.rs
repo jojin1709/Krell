@@ -195,6 +195,16 @@ struct StructMetaData {
     fields: Vec<(DataId, i64, i64)>, // (field_name_id, field_name_len, kind_code)
 }
 
+fn host_call_conv() -> CallConv {
+    if cfg!(windows) {
+        CallConv::WindowsFastcall
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        CallConv::AppleAarch64
+    } else {
+        CallConv::SystemV
+    }
+}
+
 fn emit_data_symbol(
     module: &mut ObjectModule,
     name: &str,
@@ -285,7 +295,7 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
     let mut func_sigs: HashMap<String, (Vec<Ty>, Ty, bool)> = HashMap::new();
     for f in &program.functions {
         let mut sig = module.make_signature();
-        sig.call_conv = CallConv::WindowsFastcall;
+        sig.call_conv = host_call_conv();
         let params: Vec<Ty> = f.param_types.iter().map(map_ty).collect();
         let ret = map_ty(&f.ret);
         for p in &params {
@@ -305,7 +315,7 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
     }
 
     let mut entry_sig = module.make_signature();
-    entry_sig.call_conv = CallConv::WindowsFastcall;
+    entry_sig.call_conv = host_call_conv();
     let entry_id = module
         .declare_function("krell_entry", Linkage::Export, &entry_sig)
         .map_err(|e| format!("declare entry: {e}"))?;
@@ -361,7 +371,7 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
               ret: Option<types::Type>|
      -> Result<FuncId, String> {
         let mut sig = module.make_signature();
-        sig.call_conv = CallConv::WindowsFastcall;
+        sig.call_conv = host_call_conv();
         for &p in params {
             sig.params.push(AbiParam::new(p));
         }
@@ -656,7 +666,7 @@ fn define_entry(
     frontend_config: cranelift_codegen::isa::TargetFrontendConfig,
 ) -> Result<(), String> {
     let mut ctx = module.make_context();
-    ctx.func.signature.call_conv = CallConv::WindowsFastcall;
+    ctx.func.signature.call_conv = host_call_conv();
     let ptr_type = module.target_config().pointer_type();
     let mut fb_ctx = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
@@ -855,7 +865,7 @@ fn define_function(
     frontend_config: cranelift_codegen::isa::TargetFrontendConfig,
 ) -> Result<(), String> {
     let mut ctx = module.make_context();
-    ctx.func.signature.call_conv = CallConv::WindowsFastcall;
+    ctx.func.signature.call_conv = host_call_conv();
     for p in params {
         ctx.func.signature.params.push(AbiParam::new(cl_ty(*p)));
     }
