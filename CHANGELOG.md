@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Networking & HTTP Server:** `http_serve(addr, body, max_requests) -> !` plus TCP socket builtins (`tcp_listen`, `tcp_accept`, `tcp_read`, `tcp_write`, `tcp_close`), actively enforcing `@allow(net: ...)`.
 - **`krell lsp` v2 & VS Code Extension `0.6.0`:** added `hover`, `definition`, `completion`, and `formatting` providers wired into `jojin1709.krell-lang`.
 - **Interactive Browser Playground:** pure HTML/CSS/JS preview at `https://jojin1709.github.io/Krell/playground.html`.
+- **Checked Signed Integer Overflow (`+`, `-`, `*`):** uses Cranelift `sadd_overflow`/`ssub_overflow`/`smul_overflow` (exits cleanly with code `1` and file:line message instead of wrapping).
 - **Cross-Platform CI:** added `ubuntu-latest` and `macos-latest` jobs alongside Windows MSVC (5/5 jobs green).
 
 ### Changed

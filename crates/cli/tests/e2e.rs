@@ -2056,3 +2056,20 @@ fun main() -> ! {{
     assert!(out.contains("blocked-ok"), "stdout: {out}");
     assert!(out.contains("hello-from-krell-server"), "stdout: {out}");
 }
+
+#[test]
+fn e2e_int_add_sub_mul_overflow() {
+    for expr in [
+        "9223372036854775807 + 1",
+        "(0 - 9223372036854775807 - 1) - 1",
+        "9223372036854775807 * 2",
+    ] {
+        let src = format!("fun main() {{\n    say({expr})\n}}\n");
+        let (_out, err, code, _) = run_ks(&src);
+        assert_eq!(code, 1, "expected exit 1 for {expr}, stderr: {err}");
+        assert!(
+            err.to_ascii_lowercase().contains("overflow"),
+            "expected overflow error for {expr}, got: {err}"
+        );
+    }
+}

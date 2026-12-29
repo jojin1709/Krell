@@ -1243,9 +1243,35 @@ fn define_function(
 
                         builder.switch_to_block(cont_blk);
                     }
-                    let (res, out_ty) = emit_int_binop(&mut builder, *op, lhs, rhs);
-                    stack.push(res);
-                    tstack.push(out_ty);
+                    if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                        let (res, ovf) = match op {
+                            BinOp::Add => builder.ins().sadd_overflow(lhs, rhs),
+                            BinOp::Sub => builder.ins().ssub_overflow(lhs, rhs),
+                            BinOp::Mul => builder.ins().smul_overflow(lhs, rhs),
+                            _ => unreachable!(),
+                        };
+                        let trap_ovf = builder.create_block();
+                        let cont_blk = builder.create_block();
+                        builder.ins().brif(ovf, trap_ovf, &[], cont_blk, &[]);
+                        builder.switch_to_block(trap_ovf);
+                        emit_div_zero_trap(
+                            module,
+                            rt,
+                            &mut builder,
+                            src_file_id,
+                            src_file_len,
+                            line,
+                            ptr_type,
+                            true,
+                        );
+                        builder.switch_to_block(cont_blk);
+                        stack.push(res);
+                        tstack.push(Ty::Int);
+                    } else {
+                        let (res, out_ty) = emit_int_binop(&mut builder, *op, lhs, rhs);
+                        stack.push(res);
+                        tstack.push(out_ty);
+                    }
                 }
             }
             Instr::Concat => {
