@@ -1,15 +1,18 @@
 [package]
 name = "krell-parser"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Parser and AST for the Krell programming language."
+readme = "../../README.md"
 repository = "https://github.com/jojin1709/Krell"
 homepage = "https://jojin1709.github.io/Krell/"
+keywords = ["krell", "parser", "ast", "compiler", "programming-language"]
+categories = ["compilers", "parser-implementations"]
 
 [lib]
 name = "parser"
 path = "src/lib.rs"
 
 [dependencies]
-lexer = { package = "krell-lexer", path = "../lexer", version = "0.5.0" }
+lexer = { package = "krell-lexer", path = "../lexer", version = "0.5.1" }

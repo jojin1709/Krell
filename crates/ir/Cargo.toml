@@ -1,16 +1,19 @@
 [package]
 name = "krell-ir"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Stack-machine IR lowering for the Krell programming language."
+readme = "../../README.md"
 repository = "https://github.com/jojin1709/Krell"
 homepage = "https://jojin1709.github.io/Krell/"
+keywords = ["krell", "ir", "compiler", "programming-language"]
+categories = ["compilers"]
 
 [lib]
 name = "ir"
 path = "src/lib.rs"
 
 [dependencies]
-lexer = { package = "krell-lexer", path = "../lexer", version = "0.5.0" }
-parser = { package = "krell-parser", path = "../parser", version = "0.5.0" }
+lexer = { package = "krell-lexer", path = "../lexer", version = "0.5.1" }
+parser = { package = "krell-parser", path = "../parser", version = "0.5.1" }
