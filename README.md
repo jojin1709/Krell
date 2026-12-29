@@ -171,13 +171,13 @@ cargo run -p cli -- run examples/config.ks
 
 ### VS Code Extension
 
-A packaged VS Code extension is available in [`editors/vscode/`](editors/vscode) (`kestrel-lang-0.4.0.vsix`) with syntax highlighting, snippets, live `kestrel lsp` errors, **Kestrel: Run File**, and **Kestrel: Format File**:
+Download **`kestrel-lang-0.4.0.vsix`** from the **[`v0.4.0` pre-release](https://github.com/jojin1709/kestrel/releases/tag/v0.4.0)** (or use [`editors/vscode/kestrel-lang-0.4.0.vsix`](editors/vscode)) for syntax highlighting, snippets, live `kestrel lsp` errors, **Kestrel: Run File**, and **Kestrel: Format File**:
 
 ```powershell
-code --install-extension editors\vscode\kestrel-lang-0.4.0.vsix
+code --install-extension kestrel-lang-0.4.0.vsix
 ```
 
-Set `kestrel.path` in VS Code Settings if `kestrel.exe` is not on your `PATH`. See [`editors/vscode/README.md`](editors/vscode/README.md).
+Or in VS Code: **Extensions** → `...` → **Install from VSIX...**. Set `kestrel.path` in Settings if `kestrel.exe` is not on your `PATH`. See [`editors/vscode/README.md`](editors/vscode/README.md).
 
 ---
 
