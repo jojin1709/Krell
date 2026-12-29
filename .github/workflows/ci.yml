@@ -38,6 +38,7 @@ jobs:
           cargo run -p cli -- run examples/arrays.krl
 
   unix-ci:
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
@@ -59,7 +60,7 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --all
+        run: cargo test --all --no-fail-fast -- --test-threads=1
 
   package-windows:
     runs-on: windows-latest
