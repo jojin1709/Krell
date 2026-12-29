@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 /// Kind codes passed across the C ABI (matches `ir::ValKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -914,9 +915,21 @@ struct StackFrame {
 }
 
 thread_local! {
-    static STORE: RefCell<Store> = RefCell::new(Store::new());
     static CALL_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CALL_STACK: RefCell<Vec<StackFrame>> = const { RefCell::new(Vec::new()) };
+}
+
+type ThreadTable = (i64, HashMap<i64, std::thread::JoinHandle<()>>);
+
+static GLOBAL_STORE: OnceLock<Mutex<Store>> = OnceLock::new();
+static THREAD_TABLE: OnceLock<Mutex<ThreadTable>> = OnceLock::new();
+
+fn global_store() -> &'static Mutex<Store> {
+    GLOBAL_STORE.get_or_init(|| Mutex::new(Store::new()))
+}
+
+fn thread_table() -> &'static Mutex<ThreadTable> {
+    THREAD_TABLE.get_or_init(|| Mutex::new((1, HashMap::new())))
 }
 
 fn print_stack_trace() {
@@ -1133,7 +1146,48 @@ pub extern "C" fn kestrel_rt_call_exit() {
 
 #[inline]
 fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
-    STORE.with(|cell| f(&mut cell.borrow_mut()))
+    let mut guard = global_store().lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard)
+}
+
+/// Spawn a new OS thread running a zero-arg Kestrel function (`entry`).
+/// Returns a positive thread handle ID suitable for `kestrel_rt_join`.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_spawn(entry: extern "C" fn()) -> i64 {
+    let addr = entry as usize;
+    let handle = match std::thread::Builder::new()
+        .name("kestrel-worker".to_string())
+        .stack_size(USER_STACK_SIZE)
+        .spawn(move || {
+            let f: extern "C" fn() = unsafe { std::mem::transmute(addr) };
+            f();
+        }) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("runtime error: failed to spawn thread: {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut table = thread_table().lock().unwrap_or_else(|e| e.into_inner());
+    let id = table.0;
+    table.0 = table.0.saturating_add(1);
+    table.1.insert(id, handle);
+    id
+}
+
+/// Wait for a spawned thread handle returned by `kestrel_rt_spawn` to finish.
+#[no_mangle]
+pub extern "C" fn kestrel_rt_join(id: i64) {
+    let handle = {
+        let mut table = thread_table().lock().unwrap_or_else(|e| e.into_inner());
+        table.1.remove(&id)
+    };
+    if let Some(h) = handle {
+        if h.join().is_err() {
+            eprintln!("runtime error: spawned thread panicked");
+            std::process::exit(1);
+        }
+    }
 }
 
 // ---------- Reference counting ----------
@@ -1354,6 +1408,47 @@ pub unsafe extern "C" fn kestrel_rt_delete_file(path_h: i64, err_out: *mut i64) 
     }
 }
 
+#[cfg(not(all(windows, target_env = "gnu")))]
+fn http_request(method: &str, url: &str, body: Option<&str>) -> Result<String, String> {
+    use std::time::Duration;
+
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(format!(
+            "unsupported URL '{url}' (expected http:// or https://)"
+        ));
+    }
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_read(Duration::from_secs(10))
+        .timeout_write(Duration::from_secs(10))
+        .timeout_connect(Duration::from_secs(10))
+        .build();
+
+    let resp = match method {
+        "POST" => agent
+            .post(url)
+            .set("Content-Type", "text/plain; charset=utf-8")
+            .send_string(body.unwrap_or("")),
+        _ => agent.get(url).call(),
+    };
+
+    match resp {
+        Ok(r) => r
+            .into_string()
+            .map_err(|e| format!("HTTP read failed: {e}")),
+        Err(ureq::Error::Status(code, r)) => {
+            let text = r.into_string().unwrap_or_default();
+            if text.is_empty() {
+                Err(format!("HTTP error {code}"))
+            } else {
+                Ok(text)
+            }
+        }
+        Err(ureq::Error::Transport(t)) => Err(format!("HTTP request failed: {t}")),
+    }
+}
+
+#[cfg(all(windows, target_env = "gnu"))]
 fn http_request(method: &str, url: &str, body: Option<&str>) -> Result<String, String> {
     use std::io::{Read, Write};
     use std::net::TcpStream;
@@ -1361,7 +1456,7 @@ fn http_request(method: &str, url: &str, body: Option<&str>) -> Result<String, S
 
     let Some(rest) = url.strip_prefix("http://") else {
         return Err(format!(
-            "unsupported URL '{url}' (only http:// is supported without external TLS libraries)"
+            "unsupported URL '{url}' (HTTPS requires the windows-msvc build with native-tls)"
         ));
     };
     let (host_port, path) = match rest.find('/') {

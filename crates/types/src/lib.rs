@@ -1788,6 +1788,61 @@ impl Checker {
                     }
                     return Ok(Type::Fallible(Box::new(Type::None)));
                 }
+                if name == "spawn" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'spawn' expects 1 argument, found {}", args.len()),
+                            "Call it like `let t = spawn(worker)`.",
+                        ));
+                    }
+                    let ExprKind::Var(fn_name) = &args[0].kind else {
+                        return Err(diag(
+                            args[0].span,
+                            "'spawn' expects a top-level function name",
+                            "Pass a zero-argument function name like `spawn(worker)`.",
+                        ));
+                    };
+                    let Some(target) = self.funcs.get(fn_name) else {
+                        return Err(diag(
+                            args[0].span,
+                            format!("unknown function '{}'", fn_name),
+                            "Define the worker function before calling `spawn`.",
+                        ));
+                    };
+                    if !target.params.is_empty() || target.is_fallible || target.ret.is_some() {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "spawned function '{}' must take 0 parameters and return nothing",
+                                fn_name
+                            ),
+                            "Example: `fun worker() { say(\"hi\") }`.",
+                        ));
+                    }
+                    return Ok(Type::Int);
+                }
+                if name == "join" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'join' expects 1 argument, found {}", args.len()),
+                            "Call it like `join(t)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'join' expects a thread handle (int), found {}",
+                                t.display_name()
+                            ),
+                            "Pass the handle returned by `spawn(worker)`.",
+                        ));
+                    }
+                    return Ok(Type::None);
+                }
                 if name == "collect_cycles" {
                     if !args.is_empty() {
                         return Err(diag(

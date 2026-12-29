@@ -23,6 +23,8 @@ const BUILTINS: &[&str] = &[
     "delete_file",
     "http_get",
     "http_post",
+    "spawn",
+    "join",
 ];
 
 struct LoadedMod {

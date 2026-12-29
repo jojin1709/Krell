@@ -79,6 +79,8 @@ struct RtFuncs {
     input_line: FuncId,
     json_object: FuncId,
     collect_cycles: FuncId,
+    rt_spawn: FuncId,
+    rt_join: FuncId,
     rt_args: FuncId,
     rt_time_ms: FuncId,
     rt_sleep: FuncId,
@@ -527,6 +529,8 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         input_line: mk(module, "kestrel_rt_input_line", &[i64t, ptr], Some(i64t))?,
         json_object: mk(module, "kestrel_rt_json_object", &[], Some(i64t))?,
         collect_cycles: mk(module, "kestrel_rt_collect_cycles", &[], Some(i64t))?,
+        rt_spawn: mk(module, "kestrel_rt_spawn", &[ptr], Some(i64t))?,
+        rt_join: mk(module, "kestrel_rt_join", &[i64t], None)?,
         rt_args: mk(module, "kestrel_rt_args", &[], Some(i64t))?,
         rt_time_ms: mk(module, "kestrel_rt_time_ms", &[], Some(i64t))?,
         rt_sleep: mk(module, "kestrel_rt_sleep", &[i64t], None)?,
@@ -1993,6 +1997,22 @@ fn define_function(
                 builder.def_var(vars[*err_slot], err_val);
                 stack.push(val);
                 tstack.push(Ty::Str);
+            }
+            Instr::Spawn { func } => {
+                let target_id = *func_ids
+                    .get(func)
+                    .ok_or_else(|| format!("unknown spawn target function '{func}'"))?;
+                let target_fn = module.declare_func_in_func(target_id, builder.func);
+                let fn_ptr = builder.ins().func_addr(ptr_type, target_fn);
+                let sp = module.declare_func_in_func(rt.rt_spawn, builder.func);
+                let call = builder.ins().call(sp, &[fn_ptr]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
+            }
+            Instr::Join => {
+                let (tid, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let jn = module.declare_func_in_func(rt.rt_join, builder.func);
+                builder.ins().call(jn, &[tid]);
             }
             Instr::CollectCycles => {
                 let f = module.declare_func_in_func(rt.collect_cycles, builder.func);

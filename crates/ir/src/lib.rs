@@ -215,6 +215,10 @@ pub enum Instr {
     JsonObject,
     JsonArray,
     CollectCycles,
+    Spawn {
+        func: String,
+    },
+    Join,
     Args,
     TimeMs,
     Sleep,
@@ -1348,6 +1352,20 @@ impl Lowerer {
                     self.lower_expr_expect(&args[1], Some(&ValType::Float))?;
                     self.emit(Instr::MathPow);
                     return Ok((None, Some(ValType::Float)));
+                }
+                if name == "spawn" && args.len() == 1 {
+                    if let ExprKind::Var(fn_name) = &args[0].kind {
+                        self.emit(Instr::Spawn {
+                            func: fn_name.clone(),
+                        });
+                        return Ok((None, Some(ValType::Int)));
+                    }
+                    return Err("internal error: spawn requires function identifier".to_string());
+                }
+                if name == "join" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+                    self.emit(Instr::Join);
+                    return Ok((None, Some(ValType::Void)));
                 }
                 if name == "collect_cycles" && args.is_empty() {
                     self.emit(Instr::CollectCycles);

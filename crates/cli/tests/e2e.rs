@@ -1906,3 +1906,29 @@ fn e2e_m8_lsp_diagnostics() {
     assert!(stdout.contains("\"severity\":1"), "stdout: {stdout}");
     assert!(stdout.contains("\"diagnostics\":[]"), "stdout: {stdout}");
 }
+
+#[test]
+fn e2e_m9_spawn_and_join_threads() {
+    let src = r#"
+fun worker_a() {
+    var xs = [1, 2, 3]
+    push(xs, 4)
+    say("worker-a:" + str(len(xs)))
+}
+fun worker_b() {
+    say("worker-b:ok")
+}
+fun main() {
+    let t1 = spawn(worker_a)
+    let t2 = spawn(worker_b)
+    join(t1)
+    join(t2)
+    say("done")
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("worker-a:4"), "stdout: {out}");
+    assert!(out.contains("worker-b:ok"), "stdout: {out}");
+    assert!(out.contains("done"), "stdout: {out}");
+}
