@@ -4,14 +4,7 @@ use std::process::Command;
 use std::time::Instant;
 
 fn krell_bin() -> PathBuf {
-    // built by cargo test
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop(); // crates
-    p.pop(); // project root
-    p.push("target");
-    p.push("debug");
-    p.push("cli.exe");
-    p
+    PathBuf::from(env!("CARGO_BIN_EXE_cli"))
 }
 
 fn run_ks(src: &str) -> (String, String, i32, std::time::Duration) {
