@@ -1,0 +1,103 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Kestrel",
+  "scopeName": "source.kestrel",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#annotations" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#booleans" },
+    { "include": "#struct-def" },
+    { "include": "#fn-def" },
+    { "include": "#fn-call" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.kestrel",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.kestrel",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.kestrel",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.kestrel",
+          "match": "\\\\[\"\\\\ntr]"
+        }
+      ]
+    },
+    "annotations": {
+      "match": "@([A-Za-z_][A-Za-z0-9_]*)",
+      "name": "meta.annotation.kestrel",
+      "captures": {
+        "0": { "name": "storage.modifier.annotation.kestrel" }
+      }
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.size.kestrel",
+          "match": "\\b[0-9][0-9_]*(?:GB|MB|KB|B)\\b"
+        },
+        {
+          "name": "constant.numeric.float.kestrel",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.kestrel",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "name": "keyword.control.kestrel",
+      "match": "\\b(?:fun|pub|let|var|if|else|while|for|in|struct|return|break|continue|fail|try|catch|or|import|as)\\b"
+    },
+    "types": {
+      "name": "support.type.kestrel",
+      "match": "\\b(?:int|float|bool|string|json|map)\\b"
+    },
+    "booleans": {
+      "name": "constant.language.boolean.kestrel",
+      "match": "\\b(?:true|false)\\b"
+    },
+    "struct-def": {
+      "match": "\\b(struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.control.kestrel" },
+        "2": { "name": "entity.name.type.struct.kestrel" }
+      }
+    },
+    "fn-def": {
+      "match": "\\b(fun)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.control.kestrel" },
+        "2": { "name": "entity.name.function.kestrel" }
+      }
+    },
+    "fn-call": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.call.kestrel" }
+      }
+    },
+    "operators": {
+      "name": "keyword.operator.kestrel",
+      "match": "->|==|!=|<=|>=|&&|\\|\\||[+\\-*/%=<>!]"
+    }
+  }
+}

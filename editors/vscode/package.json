@@ -1,0 +1,71 @@
+{
+  "name": "kestrel-lang",
+  "displayName": "Kestrel",
+  "description": "Syntax highlighting, snippets, live LSP errors, and Run/Format commands for Kestrel (.ks).",
+  "version": "0.4.0",
+  "publisher": "jojin1709",
+  "license": "MIT OR Apache-2.0",
+  "icon": "icon.png",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jojin1709/kestrel.git"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:kestrel"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "kestrel",
+        "aliases": [
+          "Kestrel",
+          "kestrel"
+        ],
+        "extensions": [
+          ".ks"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "kestrel",
+        "scopeName": "source.kestrel",
+        "path": "./syntaxes/kestrel.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "kestrel",
+        "path": "./snippets/kestrel.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "kestrel.runFile",
+        "title": "Kestrel: Run File"
+      },
+      {
+        "command": "kestrel.formatFile",
+        "title": "Kestrel: Format File"
+      }
+    ],
+    "configuration": {
+      "title": "Kestrel",
+      "properties": {
+        "kestrel.path": {
+          "type": "string",
+          "default": "kestrel",
+          "description": "Path to the kestrel executable (for example, C:\\kestrel\\kestrel.exe). Defaults to looking up 'kestrel' on PATH."
+        }
+      }
+    }
+  }
+}

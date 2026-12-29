@@ -1,0 +1,137 @@
+{
+  "Main Function": {
+    "prefix": "main",
+    "body": [
+      "fun main() {",
+      "    $0",
+      "}"
+    ],
+    "description": "Define the main entry point"
+  },
+  "Fallible Main Function": {
+    "prefix": "main!",
+    "body": [
+      "fun main() -> ! {",
+      "    $0",
+      "}"
+    ],
+    "description": "Define a fallible main entry point"
+  },
+  "Function": {
+    "prefix": "fun",
+    "body": [
+      "fun ${1:name}(${2}) -> ${3:int} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Define a function"
+  },
+  "Public Function": {
+    "prefix": "pubfun",
+    "body": [
+      "pub fun ${1:name}(${2}) -> ${3:int} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Define a public function"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} {",
+      "    ${2:field}: ${3:int}",
+      "}"
+    ],
+    "description": "Define a struct"
+  },
+  "Let Binding": {
+    "prefix": "let",
+    "body": [
+      "let ${1:name} = ${2:value}"
+    ],
+    "description": "Immutable binding"
+  },
+  "Var Binding": {
+    "prefix": "var",
+    "body": [
+      "var ${1:name} = ${2:value}"
+    ],
+    "description": "Mutable binding"
+  },
+  "If Statement": {
+    "prefix": "if",
+    "body": [
+      "if (${1:condition}) {",
+      "    $0",
+      "}"
+    ],
+    "description": "If block"
+  },
+  "If Else Statement": {
+    "prefix": "ife",
+    "body": [
+      "if (${1:condition}) {",
+      "    ${2}",
+      "} else {",
+      "    $0",
+      "}"
+    ],
+    "description": "If / else block"
+  },
+  "For-In Loop": {
+    "prefix": "for",
+    "body": [
+      "for ${1:item} in ${2:items} {",
+      "    $0",
+      "}"
+    ],
+    "description": "For-in loop"
+  },
+  "While Loop": {
+    "prefix": "while",
+    "body": [
+      "while (${1:condition}) {",
+      "    $0",
+      "}"
+    ],
+    "description": "While loop"
+  },
+  "Catch Block": {
+    "prefix": "catch",
+    "body": [
+      "${1:expr} catch ${2:err} {",
+      "    say(${2:err})",
+      "    ${3:return}",
+      "}"
+    ],
+    "description": "Handle a fallible expression with catch"
+  },
+  "Limit Annotation": {
+    "prefix": "limit",
+    "body": [
+      "@limit(memory: ${1:64MB}, steps: ${2:1_000_000})"
+    ],
+    "description": "Add a @limit resource safety contract"
+  },
+  "Allow Annotation": {
+    "prefix": "allow",
+    "body": [
+      "@allow(fs.read: \"${1:data/}\", fs.write: ${2:false}, net: ${3:false})"
+    ],
+    "description": "Add an @allow permission safety limit"
+  },
+  "Import": {
+    "prefix": "import",
+    "body": [
+      "import \"${1:module.ks}\""
+    ],
+    "description": "Import another Kestrel module"
+  },
+  "Say": {
+    "prefix": "say",
+    "body": [
+      "say(${1:value})"
+    ],
+    "description": "Print a value with say()"
+  }
+}
