@@ -2410,7 +2410,7 @@ fn http_request(method: &str, url: &str, body: Option<&str>) -> Result<String, S
         "POST" => agent
             .post(url)
             .set("Content-Type", "text/plain; charset=utf-8")
-            .send_string(body.as_deref().unwrap_or("")),
+            .send_string(body.unwrap_or("")),
         _ => agent.get(url).call(),
     };
 
