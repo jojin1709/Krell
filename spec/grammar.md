@@ -808,7 +808,8 @@ fun load_report(name: string) -> string ! {
   - `krell test [path] [--json] [--seed <u64>]`: emits machine-readable JSON reports including `property` (`name`, `seed`, `cases`, `counterexample`) on failing property checks.
 - **Minimal C ABI FFI (`extern "C"`)**:
   - Top-level syntax: `extern "C" fun name(arg: Type, ...) -> RetType` (no body, no `!` fallible marker).
-  - Supported C ABI primitive types: `int` (`i64`), `float` (`f64`), `bool` (passed as `i64`, returned normalized to `0`/`1`), `string` (marshalled to a temporary NUL-terminated UTF-8 C string and freed immediately after the call; borrowed `const char*` returns are copied into a Krell string), and `void` return.
+  - Supported C ABI primitive types: `int` (`i64`), `float` (`f64`), `bool` (passed as `i64`, returned normalized to `0`/`1`), `string` (marshalled to a temporary NUL-terminated UTF-8 C string and freed immediately after the call; borrowed `const char*` returns are copied into a Krell string), `ptr` (opaque native pointer handle, not usable in integer arithmetic), and `void` return.
+  - External library linking: pass repeatable `--link <lib>` and `--link-path <dir>` flags to `krell build`, `krell run`, or `krell test`, or declare `[link]` (`libs = [...]`, `paths = [...]`) in `krell.toml`. Missing libraries report a clear linker error with a hint.
   - Krell's hidden `err_out` pointer is **never** passed to `extern "C"` functions.
   - FFI calls execute directly via Cranelift `Linkage::Import` using the platform C calling convention and **step outside Krell's runtime `@limit` and memory-safety guarantees**.
 - **Safety limits note**: `@limit` and `@allow` are runtime safety guardrails, **not** a secure sandbox against untrusted native code.

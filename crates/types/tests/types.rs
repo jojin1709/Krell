@@ -628,4 +628,27 @@ fun main() {
         "got: {}",
         err2.message
     );
+
+    let ok_ptr = r#"
+extern "C" fun box_new(v: int) -> ptr
+extern "C" fun box_get(p: ptr) -> int
+extern "C" fun box_free(p: ptr)
+fun main() {
+    let h = box_new(42)
+    let v = box_get(h)
+    box_free(h)
+    say(v)
+}
+"#;
+    assert!(check_src(ok_ptr).is_ok());
+
+    let bad_ptr_math = r#"
+extern "C" fun box_new(v: int) -> ptr
+fun main() {
+    let h = box_new(1)
+    let x = h + 1
+    say(x)
+}
+"#;
+    assert!(check_src(bad_ptr_math).is_err());
 }

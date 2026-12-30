@@ -30,6 +30,7 @@ pub enum TypeName {
     Float,
     Bool,
     String,
+    Ptr,
     Named(String),
     Qualified(String, String),
     Array(Box<TypeName>),
@@ -478,6 +479,9 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Ident(name) => {
                     p.advance();
+                    if name == "ptr" {
+                        return Ok(TypeName::Ptr);
+                    }
                     if name == "map" && p.eat(&TokenKind::LBracket) {
                         let key_ty = p.expect_type()?;
                         p.expect(&TokenKind::Comma)?;

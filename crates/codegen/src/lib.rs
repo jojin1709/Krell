@@ -174,7 +174,7 @@ impl Ty {
 
 fn map_ty(t: &ValType) -> Ty {
     match t {
-        ValType::Int => Ty::Int,
+        ValType::Int | ValType::Ptr => Ty::Int,
         ValType::Float => Ty::Float,
         ValType::Bool => Ty::Bool,
         ValType::Str => Ty::Str,
@@ -318,7 +318,7 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
         for p in &ef.params {
             let ct = match p {
                 ir::ValType::Float => types::F64,
-                ir::ValType::Str => ptr_type,
+                ir::ValType::Str | ir::ValType::Ptr => ptr_type,
                 _ => types::I64,
             };
             sig.params.push(AbiParam::new(ct));
@@ -326,7 +326,7 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
         match ef.ret {
             ir::ValType::Void => {}
             ir::ValType::Float => sig.returns.push(AbiParam::new(types::F64)),
-            ir::ValType::Str => sig.returns.push(AbiParam::new(ptr_type)),
+            ir::ValType::Str | ir::ValType::Ptr => sig.returns.push(AbiParam::new(ptr_type)),
             _ => sig.returns.push(AbiParam::new(types::I64)),
         }
         let fid = module

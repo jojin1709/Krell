@@ -29,6 +29,7 @@ pub enum ValType {
     Float,
     Bool,
     Str,
+    Ptr,
     Struct(usize),
     Array(Box<ValType>),
     Map(Box<ValType>, Box<ValType>),
@@ -50,7 +51,7 @@ impl ValType {
 
     pub fn val_kind(&self) -> ValKind {
         match self {
-            ValType::Int => ValKind::Int,
+            ValType::Int | ValType::Ptr => ValKind::Int,
             ValType::Float => ValKind::Float,
             ValType::Bool => ValKind::Bool,
             ValType::Str
@@ -480,6 +481,7 @@ impl Lowerer {
             TypeName::Float => Ok(ValType::Float),
             TypeName::Bool => Ok(ValType::Bool),
             TypeName::String => Ok(ValType::Str),
+            TypeName::Ptr => Ok(ValType::Ptr),
             TypeName::Named(name) => {
                 if name == "json" {
                     return Ok(ValType::Json);
@@ -943,7 +945,7 @@ impl Lowerer {
             self.pop_scope_and_release();
             if ret != ValType::Void {
                 match &ret {
-                    ValType::Int => self.emit(Instr::PushInt(0)),
+                    ValType::Int | ValType::Ptr => self.emit(Instr::PushInt(0)),
                     ValType::Float => self.emit(Instr::PushFloat(0.0)),
                     ValType::Bool => self.emit(Instr::PushBool(false)),
                     ValType::Str => {
@@ -1169,6 +1171,7 @@ impl Lowerer {
             ValType::Float => parser::TypeName::Float,
             ValType::Bool => parser::TypeName::Bool,
             ValType::Str => parser::TypeName::String,
+            ValType::Ptr => parser::TypeName::Ptr,
             ValType::Json => parser::TypeName::Named("json".to_string()),
             ValType::Struct(id) => parser::TypeName::Named(
                 self.structs

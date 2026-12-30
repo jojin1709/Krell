@@ -106,7 +106,13 @@ fn collect_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 /// Run all discovered `*_test.krl` files and return `ExitCode::SUCCESS` iff all pass.
-pub fn cmd_test(target: Option<&str>, json: bool, seed: Option<u64>) -> ExitCode {
+pub fn cmd_test(
+    target: Option<&str>,
+    json: bool,
+    seed: Option<u64>,
+    link_libs: &[String],
+    link_paths: &[String],
+) -> ExitCode {
     let root = Path::new(target.unwrap_or("."));
     let active_seed = seed.unwrap_or(DEFAULT_TEST_SEED);
     let files = match discover_tests(root) {
@@ -159,7 +165,7 @@ pub fn cmd_test(target: Option<&str>, json: bool, seed: Option<u64>) -> ExitCode
                 continue;
             }
         };
-        let (exe, _) = match build_exe(&file_str, &source, None) {
+        let (exe, _) = match build_exe(&file_str, &source, None, link_libs, link_paths) {
             Ok(res) => res,
             Err(d) => {
                 failed += 1;

@@ -14,7 +14,7 @@ const KEYWORDS: &[&str] = &[
     "break", "continue", "fail", "try", "catch", "or", "import", "as", "true", "false",
 ];
 
-const TYPES: &[&str] = &["int", "float", "bool", "string", "json", "map"];
+const TYPES: &[&str] = &["int", "float", "bool", "string", "json", "map", "ptr"];
 
 const BUILTINS: &[(&str, &str)] = &[
     ("say", "say(value) — print any value (cycle-safe)"),

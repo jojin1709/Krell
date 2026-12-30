@@ -41,11 +41,23 @@ enum Commands {
         /// Optional output executable path
         #[arg(short = 'o', long = "output")]
         output: Option<String>,
+        /// Native library name to link (repeatable, e.g. --link sqlite3)
+        #[arg(long = "link")]
+        link: Vec<String>,
+        /// Native library search directory (repeatable, e.g. --link-path ./lib)
+        #[arg(long = "link-path")]
+        link_path: Vec<String>,
     },
     /// Compile and run a Krell source file.
     Run {
         /// Path to a .krl source file (defaults to krell.toml entry)
         file: Option<String>,
+        /// Native library name to link (repeatable)
+        #[arg(long = "link")]
+        link: Vec<String>,
+        /// Native library search directory (repeatable)
+        #[arg(long = "link-path")]
+        link_path: Vec<String>,
     },
     /// Discover and run *_test.krl files with leak checking.
     Test {
@@ -57,6 +69,12 @@ enum Commands {
         /// Deterministic seed passed via KRELL_TEST_SEED
         #[arg(long)]
         seed: Option<u64>,
+        /// Native library name to link (repeatable)
+        #[arg(long = "link")]
+        link: Vec<String>,
+        /// Native library search directory (repeatable)
+        #[arg(long = "link-path")]
+        link_path: Vec<String>,
     },
     /// Format a Krell source file in place (or verify formatting with --check).
     Fmt {
@@ -83,21 +101,38 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Commands::Build { file, output } => match manifest::resolve_entry(file.as_deref()) {
-            Ok(path) => cmd_build(&path, output.as_deref()).map(|_| ()).into_exit(),
+        Commands::Build {
+            file,
+            output,
+            link,
+            link_path,
+        } => match manifest::resolve_entry(file.as_deref()) {
+            Ok(path) => cmd_build(&path, output.as_deref(), &link, &link_path)
+                .map(|_| ())
+                .into_exit(),
             Err(e) => {
                 eprintln!("{e}");
                 ExitCode::from(1)
             }
         },
-        Commands::Run { file } => match manifest::resolve_entry(file.as_deref()) {
-            Ok(path) => cmd_run(&path),
+        Commands::Run {
+            file,
+            link,
+            link_path,
+        } => match manifest::resolve_entry(file.as_deref()) {
+            Ok(path) => cmd_run(&path, &link, &link_path),
             Err(e) => {
                 eprintln!("{e}");
                 ExitCode::from(1)
             }
         },
-        Commands::Test { path, json, seed } => test_runner::cmd_test(path.as_deref(), json, seed),
+        Commands::Test {
+            path,
+            json,
+            seed,
+            link,
+            link_path,
+        } => test_runner::cmd_test(path.as_deref(), json, seed, &link, &link_path),
         Commands::Fmt { file, check } => cmd_fmt(&file, check),
         Commands::Lsp => match lsp::run_stdio() {
             Ok(()) => ExitCode::SUCCESS,
@@ -444,20 +479,39 @@ fn link_with_lld(
     imp: &Path,
     obj_path: &Path,
     exe_path: &Path,
+    link_libs: &[String],
+    link_paths: &[PathBuf],
 ) -> Result<PathBuf, String> {
-    let output = Command::new(lld)
-        .arg("/nologo")
+    let mut cmd = Command::new(lld);
+    cmd.arg("/nologo")
         .arg("/subsystem:console")
         .arg("/entry:krell_main_crt")
         .arg(format!("/out:{}", exe_path.display()))
         .arg(obj_path)
-        .arg(imp)
+        .arg(imp);
+    for dir in link_paths {
+        cmd.arg(format!("/LIBPATH:{}", dir.display()));
+    }
+    for lib in link_libs {
+        if lib.ends_with(".lib") || lib.ends_with(".dll.lib") {
+            cmd.arg(lib);
+        } else {
+            cmd.arg(format!("{lib}.lib"));
+        }
+    }
+    let output = cmd
         .output()
         .map_err(|e| format!("failed to run bundled lld-link ({}): {e}", lld.display()))?;
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("linking failed (lld-link):\n{stdout}{stderr}"));
+        let combined = format!("{stdout}{stderr}");
+        if combined.contains("LNK1181") || combined.contains("cannot open input file") {
+            return Err(format!(
+                "missing linked library while linking (lld-link):\n{combined}\nHint: Check `--link <lib>` / `--link-path <dir>` or `[link]` in krell.toml."
+            ));
+        }
+        return Err(format!("linking failed (lld-link):\n{combined}"));
     }
 
     let out_dir = exe_path.parent().unwrap_or_else(|| Path::new("."));
@@ -473,9 +527,14 @@ fn link_with_lld(
     Ok(dest_dll)
 }
 
-fn link_exe(obj_path: &Path, exe_path: &Path) -> Result<Option<PathBuf>, String> {
+fn link_exe(
+    obj_path: &Path,
+    exe_path: &Path,
+    link_libs: &[String],
+    link_paths: &[PathBuf],
+) -> Result<Option<PathBuf>, String> {
     if let Some((lld, dll, imp)) = bundled_layout() {
-        let copied = link_with_lld(&lld, &dll, &imp, obj_path, exe_path)?;
+        let copied = link_with_lld(&lld, &dll, &imp, obj_path, exe_path, link_libs, link_paths)?;
         return Ok(Some(copied));
     }
 
@@ -500,13 +559,19 @@ fn link_exe(obj_path: &Path, exe_path: &Path) -> Result<Option<PathBuf>, String>
             Some(p) => p,
             None => ensure_runtime_built()?,
         };
-        link_with_rustc_dev(obj_path, exe_path, &runtime)?;
+        link_with_rustc_dev(obj_path, exe_path, &runtime, link_libs, link_paths)?;
         Ok(None)
     }
 }
 
 #[cfg(any(debug_assertions, not(windows)))]
-fn link_with_rustc_dev(obj_path: &Path, exe_path: &Path, runtime: &Path) -> Result<(), String> {
+fn link_with_rustc_dev(
+    obj_path: &Path,
+    exe_path: &Path,
+    runtime: &Path,
+    link_libs: &[String],
+    link_paths: &[PathBuf],
+) -> Result<(), String> {
     let _runtime_dir = runtime
         .parent()
         .ok_or_else(|| "runtime library path has no parent".to_string())?;
@@ -548,6 +613,21 @@ fn main() {
         cmd.arg("-C").arg("link-arg=-lssl");
         cmd.arg("-C").arg("link-arg=-lcrypto");
     }
+    for dir in link_paths {
+        if cfg!(all(windows, target_env = "msvc")) {
+            cmd.arg("-C")
+                .arg(format!("link-arg=/LIBPATH:{}", dir.display()));
+        } else {
+            cmd.arg("-C").arg(format!("link-arg=-L{}", dir.display()));
+        }
+    }
+    for lib in link_libs {
+        if cfg!(all(windows, target_env = "msvc")) && !lib.ends_with(".lib") {
+            cmd.arg("-C").arg(format!("link-arg={lib}.lib"));
+        } else {
+            cmd.arg("-C").arg(format!("link-arg=-l{lib}"));
+        }
+    }
 
     let output = cmd
         .output()
@@ -556,10 +636,17 @@ fn main() {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "linking failed (rustc):\n{}",
-            stderr.lines().take(20).collect::<Vec<_>>().join("\n")
-        ));
+        let snippet = stderr.lines().take(20).collect::<Vec<_>>().join("\n");
+        if stderr.contains("cannot find -l")
+            || stderr.contains("unable to find library")
+            || stderr.contains("library not found")
+            || stderr.contains("LNK1181")
+        {
+            return Err(format!(
+                "missing linked library while linking (rustc):\n{snippet}\nHint: Check `--link <lib>` / `--link-path <dir>` or `[link]` in krell.toml."
+            ));
+        }
+        return Err(format!("linking failed (rustc):\n{snippet}"));
     }
     Ok(())
 }
@@ -568,10 +655,21 @@ fn build_exe(
     path: &str,
     source: &str,
     output: Option<&Path>,
+    cli_libs: &[String],
+    cli_paths: &[String],
 ) -> Result<(PathBuf, Option<PathBuf>), Diag> {
     let obj_bytes = compile_to_object(path, source)?;
 
     let src_path = PathBuf::from(path);
+    let (mut link_libs, mut link_paths) = manifest::load_link_config(&src_path);
+    for l in cli_libs {
+        if !link_libs.contains(l) {
+            link_libs.push(l.clone());
+        }
+    }
+    for p in cli_paths {
+        link_paths.push(PathBuf::from(p));
+    }
     let stem = src_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -604,7 +702,7 @@ fn build_exe(
         help: "Check that the output directory is writable.".to_string(),
     })?;
 
-    let copied_dll = link_exe(&obj_path, &exe_path).map_err(|msg| Diag {
+    let copied_dll = link_exe(&obj_path, &exe_path, &link_libs, &link_paths).map_err(|msg| Diag {
         file: path.to_string(),
         line: 1,
         col: 1,
@@ -618,15 +716,21 @@ fn build_exe(
     Ok((exe_path, copied_dll))
 }
 
-fn cmd_build(path: &str, output: Option<&str>) -> Result<PathBuf, String> {
+fn cmd_build(
+    path: &str,
+    output: Option<&str>,
+    link_libs: &[String],
+    link_paths: &[String],
+) -> Result<PathBuf, String> {
     let source = read_source(path).map_err(|d| {
         emit_pretty(&d, None);
         "build failed".to_string()
     })?;
-    let (exe, copied_dll) = build_exe(path, &source, output.map(Path::new)).map_err(|d| {
-        emit_pretty(&d, Some(&source));
-        "build failed".to_string()
-    })?;
+    let (exe, copied_dll) = build_exe(path, &source, output.map(Path::new), link_libs, link_paths)
+        .map_err(|d| {
+            emit_pretty(&d, Some(&source));
+            "build failed".to_string()
+        })?;
     println!("Built {} — nice!", exe.display());
     if let Some(dll) = copied_dll {
         println!("Copied krell_runtime.dll to {}", dll.display());
@@ -669,7 +773,7 @@ fn cmd_fmt(path: &str, check: bool) -> ExitCode {
     }
 }
 
-fn cmd_run(path: &str) -> ExitCode {
+fn cmd_run(path: &str, link_libs: &[String], link_paths: &[String]) -> ExitCode {
     let source = match read_source(path) {
         Ok(s) => s,
         Err(d) => {
@@ -677,7 +781,7 @@ fn cmd_run(path: &str) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let (exe, _copied_dll) = match build_exe(path, &source, None) {
+    let (exe, _copied_dll) = match build_exe(path, &source, None, link_libs, link_paths) {
         Ok(p) => p,
         Err(d) => {
             emit_pretty(&d, Some(&source));

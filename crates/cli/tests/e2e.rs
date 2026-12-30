@@ -2625,3 +2625,110 @@ fun main() {
     assert!(out.contains("a=1234567890"), "stdout: {out}");
     assert!(out.contains("f=3.5"), "stdout: {out}");
 }
+
+#[test]
+fn e2e_extern_c_link_custom_lib_and_opaque_ptr() {
+    let dir = std::env::temp_dir().join(format!("krell_ffi_link_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Build a tiny C-ABI static library using rustc (works on Windows, Linux, and macOS).
+    let lib_rs = dir.join("krelltinyffi.rs");
+    std::fs::write(
+        &lib_rs,
+        r#"
+#[no_mangle]
+pub extern "C" fn tiny_box_new(v: i64) -> *mut i64 {
+    Box::into_raw(Box::new(v))
+}
+#[no_mangle]
+pub unsafe extern "C" fn tiny_box_get(p: *mut i64) -> i64 {
+    if p.is_null() { 0 } else { *p }
+}
+#[no_mangle]
+pub unsafe extern "C" fn tiny_box_free(p: *mut i64) {
+    if !p.is_null() { drop(Box::from_raw(p)); }
+}
+"#,
+    )
+    .unwrap();
+    let static_lib = if cfg!(all(windows, target_env = "msvc")) {
+        dir.join("krelltinyffi.lib")
+    } else {
+        dir.join("libkrelltinyffi.a")
+    };
+    let rc = std::process::Command::new("rustc")
+        .args([
+            "--crate-type=staticlib",
+            "-O",
+            lib_rs.to_str().unwrap(),
+            "-o",
+            static_lib.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile tiny C-ABI staticlib");
+    assert!(
+        rc.status.success(),
+        "rustc staticlib failed: {}",
+        String::from_utf8_lossy(&rc.stderr)
+    );
+
+    let krl = dir.join("main.krl");
+    std::fs::write(
+        &krl,
+        r#"
+extern "C" fun tiny_box_new(v: int) -> ptr
+extern "C" fun tiny_box_get(p: ptr) -> int
+extern "C" fun tiny_box_free(p: ptr)
+
+fun main() {
+    let h = tiny_box_new(777)
+    let got = tiny_box_get(h)
+    tiny_box_free(h)
+    say(f"box={got}")
+}
+"#,
+    )
+    .unwrap();
+
+    let exe = env!("CARGO_BIN_EXE_krell");
+    let run = std::process::Command::new(exe)
+        .args([
+            "run",
+            krl.to_str().unwrap(),
+            "--link",
+            "krelltinyffi",
+            "--link-path",
+            dir.to_str().unwrap(),
+        ])
+        .env("KRELL_CHECK_LEAKS", "1")
+        .output()
+        .expect("run krell with --link");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        run.status.success(),
+        "krell run --link failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("box=777"), "stdout: {stdout}");
+
+    // Missing library produces a clear error with a hint.
+    let bad = std::process::Command::new(exe)
+        .args([
+            "build",
+            krl.to_str().unwrap(),
+            "-o",
+            dir.join("bad_out.exe").to_str().unwrap(),
+            "--link",
+            "definitely_missing_krell_lib_xyz",
+        ])
+        .output()
+        .expect("run krell with missing --link");
+    let bad_err = String::from_utf8_lossy(&bad.stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!bad.status.success(), "expected failure for missing lib");
+    assert!(
+        bad_err.contains("missing linked library") || bad_err.contains("--link"),
+        "stderr: {bad_err}"
+    );
+}

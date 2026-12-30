@@ -21,6 +21,37 @@ pub struct Manifest {
     pub version: String,
     pub entry: String,
     pub dependencies: HashMap<String, Dependency>,
+    pub link_libs: Vec<String>,
+    pub link_paths: Vec<String>,
+}
+
+fn parse_string_list(val: &str, line_no: usize, key: &str) -> Result<Vec<String>, String> {
+    let inner = val
+        .trim()
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .ok_or_else(|| {
+            format!("krell.toml line {line_no}: `{key}` must be a list of double-quoted strings")
+        })?;
+    let mut out = Vec::new();
+    for item in inner.split(',') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let s = unquote_str(trimmed).ok_or_else(|| {
+            format!(
+                "krell.toml line {line_no}: each entry in `{key}` must be a double-quoted string"
+            )
+        })?;
+        if s.is_empty() || s.starts_with('-') || s.contains('\0') {
+            return Err(format!(
+                "krell.toml line {line_no}: invalid value `{s}` in `{key}`"
+            ));
+        }
+        out.push(s.to_string());
+    }
+    Ok(out)
 }
 
 fn is_valid_dep_name(name: &str) -> bool {
@@ -54,6 +85,8 @@ pub fn parse_manifest(src: &str) -> Result<Manifest, String> {
     let mut version: Option<String> = None;
     let mut entry: Option<String> = None;
     let mut dependencies: HashMap<String, Dependency> = HashMap::new();
+    let mut link_libs: Vec<String> = Vec::new();
+    let mut link_paths: Vec<String> = Vec::new();
 
     for (idx, raw) in src.lines().enumerate() {
         let line_no = idx + 1;
@@ -143,6 +176,12 @@ pub fn parse_manifest(src: &str) -> Result<Manifest, String> {
                 ));
             };
             dependencies.insert(key.to_string(), dep);
+        } else if section == "link" {
+            match key {
+                "libs" => link_libs = parse_string_list(val, line_no, "libs")?,
+                "paths" => link_paths = parse_string_list(val, line_no, "paths")?,
+                _ => {}
+            }
         }
     }
 
@@ -151,7 +190,51 @@ pub fn parse_manifest(src: &str) -> Result<Manifest, String> {
         version: version.unwrap_or_else(|| "0.1.0".to_string()),
         entry: entry.unwrap_or_else(|| "main.krl".to_string()),
         dependencies,
+        link_libs,
+        link_paths,
     })
+}
+
+/// Discover `[link]` libraries and search paths from the nearest `krell.toml`
+/// walking upward from `source_path`. Relative paths resolve against the
+/// directory containing `krell.toml`.
+pub fn load_link_config(source_path: &Path) -> (Vec<String>, Vec<PathBuf>) {
+    let mut cur = if source_path.is_dir() {
+        source_path.to_path_buf()
+    } else {
+        source_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    loop {
+        let candidate = cur.join("krell.toml");
+        if candidate.is_file() {
+            if let Ok(src) = fs::read_to_string(&candidate) {
+                if let Ok(m) = parse_manifest(&src) {
+                    let paths = m
+                        .link_paths
+                        .into_iter()
+                        .map(|p| {
+                            let pb = PathBuf::from(p);
+                            if pb.is_absolute() {
+                                pb
+                            } else {
+                                cur.join(pb)
+                            }
+                        })
+                        .collect();
+                    return (m.link_libs, paths);
+                }
+            }
+            return (Vec::new(), Vec::new());
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    (Vec::new(), Vec::new())
 }
 
 fn find_dep_entry_in_dir(dep_dir: &Path) -> Option<PathBuf> {
@@ -479,5 +562,23 @@ remote = { git = "https://github.com/jojin1709/example.git", tag = "v1.0.0" }
         assert!(text.find("alpha").unwrap() < text.find("zeta").unwrap());
         let parsed = parse_lockfile(&text);
         assert_eq!(parsed, map);
+    }
+
+    #[test]
+    fn parses_link_section_and_rejects_bad_flags() {
+        let src = r#"
+[package]
+name = "ffi_app"
+
+[link]
+libs = ["sqlite3", "m"]
+paths = ["native/lib"]
+"#;
+        let m = parse_manifest(src).expect("valid link manifest");
+        assert_eq!(m.link_libs, vec!["sqlite3", "m"]);
+        assert_eq!(m.link_paths, vec!["native/lib"]);
+
+        let bad = "[link]\nlibs = [\"-lfoo\"]\n";
+        assert!(parse_manifest(bad).is_err());
     }
 }

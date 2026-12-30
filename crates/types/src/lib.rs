@@ -25,6 +25,7 @@ pub enum Type {
     Float,
     Bool,
     String,
+    Ptr,
     Struct(String),
     Enum(String),
     Array(Box<Type>),
@@ -41,6 +42,7 @@ impl Type {
             Type::Float => "float".to_string(),
             Type::Bool => "bool".to_string(),
             Type::String => "string".to_string(),
+            Type::Ptr => "ptr".to_string(),
             Type::Struct(name) => name.clone(),
             Type::Enum(name) => name.clone(),
             Type::Array(inner) => format!("[{}]", inner.display_name()),
@@ -148,6 +150,7 @@ impl Checker {
             TypeName::Float => Ok(Type::Float),
             TypeName::Bool => Ok(Type::Bool),
             TypeName::String => Ok(Type::String),
+            TypeName::Ptr => Ok(Type::Ptr),
             TypeName::Named(name) => {
                 if name == "json" {
                     Ok(Type::Json)
@@ -402,7 +405,11 @@ impl Checker {
             for (pname, pty, pspan) in &ef.params {
                 if !matches!(
                     pty,
-                    TypeName::Int | TypeName::Float | TypeName::Bool | TypeName::String
+                    TypeName::Int
+                        | TypeName::Float
+                        | TypeName::Bool
+                        | TypeName::String
+                        | TypeName::Ptr
                 ) {
                     return Err(diag(
                         *pspan,
@@ -417,7 +424,11 @@ impl Checker {
             if let Some(rty) = &ef.ret {
                 if !matches!(
                     rty,
-                    TypeName::Int | TypeName::Float | TypeName::Bool | TypeName::String
+                    TypeName::Int
+                        | TypeName::Float
+                        | TypeName::Bool
+                        | TypeName::String
+                        | TypeName::Ptr
                 ) {
                     return Err(diag(
                         ef.name_span,
