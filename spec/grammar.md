@@ -806,6 +806,11 @@ fun load_report(name: string) -> string ! {
   - Deterministic generators (`SplitMix64`, seeded by `prop_seed(seed)` or `krell test --seed <u64>` / `KRELL_TEST_SEED`): `prop_int(min, max) -> int`, `prop_float(min, max) -> float`, `prop_bool() -> bool`, `prop_string(max_len) -> string`, and `prop_int_array(max_len, min, max) -> [int]`.
   - `prop_check_int(name: string, cases: int, min: int, max: int, pred: fun(int) -> bool) -> bool`: runs `cases` deterministic trials; on failure, shrinks toward `0` to find a minimal counterexample, prints `PROPERTY FAILED [<name>]: seed=<seed> cases=<n> counterexample=<val>` to stderr, and returns `false`.
   - `krell test [path] [--json] [--seed <u64>]`: emits machine-readable JSON reports including `property` (`name`, `seed`, `cases`, `counterexample`) on failing property checks.
+- **Minimal C ABI FFI (`extern "C"`)**:
+  - Top-level syntax: `extern "C" fun name(arg: Type, ...) -> RetType` (no body, no `!` fallible marker).
+  - Supported C ABI primitive types: `int` (`i64`), `float` (`f64`), `bool` (passed as `i64`, returned normalized to `0`/`1`), `string` (marshalled to a temporary NUL-terminated UTF-8 C string and freed immediately after the call; borrowed `const char*` returns are copied into a Krell string), and `void` return.
+  - Krell's hidden `err_out` pointer is **never** passed to `extern "C"` functions.
+  - FFI calls execute directly via Cranelift `Linkage::Import` using the platform C calling convention and **step outside Krell's runtime `@limit` and memory-safety guarantees**.
 - **Safety limits note**: `@limit` and `@allow` are runtime safety guardrails, **not** a secure sandbox against untrusted native code.
 
 

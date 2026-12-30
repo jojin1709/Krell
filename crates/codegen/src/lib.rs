@@ -94,6 +94,9 @@ struct RtFuncs {
     rt_prop_string: FuncId,
     rt_prop_int_array: FuncId,
     rt_prop_check_int: FuncId,
+    rt_cstr_new: FuncId,
+    rt_cstr_free: FuncId,
+    rt_cstr_to_string: FuncId,
     rt_args: FuncId,
     rt_time_ms: FuncId,
     rt_sleep: FuncId,
@@ -309,6 +312,28 @@ pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
     let ptr_type = module.target_config().pointer_type();
     let mut func_ids: HashMap<String, FuncId> = HashMap::new();
     let mut func_sigs: HashMap<String, (Vec<Ty>, Ty, bool)> = HashMap::new();
+    for ef in &program.extern_funs {
+        let mut sig = module.make_signature();
+        sig.call_conv = host_call_conv();
+        for p in &ef.params {
+            let ct = match p {
+                ir::ValType::Float => types::F64,
+                ir::ValType::Str => ptr_type,
+                _ => types::I64,
+            };
+            sig.params.push(AbiParam::new(ct));
+        }
+        match ef.ret {
+            ir::ValType::Void => {}
+            ir::ValType::Float => sig.returns.push(AbiParam::new(types::F64)),
+            ir::ValType::Str => sig.returns.push(AbiParam::new(ptr_type)),
+            _ => sig.returns.push(AbiParam::new(types::I64)),
+        }
+        let fid = module
+            .declare_function(&ef.name, Linkage::Import, &sig)
+            .map_err(|e| format!("declare extern '{}' failed: {e}", ef.name))?;
+        func_ids.insert(ef.name.clone(), fid);
+    }
     for f in &program.functions {
         let mut sig = module.make_signature();
         sig.call_conv = host_call_conv();
@@ -586,6 +611,9 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
             &[i64t, i64t, i64t, i64t, ptr],
             Some(i64t),
         )?,
+        rt_cstr_new: mk(module, "krell_rt_cstr_new", &[i64t], Some(i64t))?,
+        rt_cstr_free: mk(module, "krell_rt_cstr_free", &[i64t], None)?,
+        rt_cstr_to_string: mk(module, "krell_rt_cstr_to_string", &[i64t], Some(i64t))?,
         rt_args: mk(module, "krell_rt_args", &[], Some(i64t))?,
         rt_time_ms: mk(module, "krell_rt_time_ms", &[], Some(i64t))?,
         rt_sleep: mk(module, "krell_rt_sleep", &[i64t], None)?,
@@ -2203,6 +2231,74 @@ fn define_function(
                 stack.push(builder.inst_results(call)[0]);
                 tstack.push(Ty::Int);
             }
+            Instr::CallExtern {
+                name,
+                arg_types,
+                ret_type,
+            } => {
+                let mut raw_args: Vec<cranelift_codegen::ir::Value> =
+                    Vec::with_capacity(arg_types.len());
+                for _ in 0..arg_types.len() {
+                    let (v, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                    raw_args.push(v);
+                }
+                raw_args.reverse();
+                let mut call_args = Vec::with_capacity(arg_types.len());
+                let mut temp_cstrs = Vec::new();
+                for (val, aty) in raw_args.into_iter().zip(arg_types.iter()) {
+                    if *aty == ir::ValType::Str {
+                        let fnew = module.declare_func_in_func(rt.rt_cstr_new, builder.func);
+                        let c = builder.ins().call(fnew, &[val]);
+                        let ptr_val = builder.inst_results(c)[0];
+                        temp_cstrs.push(ptr_val);
+                        call_args.push(ptr_val);
+                    } else {
+                        call_args.push(val);
+                    }
+                }
+                let fid = *func_ids
+                    .get(name)
+                    .ok_or_else(|| format!("unknown extern function '{name}'"))?;
+                let callee = module.declare_func_in_func(fid, builder.func);
+                let call = builder.ins().call(callee, &call_args);
+                let res_opt = builder.inst_results(call).first().copied();
+                for cptr in temp_cstrs {
+                    let ffree = module.declare_func_in_func(rt.rt_cstr_free, builder.func);
+                    builder.ins().call(ffree, &[cptr]);
+                }
+                match ret_type {
+                    ir::ValType::Void => {}
+                    ir::ValType::Float => {
+                        let v = res_opt
+                            .ok_or_else(|| format!("extern '{name}' did not return a float"))?;
+                        stack.push(v);
+                        tstack.push(Ty::Float);
+                    }
+                    ir::ValType::Str => {
+                        let raw_ptr = res_opt
+                            .ok_or_else(|| format!("extern '{name}' did not return a pointer"))?;
+                        let fstr = module.declare_func_in_func(rt.rt_cstr_to_string, builder.func);
+                        let c = builder.ins().call(fstr, &[raw_ptr]);
+                        stack.push(builder.inst_results(c)[0]);
+                        tstack.push(Ty::Str);
+                    }
+                    ir::ValType::Bool => {
+                        let v = res_opt
+                            .ok_or_else(|| format!("extern '{name}' did not return a bool"))?;
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        let cmp = builder.ins().icmp(IntCC::NotEqual, v, zero);
+                        let norm = builder.ins().uextend(types::I64, cmp);
+                        stack.push(norm);
+                        tstack.push(Ty::Int);
+                    }
+                    _ => {
+                        let v = res_opt
+                            .ok_or_else(|| format!("extern '{name}' did not return an int"))?;
+                        stack.push(v);
+                        tstack.push(Ty::Int);
+                    }
+                }
+            }
             Instr::Args => {
                 let f = module.declare_func_in_func(rt.rt_args, builder.func);
                 let call = builder.ins().call(f, &[]);
@@ -3079,6 +3175,7 @@ mod tests {
             string_table: vec!["box".to_string()],
             structs,
             has_limits: false,
+            extern_funs: Vec::new(),
             functions: vec![FunctionInstr {
                 name: "main".to_string(),
                 params: vec![],
@@ -3114,6 +3211,7 @@ mod tests {
             string_table: vec![],
             structs: vec![],
             has_limits: false,
+            extern_funs: Vec::new(),
             functions: vec![FunctionInstr {
                 name: "main".to_string(),
                 params: vec![],

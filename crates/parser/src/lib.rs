@@ -256,11 +256,22 @@ pub struct ImportDecl {
     pub alias_span: Span,
 }
 
+#[derive(Debug, Clone)]
+pub struct ExternFun {
+    pub abi: String,
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<(String, TypeName, Span)>,
+    pub ret: Option<TypeName>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
+    pub extern_funs: Vec<ExternFun>,
     pub functions: Vec<Function>,
 }
 
@@ -290,6 +301,7 @@ fn kind_name(kind: &TokenKind) -> &'static str {
         TokenKind::KwIn => "keyword 'in'",
         TokenKind::KwStruct => "keyword 'struct'",
         TokenKind::KwEnum => "keyword 'enum'",
+        TokenKind::KwExtern => "keyword 'extern'",
         TokenKind::KwMatch => "keyword 'match'",
         TokenKind::KwReturn => "keyword 'return'",
         TokenKind::KwBreak => "keyword 'break'",
@@ -496,6 +508,7 @@ impl<'a> Parser<'a> {
         let mut imports = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
+        let mut extern_funs = Vec::new();
         let mut functions = Vec::new();
         while !self.at(&TokenKind::Eof) {
             if self.at(&TokenKind::KwImport) {
@@ -577,17 +590,86 @@ impl<'a> Parser<'a> {
                 f.is_pub = is_pub;
                 f.annotations = annotations;
                 functions.push(f);
+            } else if self.at(&TokenKind::KwExtern) {
+                extern_funs.push(self.parse_extern_fun()?);
             } else if self.at(&TokenKind::KwFun) {
                 functions.push(self.parse_function()?);
             } else {
-                return Err(self.err_at("expected 'import', 'fun', or 'struct' at top level"));
+                return Err(self.err_at(
+                    "expected 'import', 'extern', 'fun', 'struct', or 'enum' at top level",
+                ));
             }
         }
         Ok(Program {
             imports,
             structs,
             enums,
+            extern_funs,
             functions,
+        })
+    }
+
+    fn parse_extern_fun(&mut self) -> Result<ExternFun, Diagnostic> {
+        let start = self.peek_span();
+        self.expect(&TokenKind::KwExtern)?;
+        let abi = match self.peek().cloned() {
+            Some(Token {
+                kind: TokenKind::Str(s),
+                ..
+            }) => {
+                self.advance();
+                s
+            }
+            _ => {
+                return Err(self.err_at_span(
+                    self.peek_span(),
+                    "expected ABI string literal (such as \"C\") after 'extern'",
+                    "Write `extern \"C\" fun name(x: int) -> int`.",
+                ));
+            }
+        };
+        if abi != "C" {
+            return Err(self.err_at_span(
+                start,
+                &format!("unsupported extern ABI \"{abi}\""),
+                "Only `extern \"C\"` is currently supported.",
+            ));
+        }
+        self.expect(&TokenKind::KwFun)?;
+        let (name, name_span) = self.expect_ident()?;
+        self.expect(&TokenKind::LParen)?;
+        let mut params = Vec::new();
+        if !self.at(&TokenKind::RParen) {
+            loop {
+                let (pname, pspan) = self.expect_ident()?;
+                self.expect(&TokenKind::Colon)?;
+                let pty = self.expect_type()?;
+                params.push((pname, pty, pspan));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RParen)?;
+        let ret = if self.eat(&TokenKind::Arrow) {
+            Some(self.expect_type()?)
+        } else {
+            None
+        };
+        if self.at(&TokenKind::Not) {
+            return Err(self.err_at_span(
+                self.peek_span(),
+                "extern \"C\" functions cannot be marked fallible ('!')",
+                "Remove `!`; Krell does not pass its hidden error pointer to C ABI functions.",
+            ));
+        }
+        Ok(ExternFun {
+            abi,
+            name,
+            name_span,
+            params,
+            ret,
+            span: start,
         })
     }
 

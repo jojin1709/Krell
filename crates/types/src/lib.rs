@@ -94,6 +94,7 @@ struct StructInfo {
 struct Checker {
     scopes: Vec<HashMap<String, Binding>>,
     func_defs: Vec<Function>,
+    extern_defs: Vec<parser::ExternFun>,
     funcs: HashMap<String, Function>,
     synthetic_funcs: HashSet<String>,
     struct_defs: Vec<StructDef>,
@@ -110,6 +111,7 @@ impl Checker {
         Checker {
             scopes: vec![HashMap::new()],
             func_defs: program.functions.clone(),
+            extern_defs: program.extern_funs.clone(),
             funcs: HashMap::new(),
             synthetic_funcs: HashSet::new(),
             struct_defs: program.structs.clone(),
@@ -388,10 +390,68 @@ impl Checker {
         Ok(())
     }
 
+    fn register_extern_functions(&mut self) -> Result<(), Diagnostic> {
+        for ef in self.extern_defs.clone() {
+            if self.funcs.contains_key(&ef.name) {
+                return Err(diag(
+                    ef.name_span,
+                    format!("function '{}' is already defined", ef.name),
+                    "Give the extern declaration a unique name.",
+                ));
+            }
+            for (pname, pty, pspan) in &ef.params {
+                if !matches!(
+                    pty,
+                    TypeName::Int | TypeName::Float | TypeName::Bool | TypeName::String
+                ) {
+                    return Err(diag(
+                        *pspan,
+                        format!(
+                            "unsupported C ABI parameter type for '{}' in extern function '{}'",
+                            pname, ef.name
+                        ),
+                        "Supported extern \"C\" types are `int`, `float`, `bool`, and `string`.",
+                    ));
+                }
+            }
+            if let Some(rty) = &ef.ret {
+                if !matches!(
+                    rty,
+                    TypeName::Int | TypeName::Float | TypeName::Bool | TypeName::String
+                ) {
+                    return Err(diag(
+                        ef.name_span,
+                        format!(
+                            "unsupported C ABI return type in extern function '{}'",
+                            ef.name
+                        ),
+                        "Supported extern \"C\" return types are `int`, `float`, `bool`, `string`, or void.",
+                    ));
+                }
+            }
+            self.synthetic_funcs.insert(ef.name.clone());
+            self.funcs.insert(
+                ef.name.clone(),
+                Function {
+                    name: ef.name,
+                    name_span: ef.name_span,
+                    params: ef.params,
+                    ret: ef.ret,
+                    is_fallible: false,
+                    is_pub: false,
+                    annotations: Vec::new(),
+                    body: Vec::new(),
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn check_program(&mut self) -> Result<(), Diagnostic> {
         self.register_structs()?;
         self.register_enums()?;
         self.register_functions()?;
+        self.register_extern_functions()?;
         let names: Vec<String> = self.funcs.keys().cloned().collect();
         for name in names {
             if let Some(f) = self.funcs.get(&name).cloned() {

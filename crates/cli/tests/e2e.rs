@@ -2604,3 +2604,24 @@ fun main() -> ! {
         "stdout: {f_stdout}"
     );
 }
+
+#[test]
+fn e2e_extern_c_ffi_strlen_llabs_and_fabs() {
+    let src = r#"
+extern "C" fun strlen(s: string) -> int
+extern "C" fun llabs(x: int) -> int
+extern "C" fun fabs(x: float) -> float
+
+fun main() {
+    let n = strlen("hello krell")
+    let a = llabs(-1234567890)
+    let f = fabs(-3.5)
+    say(f"n={n} a={a} f={f}")
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("n=11"), "stdout: {out}");
+    assert!(out.contains("a=1234567890"), "stdout: {out}");
+    assert!(out.contains("f=3.5"), "stdout: {out}");
+}

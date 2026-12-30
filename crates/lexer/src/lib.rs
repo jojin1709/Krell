@@ -32,6 +32,8 @@ enum RawToken {
     KwStruct,
     #[token("enum")]
     KwEnum,
+    #[token("extern")]
+    KwExtern,
     #[token("match")]
     KwMatch,
     #[token("return")]
@@ -205,6 +207,7 @@ pub enum TokenKind {
     KwIn,
     KwStruct,
     KwEnum,
+    KwExtern,
     KwMatch,
     KwReturn,
     KwBreak,
@@ -291,6 +294,7 @@ fn to_kind(raw: RawToken) -> TokenKind {
         RawToken::KwIn => TokenKind::KwIn,
         RawToken::KwStruct => TokenKind::KwStruct,
         RawToken::KwEnum => TokenKind::KwEnum,
+        RawToken::KwExtern => TokenKind::KwExtern,
         RawToken::KwMatch => TokenKind::KwMatch,
         RawToken::KwReturn => TokenKind::KwReturn,
         RawToken::KwBreak => TokenKind::KwBreak,

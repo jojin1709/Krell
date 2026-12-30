@@ -3004,6 +3004,50 @@ pub extern "C" fn krell_rt_prop_check_int(
     1
 }
 
+// ---------- C ABI FFI string marshalling helpers ----------
+
+/// Allocate a temporary NUL-terminated UTF-8 C string from a Krell string handle
+/// and release `str_h`. Interior NUL bytes truncate safely.
+#[no_mangle]
+pub extern "C" fn krell_rt_cstr_new(str_h: i64) -> i64 {
+    let text = with_store(|s| {
+        let v = s.get_str_ref(str_h).unwrap_or("").to_string();
+        s.release(str_h);
+        v
+    });
+    let clean = text.split('\0').next().unwrap_or("");
+    let cstr = std::ffi::CString::new(clean).unwrap_or_default();
+    cstr.into_raw() as usize as i64
+}
+
+/// Free a temporary C string returned by `krell_rt_cstr_new`.
+///
+/// # Safety
+/// `ptr` must be `0` or a pointer previously returned by `krell_rt_cstr_new`.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_cstr_free(ptr: i64) {
+    if ptr != 0 {
+        let _ = std::ffi::CString::from_raw(ptr as usize as *mut std::ffi::c_char);
+    }
+}
+
+/// Copy a borrowed NUL-terminated C string into a new owned Krell string handle.
+/// Returns an empty string handle when `ptr` is null.
+///
+/// # Safety
+/// `ptr` must be `0` or point to a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_cstr_to_string(ptr: i64) -> i64 {
+    let s = if ptr == 0 {
+        String::new()
+    } else {
+        std::ffi::CStr::from_ptr(ptr as usize as *const std::ffi::c_char)
+            .to_string_lossy()
+            .into_owned()
+    };
+    with_store(|store| store.insert(HeapObj::Str(s)))
+}
+
 /// Performs an HTTP/1.1 POST request (`http://` only), enforcing `@allow(net: ...)`.
 ///
 /// # Safety

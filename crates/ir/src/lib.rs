@@ -84,6 +84,11 @@ pub enum Instr {
         func: String,
         nargs: usize,
     },
+    CallExtern {
+        name: String,
+        arg_types: Vec<ValType>,
+        ret_type: ValType,
+    },
     /// Call a fallible function, passing a hidden pointer to `err_slot` as the last arg.
     CallFallible {
         func: String,
@@ -391,11 +396,19 @@ pub struct FunctionInstr {
 }
 
 #[derive(Debug, Clone)]
+pub struct ExternFunIr {
+    pub name: String,
+    pub params: Vec<ValType>,
+    pub ret: ValType,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub source_file: String,
     pub string_table: Vec<String>,
     pub structs: Vec<StructLayout>,
     pub has_limits: bool,
+    pub extern_funs: Vec<ExternFunIr>,
     pub functions: Vec<FunctionInstr>,
 }
 
@@ -420,6 +433,7 @@ struct Lowerer {
     func_ret: HashMap<String, ValType>,
     func_fallible: HashMap<String, bool>,
     func_param_types: HashMap<String, Vec<ValType>>,
+    extern_funs: HashMap<String, ExternFunIr>,
     cur_ret: Option<ValType>,
     next_slot: usize,
     instrs: Vec<Instr>,
@@ -447,6 +461,7 @@ impl Lowerer {
             func_ret: HashMap::new(),
             func_fallible: HashMap::new(),
             func_param_types: HashMap::new(),
+            extern_funs: HashMap::new(),
             cur_ret: None,
             next_slot: 0,
             instrs: Vec::new(),
@@ -575,6 +590,27 @@ impl Lowerer {
 
     fn lower_program(mut self, program: &AstProgram) -> Result<Program, String> {
         // Pass 1: register struct IDs and enum variant tags.
+        let mut extern_funs_out = Vec::new();
+        for ef in &program.extern_funs {
+            let mut ptypes = Vec::with_capacity(ef.params.len());
+            for (_, pty, _) in &ef.params {
+                ptypes.push(self.resolve_type(pty)?);
+            }
+            let ret = match &ef.ret {
+                Some(rt) => self.resolve_type(rt)?,
+                None => ValType::Void,
+            };
+            let ir_ef = ExternFunIr {
+                name: ef.name.clone(),
+                params: ptypes.clone(),
+                ret: ret.clone(),
+            };
+            self.func_ret.insert(ef.name.clone(), ret);
+            self.func_fallible.insert(ef.name.clone(), false);
+            self.func_param_types.insert(ef.name.clone(), ptypes);
+            self.extern_funs.insert(ef.name.clone(), ir_ef.clone());
+            extern_funs_out.push(ir_ef);
+        }
         for ed in &program.enums {
             let mut tags = HashMap::new();
             for (idx, (vname, _)) in ed.variants.iter().enumerate() {
@@ -854,6 +890,7 @@ impl Lowerer {
             string_table: self.string_table,
             structs: self.structs,
             has_limits: self.has_limits,
+            extern_funs: extern_funs_out,
             functions,
         })
     }
@@ -2543,6 +2580,14 @@ impl Lowerer {
                         "internal error: bare fallible call '{}' without try/or/catch",
                         name
                     ));
+                }
+                if let Some(ef) = self.extern_funs.get(&name).cloned() {
+                    self.emit(Instr::CallExtern {
+                        name: ef.name,
+                        arg_types: ef.params,
+                        ret_type: ef.ret.clone(),
+                    });
+                    return Ok((None, Some(ef.ret)));
                 }
                 self.emit(Instr::Call {
                     func: name.clone(),

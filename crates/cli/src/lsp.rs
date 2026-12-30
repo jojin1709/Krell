@@ -10,8 +10,8 @@ use std::io::{self, BufRead, BufReader, Write};
 use crate::{check_phase, fmt, json_escape, Diag};
 
 const KEYWORDS: &[&str] = &[
-    "fun", "pub", "let", "var", "if", "else", "while", "for", "in", "struct", "return", "break",
-    "continue", "fail", "try", "catch", "or", "import", "as", "true", "false",
+    "fun", "pub", "let", "var", "if", "else", "while", "for", "in", "struct", "extern", "return",
+    "break", "continue", "fail", "try", "catch", "or", "import", "as", "true", "false",
 ];
 
 const TYPES: &[&str] = &["int", "float", "bool", "string", "json", "map"];

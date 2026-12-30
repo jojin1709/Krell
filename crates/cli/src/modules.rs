@@ -122,6 +122,7 @@ impl Loader {
             imports: Vec::new(),
             structs: merged_structs,
             enums: ast.enums,
+            extern_funs: ast.extern_funs,
             functions: merged_funcs,
         })
     }

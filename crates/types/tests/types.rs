@@ -597,3 +597,35 @@ fun main() -> ! {
         bad_nested.message
     );
 }
+
+#[test]
+fn extern_c_validates_c_abi_primitives() {
+    let ok = r#"
+extern "C" fun strlen(s: string) -> int
+extern "C" fun llabs(x: int) -> int
+extern "C" fun fabs(x: float) -> float
+fun main() {
+    let n = strlen("hello")
+    let a = llabs(-42)
+    let f = fabs(-3.5)
+    say(f"{n}:{a}:{f}")
+}
+"#;
+    assert!(check_src(ok).is_ok());
+
+    let bad_param = "struct P { x: int }\nextern \"C\" fun foo(p: P) -> int\nfun main() {}\n";
+    let err = check_src(bad_param).unwrap_err();
+    assert!(
+        err.message.contains("unsupported C ABI parameter type"),
+        "got: {}",
+        err.message
+    );
+
+    let bad_ret = "extern \"C\" fun bar() -> [int]\nfun main() {}\n";
+    let err2 = check_src(bad_ret).unwrap_err();
+    assert!(
+        err2.message.contains("unsupported C ABI return type"),
+        "got: {}",
+        err2.message
+    );
+}

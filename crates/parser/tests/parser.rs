@@ -279,7 +279,7 @@ fn m2_rejects_invalid_assignment_targets_and_broken_syntax() {
         .contains("expected"));
     assert!(parse_err("let x = 1")
         .message
-        .contains("expected 'import', 'fun', or 'struct'"));
+        .contains("expected 'import', 'extern', 'fun', 'struct', or 'enum'"));
 }
 
 #[test]
@@ -336,4 +336,23 @@ fn parses_logical_and_or_precedence() {
         panic!("expected rhs binary");
     };
     assert_eq!(*rhs_op, BinOp::And);
+}
+
+#[test]
+fn parses_extern_c_declarations_and_rejects_fallible() {
+    let prog = parse_src(
+        "extern \"C\" fun strlen(s: string) -> int\nextern \"C\" fun puts(s: string)\nfun main() {}\n",
+    );
+    assert_eq!(prog.extern_funs.len(), 2);
+    assert_eq!(prog.extern_funs[0].name, "strlen");
+    assert_eq!(prog.extern_funs[0].params.len(), 1);
+    assert_eq!(prog.extern_funs[1].name, "puts");
+    assert!(prog.extern_funs[1].ret.is_none());
+
+    let err = parse_err("extern \"C\" fun bad() -> int !\nfun main() {}\n");
+    assert!(
+        err.message.contains("cannot be marked fallible"),
+        "got: {}",
+        err.message
+    );
 }
