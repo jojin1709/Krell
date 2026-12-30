@@ -2515,3 +2515,92 @@ fun main() -> ! {
     );
     assert!(stdout.contains("PASS"), "stdout: {stdout}");
 }
+
+#[test]
+fn e2e_property_testing_generators_shrinking_and_json_report() {
+    let dir = std::env::temp_dir().join(format!("krell_prop_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Passing property test with all generators (zero leaks).
+    let pass_src = r#"
+fun main() {
+    prop_seed(77)
+    let n = prop_int(-10, 10)
+    let f = prop_float(0.0, 1.0)
+    let b = prop_bool()
+    let s = prop_string(8)
+    let xs = prop_int_array(5, 0, 9)
+    let ok = prop_check_int("add_zero", 50, -100, 100, fun(x: int) -> bool {
+        return x + 0 == x
+    })
+    if !ok {
+        say("unexpected failure")
+    }
+    say(f"n={n} f={f} b={b} slen={len(s)} xlen={len(xs)}")
+}
+"#;
+    let pass_file = dir.join("prop_pass_test.krl");
+    std::fs::write(&pass_file, pass_src).unwrap();
+
+    // 2. Failing property test that shrinks to counterexample=10 and reports in --json.
+    let fail_src = r#"
+fun lt_ten(x: int) -> bool {
+    return x < 10
+}
+
+fun main() -> ! {
+    let ok = prop_check_int("lt_ten", 200, 0, 100, lt_ten)
+    if !ok {
+        fail "property failed"
+    }
+}
+"#;
+    let fail_file = dir.join("prop_fail_test.krl");
+    std::fs::write(&fail_file, fail_src).unwrap();
+
+    let exe = env!("CARGO_BIN_EXE_krell");
+
+    let p_out = std::process::Command::new(exe)
+        .args([
+            "test",
+            pass_file.to_str().unwrap(),
+            "--json",
+            "--seed",
+            "77",
+        ])
+        .output()
+        .expect("run krell test pass");
+    let p_stdout = String::from_utf8_lossy(&p_out.stdout);
+    let p_stderr = String::from_utf8_lossy(&p_out.stderr);
+    assert!(
+        p_out.status.success(),
+        "pass failed:\nstdout: {p_stdout}\nstderr: {p_stderr}"
+    );
+    assert!(p_stdout.contains("\"passed\":1"), "stdout: {p_stdout}");
+    assert!(p_stdout.contains("\"seed\":77"), "stdout: {p_stdout}");
+
+    let f_out = std::process::Command::new(exe)
+        .args([
+            "test",
+            fail_file.to_str().unwrap(),
+            "--json",
+            "--seed",
+            "42",
+        ])
+        .output()
+        .expect("run krell test fail");
+    let f_stdout = String::from_utf8_lossy(&f_out.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!f_out.status.success(), "expected failure status");
+    assert!(f_stdout.contains("\"failed\":1"), "stdout: {f_stdout}");
+    assert!(
+        f_stdout.contains("\"name\":\"lt_ten\""),
+        "stdout: {f_stdout}"
+    );
+    assert!(f_stdout.contains("\"seed\":\"42\""), "stdout: {f_stdout}");
+    assert!(
+        f_stdout.contains("\"counterexample\":\"10\""),
+        "stdout: {f_stdout}"
+    );
+}

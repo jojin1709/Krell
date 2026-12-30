@@ -2847,6 +2847,253 @@ impl Checker {
                     }
                     return Ok(Type::None);
                 }
+                if name == "prop_seed" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'prop_seed' expects 1 argument, found {}", args.len()),
+                            "Call it like `prop_seed(42)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'prop_seed' expects int, found {}", t.display_name()),
+                            "Pass an integer seed like `42`.",
+                        ));
+                    }
+                    return Ok(Type::None);
+                }
+                if name == "prop_int" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'prop_int' expects 2 arguments, found {}", args.len()),
+                            "Call it like `prop_int(0, 100)`.",
+                        ));
+                    }
+                    for a in args {
+                        let t = self.check_expr_expect(a, Some(&Type::Int))?;
+                        if t != Type::Int {
+                            return Err(diag(
+                                a.span,
+                                format!(
+                                    "'prop_int' expects int bounds, found {}",
+                                    t.display_name()
+                                ),
+                                "Pass integer min and max bounds.",
+                            ));
+                        }
+                    }
+                    return Ok(Type::Int);
+                }
+                if name == "prop_float" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'prop_float' expects 2 arguments, found {}", args.len()),
+                            "Call it like `prop_float(0.0, 1.0)`.",
+                        ));
+                    }
+                    for a in args {
+                        let t = self.check_expr_expect(a, Some(&Type::Float))?;
+                        if t != Type::Float {
+                            return Err(diag(
+                                a.span,
+                                format!(
+                                    "'prop_float' expects float bounds, found {}",
+                                    t.display_name()
+                                ),
+                                "Pass float min and max bounds.",
+                            ));
+                        }
+                    }
+                    return Ok(Type::Float);
+                }
+                if name == "prop_bool" {
+                    if !args.is_empty() {
+                        return Err(diag(
+                            e.span,
+                            format!("'prop_bool' expects 0 arguments, found {}", args.len()),
+                            "Call it like `prop_bool()`.",
+                        ));
+                    }
+                    return Ok(Type::Bool);
+                }
+                if name == "prop_string" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'prop_string' expects 1 argument, found {}", args.len()),
+                            "Call it like `prop_string(16)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'prop_string' expects int max_len, found {}",
+                                t.display_name()
+                            ),
+                            "Pass a non-negative integer max length.",
+                        ));
+                    }
+                    return Ok(Type::String);
+                }
+                if name == "prop_int_array" {
+                    if args.len() != 3 {
+                        return Err(diag(
+                            e.span,
+                            format!("'prop_int_array' expects 3 arguments, found {}", args.len()),
+                            "Call it like `prop_int_array(8, -10, 10)`.",
+                        ));
+                    }
+                    for a in args {
+                        let t = self.check_expr_expect(a, Some(&Type::Int))?;
+                        if t != Type::Int {
+                            return Err(diag(
+                                a.span,
+                                format!(
+                                    "'prop_int_array' expects int arguments, found {}",
+                                    t.display_name()
+                                ),
+                                "Pass (max_len, min, max) as ints.",
+                            ));
+                        }
+                    }
+                    return Ok(Type::Array(Box::new(Type::Int)));
+                }
+                if name == "prop_check_int" {
+                    if args.len() != 5 {
+                        return Err(diag(
+                            e.span,
+                            format!("'prop_check_int' expects 5 arguments, found {}", args.len()),
+                            "Call it like `prop_check_int(\"name\", 100, -50, 50, fun(x: int) -> bool { return x == x })`.",
+                        ));
+                    }
+                    let nt = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    if nt != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'prop_check_int' expects string name, found {}",
+                                nt.display_name()
+                            ),
+                            "Pass a property name string.",
+                        ));
+                    }
+                    for a in &args[1..4] {
+                        let t = self.check_expr_expect(a, Some(&Type::Int))?;
+                        if t != Type::Int {
+                            return Err(diag(
+                                a.span,
+                                format!(
+                                    "'prop_check_int' expects int for cases/min/max, found {}",
+                                    t.display_name()
+                                ),
+                                "Pass integer cases, min, and max.",
+                            ));
+                        }
+                    }
+                    match &args[4].kind {
+                        ExprKind::Lambda { params, ret, body } => {
+                            if params.len() != 1 {
+                                return Err(diag(
+                                    args[4].span,
+                                    "inline 'prop_check_int' lambda must take 1 int parameter and return bool",
+                                    "Write `fun(x: int) -> bool { return ... }`.",
+                                ));
+                            }
+                            let pty = self.resolve_type(&params[0].1, params[0].2)?;
+                            if pty != Type::Int {
+                                return Err(diag(
+                                    params[0].2,
+                                    "property predicate parameter must have type 'int'",
+                                    "Use `fun(x: int) -> bool { ... }`.",
+                                ));
+                            }
+                            let rty = match ret {
+                                Some(rt) => self.resolve_type(rt, args[4].span)?,
+                                None => Type::None,
+                            };
+                            if rty != Type::Bool {
+                                return Err(diag(
+                                    args[4].span,
+                                    "property predicate lambda must declare `-> bool`",
+                                    "Write `fun(x: int) -> bool { return ... }`.",
+                                ));
+                            }
+                            let saved_decl = self.cur_fn_declared.clone();
+                            let saved_fall = self.cur_fn_fallible;
+                            self.cur_fn_declared = Some(Type::Bool);
+                            self.cur_fn_fallible = false;
+                            self.push_scope();
+                            self.declare(
+                                params[0].0.clone(),
+                                Binding {
+                                    ty: Type::Int,
+                                    mutable: false,
+                                },
+                            );
+                            let mut lctx = FnCtx {
+                                declared: Some(Type::Bool),
+                                inferred: None,
+                                is_fallible: false,
+                            };
+                            for st in body {
+                                if let Err(err) = self.check_stmt(st, &mut lctx) {
+                                    self.pop_scope();
+                                    self.cur_fn_declared = saved_decl;
+                                    self.cur_fn_fallible = saved_fall;
+                                    return Err(err);
+                                }
+                            }
+                            self.pop_scope();
+                            self.cur_fn_declared = saved_decl;
+                            self.cur_fn_fallible = saved_fall;
+                            if !self.block_always_returns(body) {
+                                return Err(diag(
+                                    args[4].span,
+                                    "property predicate lambda must return a bool on all paths",
+                                    "Add `return true` or `return false`.",
+                                ));
+                            }
+                        }
+                        ExprKind::Var(fn_name) => {
+                            let Some(target) = self.funcs.get(fn_name) else {
+                                return Err(diag(
+                                    args[4].span,
+                                    format!("unknown function '{}'", fn_name),
+                                    "Define the predicate function before calling `prop_check_int`.",
+                                ));
+                            };
+                            if target.params.len() != 1
+                                || target.params[0].1 != TypeName::Int
+                                || target.ret != Some(TypeName::Bool)
+                                || target.is_fallible
+                            {
+                                return Err(diag(
+                                    args[4].span,
+                                    format!(
+                                        "property predicate '{}' must have signature `fun(x: int) -> bool`",
+                                        fn_name
+                                    ),
+                                    "Example: `fun is_valid(x: int) -> bool { return x >= 0 }`.",
+                                ));
+                            }
+                        }
+                        _ => {
+                            return Err(diag(
+                                args[4].span,
+                                "'prop_check_int' expects a predicate function name or `fun(x: int) -> bool { ... }`",
+                                "Pass a predicate function or inline lambda.",
+                            ));
+                        }
+                    }
+                    return Ok(Type::Bool);
+                }
                 if name == "args" {
                     if !args.is_empty() {
                         return Err(diag(

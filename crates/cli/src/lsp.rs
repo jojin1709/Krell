@@ -100,6 +100,19 @@ const BUILTINS: &[(&str, &str)] = &[
     ("mock_fs", "mock_fs(path, content)  // krell test only"),
     ("mock_http", "mock_http(url, response)  // krell test only"),
     ("mock_reset", "mock_reset()  // krell test only"),
+    ("prop_seed", "prop_seed(seed)"),
+    ("prop_int", "prop_int(min, max) -> int"),
+    ("prop_float", "prop_float(min, max) -> float"),
+    ("prop_bool", "prop_bool() -> bool"),
+    ("prop_string", "prop_string(max_len) -> string"),
+    (
+        "prop_int_array",
+        "prop_int_array(max_len, min, max) -> [int]",
+    ),
+    (
+        "prop_check_int",
+        "prop_check_int(name, cases, min, max, pred) -> bool",
+    ),
     ("collect_cycles", "collect_cycles() -> int"),
 ];
 

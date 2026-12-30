@@ -87,6 +87,13 @@ struct RtFuncs {
     rt_mock_fs: FuncId,
     rt_mock_http: FuncId,
     rt_mock_reset: FuncId,
+    rt_prop_seed: FuncId,
+    rt_prop_int: FuncId,
+    rt_prop_float: FuncId,
+    rt_prop_bool: FuncId,
+    rt_prop_string: FuncId,
+    rt_prop_int_array: FuncId,
+    rt_prop_check_int: FuncId,
     rt_args: FuncId,
     rt_time_ms: FuncId,
     rt_sleep: FuncId,
@@ -557,6 +564,28 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         rt_mock_fs: mk(module, "krell_rt_mock_fs", &[i64t, i64t], None)?,
         rt_mock_http: mk(module, "krell_rt_mock_http", &[i64t, i64t], None)?,
         rt_mock_reset: mk(module, "krell_rt_mock_reset", &[], None)?,
+        rt_prop_seed: mk(module, "krell_rt_prop_seed", &[i64t], None)?,
+        rt_prop_int: mk(module, "krell_rt_prop_int", &[i64t, i64t], Some(i64t))?,
+        rt_prop_float: mk(
+            module,
+            "krell_rt_prop_float",
+            &[types::F64, types::F64],
+            Some(types::F64),
+        )?,
+        rt_prop_bool: mk(module, "krell_rt_prop_bool", &[], Some(i64t))?,
+        rt_prop_string: mk(module, "krell_rt_prop_string", &[i64t], Some(i64t))?,
+        rt_prop_int_array: mk(
+            module,
+            "krell_rt_prop_int_array",
+            &[i64t, i64t, i64t],
+            Some(i64t),
+        )?,
+        rt_prop_check_int: mk(
+            module,
+            "krell_rt_prop_check_int",
+            &[i64t, i64t, i64t, i64t, ptr],
+            Some(i64t),
+        )?,
         rt_args: mk(module, "krell_rt_args", &[], Some(i64t))?,
         rt_time_ms: mk(module, "krell_rt_time_ms", &[], Some(i64t))?,
         rt_sleep: mk(module, "krell_rt_sleep", &[i64t], None)?,
@@ -2115,6 +2144,64 @@ fn define_function(
             Instr::MockReset => {
                 let f = module.declare_func_in_func(rt.rt_mock_reset, builder.func);
                 builder.ins().call(f, &[]);
+            }
+            Instr::PropSeed => {
+                let (seed, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.rt_prop_seed, builder.func);
+                builder.ins().call(f, &[seed]);
+            }
+            Instr::PropInt => {
+                let (hi, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (lo, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.rt_prop_int, builder.func);
+                let call = builder.ins().call(f, &[lo, hi]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
+            }
+            Instr::PropFloat => {
+                let (hi, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (lo, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.rt_prop_float, builder.func);
+                let call = builder.ins().call(f, &[lo, hi]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Float);
+            }
+            Instr::PropBool => {
+                let f = module.declare_func_in_func(rt.rt_prop_bool, builder.func);
+                let call = builder.ins().call(f, &[]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
+            }
+            Instr::PropString => {
+                let (max_len, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.rt_prop_string, builder.func);
+                let call = builder.ins().call(f, &[max_len]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Str);
+            }
+            Instr::PropIntArray => {
+                let (hi, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (lo, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (max_len, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.rt_prop_int_array, builder.func);
+                let call = builder.ins().call(f, &[max_len, lo, hi]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::PropCheckInt { pred } => {
+                let (hi, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (lo, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (cases, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (name_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let target_id = *func_ids
+                    .get(pred)
+                    .ok_or_else(|| format!("unknown property predicate function '{pred}'"))?;
+                let target_fn = module.declare_func_in_func(target_id, builder.func);
+                let fn_ptr = builder.ins().func_addr(ptr_type, target_fn);
+                let f = module.declare_func_in_func(rt.rt_prop_check_int, builder.func);
+                let call = builder.ins().call(f, &[name_h, cases, lo, hi, fn_ptr]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
             }
             Instr::Args => {
                 let f = module.declare_func_in_func(rt.rt_args, builder.func);

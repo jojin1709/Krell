@@ -802,6 +802,10 @@ fun load_report(name: string) -> string ! {
   - `mock_fs(path: string, content: string)`, `mock_http(url: string, response: string)`, and `mock_reset()` register/clear in-memory mocks for `file_exists`, `read_file`, `write_file`, `append_file`, `http_get`, and `http_post`.
   - Mocks are **only** active when `krell test` runs (`KRELL_TEST_MODE=1`). Calling `mock_*` in normal `krell run`/`krell build` binaries fails immediately with a runtime error.
   - `@allow` permission checks always run **before** mock lookup, so mocks can never bypass a denied capability or path restriction.
+- **Property-based testing (`krell test`)**:
+  - Deterministic generators (`SplitMix64`, seeded by `prop_seed(seed)` or `krell test --seed <u64>` / `KRELL_TEST_SEED`): `prop_int(min, max) -> int`, `prop_float(min, max) -> float`, `prop_bool() -> bool`, `prop_string(max_len) -> string`, and `prop_int_array(max_len, min, max) -> [int]`.
+  - `prop_check_int(name: string, cases: int, min: int, max: int, pred: fun(int) -> bool) -> bool`: runs `cases` deterministic trials; on failure, shrinks toward `0` to find a minimal counterexample, prints `PROPERTY FAILED [<name>]: seed=<seed> cases=<n> counterexample=<val>` to stderr, and returns `false`.
+  - `krell test [path] [--json] [--seed <u64>]`: emits machine-readable JSON reports including `property` (`name`, `seed`, `cases`, `counterexample`) on failing property checks.
 - **Safety limits note**: `@limit` and `@allow` are runtime safety guardrails, **not** a secure sandbox against untrusted native code.
 
 

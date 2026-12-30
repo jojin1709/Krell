@@ -31,6 +31,13 @@ const BUILTINS: &[&str] = &[
     "mock_fs",
     "mock_http",
     "mock_reset",
+    "prop_seed",
+    "prop_int",
+    "prop_float",
+    "prop_bool",
+    "prop_string",
+    "prop_int_array",
+    "prop_check_int",
 ];
 
 struct LoadedMod {

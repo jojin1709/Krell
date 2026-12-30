@@ -232,6 +232,15 @@ pub enum Instr {
     MockFs,
     MockHttp,
     MockReset,
+    PropSeed,
+    PropInt,
+    PropFloat,
+    PropBool,
+    PropString,
+    PropIntArray,
+    PropCheckInt {
+        pred: String,
+    },
     Args,
     TimeMs,
     Sleep,
@@ -2312,6 +2321,76 @@ impl Lowerer {
                 if name == "mock_reset" && args.is_empty() {
                     self.emit(Instr::MockReset);
                     return Ok((None, Some(ValType::Void)));
+                }
+                if name == "prop_seed" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+                    self.emit(Instr::PropSeed);
+                    return Ok((None, Some(ValType::Void)));
+                }
+                if name == "prop_int" && args.len() == 2 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Int))?;
+                    self.emit(Instr::PropInt);
+                    return Ok((None, Some(ValType::Int)));
+                }
+                if name == "prop_float" && args.len() == 2 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Float))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Float))?;
+                    self.emit(Instr::PropFloat);
+                    return Ok((None, Some(ValType::Float)));
+                }
+                if name == "prop_bool" && args.is_empty() {
+                    self.emit(Instr::PropBool);
+                    return Ok((None, Some(ValType::Bool)));
+                }
+                if name == "prop_string" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+                    self.emit(Instr::PropString);
+                    return Ok((None, Some(ValType::Str)));
+                }
+                if name == "prop_int_array" && args.len() == 3 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Int))?;
+                    self.lower_expr_expect(&args[2], Some(&ValType::Int))?;
+                    self.emit(Instr::PropIntArray);
+                    return Ok((None, Some(ValType::Array(Box::new(ValType::Int)))));
+                }
+                if name == "prop_check_int" && args.len() == 5 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Int))?;
+                    self.lower_expr_expect(&args[2], Some(&ValType::Int))?;
+                    self.lower_expr_expect(&args[3], Some(&ValType::Int))?;
+                    let pred = match &args[4].kind {
+                        ExprKind::Var(fn_name) => fn_name.clone(),
+                        ExprKind::Lambda { params, ret, body } => {
+                            let id = self.lambda_counter;
+                            self.lambda_counter += 1;
+                            let lname = format!("__prop_lambda_{id}");
+                            self.func_ret.insert(lname.clone(), ValType::Bool);
+                            self.func_fallible.insert(lname.clone(), false);
+                            self.func_param_types
+                                .insert(lname.clone(), vec![ValType::Int]);
+                            self.pending_lambdas.push(parser::Function {
+                                name: lname.clone(),
+                                name_span: args[4].span,
+                                params: params.clone(),
+                                ret: ret.clone(),
+                                is_fallible: false,
+                                is_pub: false,
+                                annotations: Vec::new(),
+                                body: body.clone(),
+                            });
+                            lname
+                        }
+                        _ => {
+                            return Err(
+                                "internal error: prop_check_int requires function identifier or lambda"
+                                    .to_string(),
+                            );
+                        }
+                    };
+                    self.emit(Instr::PropCheckInt { pred });
+                    return Ok((None, Some(ValType::Bool)));
                 }
                 if name == "args" && args.is_empty() {
                     self.emit(Instr::Args);

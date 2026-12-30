@@ -51,6 +51,12 @@ enum Commands {
     Test {
         /// File or directory to search for *_test.krl (defaults to ".")
         path: Option<String>,
+        /// Emit machine-readable JSON test report
+        #[arg(long)]
+        json: bool,
+        /// Deterministic seed passed via KRELL_TEST_SEED
+        #[arg(long)]
+        seed: Option<u64>,
     },
     /// Format a Krell source file in place (or verify formatting with --check).
     Fmt {
@@ -91,7 +97,7 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Commands::Test { path } => test_runner::cmd_test(path.as_deref()),
+        Commands::Test { path, json, seed } => test_runner::cmd_test(path.as_deref(), json, seed),
         Commands::Fmt { file, check } => cmd_fmt(&file, check),
         Commands::Lsp => match lsp::run_stdio() {
             Ok(()) => ExitCode::SUCCESS,

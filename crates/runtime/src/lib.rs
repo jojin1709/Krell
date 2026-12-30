@@ -1016,6 +1016,9 @@ thread_local! {
     static THREAD_CONTRACTS: RefCell<Vec<SharedContract>> = const { RefCell::new(Vec::new()) };
     static THREAD_CONTRACT_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static THREAD_SCOPES: RefCell<Vec<Vec<i64>>> = const { RefCell::new(Vec::new()) };
+    static PROP_RNG_STATE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PROP_RNG_SEED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PROP_RNG_INIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 static HAS_SPAWNED_THREAD: std::sync::atomic::AtomicBool =
@@ -2816,6 +2819,189 @@ pub extern "C" fn krell_rt_mock_reset() {
     let mut mocks = test_mocks().lock().unwrap_or_else(|e| e.into_inner());
     mocks.fs.clear();
     mocks.http.clear();
+}
+
+// ---------- Deterministic property-based testing helpers ----------
+
+const DEFAULT_PROP_SEED: u64 = 0x5EED_CAFE_1234_5678;
+
+#[inline]
+fn ensure_prop_rng() {
+    if !PROP_RNG_INIT.with(|c| c.get()) {
+        let seed = std::env::var("KRELL_TEST_SEED")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_PROP_SEED);
+        PROP_RNG_SEED.with(|c| c.set(seed));
+        PROP_RNG_STATE.with(|c| c.set(seed));
+        PROP_RNG_INIT.with(|c| c.set(true));
+    }
+}
+
+#[inline]
+fn prop_next_u64() -> u64 {
+    ensure_prop_rng();
+    let mut x = PROP_RNG_STATE.with(|c| c.get());
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    PROP_RNG_STATE.with(|c| c.set(x));
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+#[inline]
+fn prop_range_i64(min: i64, max: i64) -> i64 {
+    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+    let span = (hi as i128 - lo as i128) as u128;
+    if span == u128::MAX {
+        return prop_next_u64() as i64;
+    }
+    let width = span + 1;
+    let offset = (prop_next_u64() as u128) % width;
+    (lo as i128 + offset as i128) as i64
+}
+
+/// Set the deterministic seed for property-based test generators on this thread.
+#[no_mangle]
+pub extern "C" fn krell_rt_prop_seed(seed: i64) {
+    let s = seed as u64;
+    PROP_RNG_SEED.with(|c| c.set(s));
+    PROP_RNG_STATE.with(|c| c.set(s));
+    PROP_RNG_INIT.with(|c| c.set(true));
+}
+
+/// Generate a deterministic `int` in `[min, max]`.
+#[no_mangle]
+pub extern "C" fn krell_rt_prop_int(min: i64, max: i64) -> i64 {
+    prop_range_i64(min, max)
+}
+
+/// Generate a deterministic `float` in `[min, max]`.
+#[no_mangle]
+pub extern "C" fn krell_rt_prop_float(min: f64, max: f64) -> f64 {
+    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+    if !lo.is_finite() || !hi.is_finite() {
+        return lo;
+    }
+    let unit = ((prop_next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+    lo + unit * (hi - lo)
+}
+
+/// Generate a deterministic `bool` (`0` or `1`).
+#[no_mangle]
+pub extern "C" fn krell_rt_prop_bool() -> i64 {
+    (prop_next_u64() & 1) as i64
+}
+
+/// Generate a deterministic printable ASCII `string` of length `0..=max_len.clamp(0, 256)`.
+#[no_mangle]
+pub extern "C" fn krell_rt_prop_string(max_len: i64) -> i64 {
+    let cap = max_len.clamp(0, 256);
+    let len = prop_range_i64(0, cap) as usize;
+    let mut out = String::with_capacity(len);
+    for _ in 0..len {
+        let ch = (b' ' + (prop_next_u64() % 95) as u8) as char;
+        out.push(ch);
+    }
+    with_store(|s| s.insert(HeapObj::Str(out)))
+}
+
+/// Generate a deterministic `[int]` array of length `0..=max_len.clamp(0, 128)` with values in `[min, max]`.
+#[no_mangle]
+pub extern "C" fn krell_rt_prop_int_array(max_len: i64, min: i64, max: i64) -> i64 {
+    let cap = max_len.clamp(0, 128);
+    let len = prop_range_i64(0, cap) as usize;
+    let mut elems = Vec::with_capacity(len);
+    for _ in 0..len {
+        elems.push(prop_range_i64(min, max));
+    }
+    with_store(|s| {
+        s.insert(HeapObj::Array {
+            elem_kind: ValKind::Int,
+            items: elems,
+        })
+    })
+}
+
+fn shrink_int_counterexample(
+    mut failing: i64,
+    lo: i64,
+    hi: i64,
+    pred: extern "C" fn(i64) -> i64,
+) -> i64 {
+    // Prefer shrinking toward 0 (clamped to [lo, hi]).
+    let target = 0i64.clamp(lo, hi);
+    let mut passing = target;
+    if pred(passing) == 0 {
+        return passing;
+    }
+    // Binary search between `passing` and `failing`.
+    for _ in 0..64 {
+        if passing == failing {
+            break;
+        }
+        let mid = ((passing as i128 + failing as i128) / 2) as i64;
+        if mid == passing || mid == failing {
+            break;
+        }
+        if pred(mid) == 0 {
+            failing = mid;
+        } else {
+            passing = mid;
+        }
+    }
+    // One-step nudge toward target.
+    loop {
+        let next = if failing > target {
+            failing - 1
+        } else if failing < target {
+            failing + 1
+        } else {
+            break;
+        };
+        if next < lo || next > hi {
+            break;
+        }
+        if pred(next) == 0 {
+            failing = next;
+        } else {
+            break;
+        }
+    }
+    failing
+}
+
+/// Run a deterministic property check over `cases` generated integers in `[min, max]`.
+/// On failure, shrinks to a minimal counterexample, emits a structured
+/// `PROPERTY FAILED [<name>]: seed=<seed> cases=<n> counterexample=<val>` line
+/// to stderr, and returns `0` (`false`). Returns `1` (`true`) if all cases pass.
+#[no_mangle]
+pub extern "C" fn krell_rt_prop_check_int(
+    name_h: i64,
+    cases: i64,
+    min: i64,
+    max: i64,
+    pred: extern "C" fn(i64) -> i64,
+) -> i64 {
+    let name = with_store(|s| {
+        let n = s.get_str_ref(name_h).unwrap_or("property").to_string();
+        s.release(name_h);
+        n
+    });
+    ensure_prop_rng();
+    let seed = PROP_RNG_SEED.with(|c| c.get());
+    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+    let total = cases.max(1);
+    for i in 1..=total {
+        let x = prop_range_i64(lo, hi);
+        if pred(x) == 0 {
+            let minimal = shrink_int_counterexample(x, lo, hi, pred);
+            eprintln!("PROPERTY FAILED [{name}]: seed={seed} cases={i} counterexample={minimal}");
+            return 0;
+        }
+    }
+    1
 }
 
 /// Performs an HTTP/1.1 POST request (`http://` only), enforcing `@allow(net: ...)`.
@@ -5373,5 +5559,56 @@ mod tests {
             assert!(mocks.http.is_empty());
         }
         std::env::remove_var("KRELL_TEST_MODE");
+    }
+
+    #[test]
+    fn property_generators_are_deterministic_and_shrink_counterexamples() {
+        // 1. Same seed yields identical sequence across int, float, bool, string, array.
+        krell_rt_prop_seed(12345);
+        let a_i = krell_rt_prop_int(-100, 100);
+        let a_f = krell_rt_prop_float(0.0, 10.0);
+        let a_b = krell_rt_prop_bool();
+        let a_s = krell_rt_prop_string(16);
+        let a_arr = krell_rt_prop_int_array(8, -5, 5);
+
+        krell_rt_prop_seed(12345);
+        let b_i = krell_rt_prop_int(-100, 100);
+        let b_f = krell_rt_prop_float(0.0, 10.0);
+        let b_b = krell_rt_prop_bool();
+        let b_s = krell_rt_prop_string(16);
+        let b_arr = krell_rt_prop_int_array(8, -5, 5);
+
+        assert_eq!(a_i, b_i);
+        assert_eq!(a_f.to_bits(), b_f.to_bits());
+        assert_eq!(a_b, b_b);
+        with_store(|s| {
+            assert_eq!(s.get_str_ref(a_s), s.get_str_ref(b_s));
+            s.release(a_s);
+            s.release(b_s);
+            s.release(a_arr);
+            s.release(b_arr);
+        });
+
+        // 2. Passing property returns 1.
+        extern "C" fn always_ok(x: i64) -> i64 {
+            i64::from(x.wrapping_add(0) == x)
+        }
+        let n1 = with_store(|s| s.insert(HeapObj::Str("identity".to_string())));
+        krell_rt_prop_seed(99);
+        assert_eq!(krell_rt_prop_check_int(n1, 50, -100, 100, always_ok), 1);
+
+        // 3. Failing property shrinks to minimal counterexample (x < 10 fails at 10).
+        extern "C" fn lt_ten(x: i64) -> i64 {
+            if x < 10 {
+                1
+            } else {
+                0
+            }
+        }
+        let minimal = shrink_int_counterexample(87, 0, 100, lt_ten);
+        assert_eq!(minimal, 10);
+        let n2 = with_store(|s| s.insert(HeapObj::Str("lt_ten".to_string())));
+        krell_rt_prop_seed(42);
+        assert_eq!(krell_rt_prop_check_int(n2, 200, 0, 100, lt_ten), 0);
     }
 }
