@@ -24,6 +24,7 @@
 
 <p align="center">
   <a href="https://jojin1709.github.io/Krell/learn.html"><strong>Learn in 30 min</strong></a> ·
+  <a href="https://jojin1709.github.io/Krell/benchmarks.html"><strong>Benchmarks</strong></a> ·
   <a href="https://jojin1709.github.io/Krell/playground.html"><strong>Try Playground</strong></a> ·
   <a href="spec/grammar.md">Language Spec</a> ·
   <a href="INSTALL.md">Install Guide</a> ·

@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Benchmarks — Krell</title>
+  <meta name="description" content="Honest, reproducible benchmarks comparing Krell v0.7.0 (Cranelift) against Node.js and Rust (-O) on fib(35), 50M checked integer loop, and 5,000-row CSV parsing." />
+  <link rel="icon" type="image/svg+xml" href="assets/emblem.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .bench-main { padding: 4.5rem 0 5rem; }
+    .bench-hero { max-width: 740px; margin-bottom: 2.5rem; }
+    .bench-eyebrow { font-size: 0.85rem; font-weight: 600; color: var(--accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0 0 0.75rem; }
+    .bench-title { font-family: var(--font-serif); font-size: clamp(2.5rem, 6vw, 4rem); line-height: 1.05; margin: 0 0 1rem; color: var(--ink); font-weight: 400; }
+    .bench-sub { font-size: 1.05rem; color: var(--ink-muted); margin: 0; }
+
+    .spec-strip { display: flex; flex-wrap: wrap; gap: 0.65rem; margin: 1.5rem 0 2.5rem; }
+    .spec-strip span { font-family: var(--font-mono); font-size: 0.78rem; color: var(--ink-muted); background: var(--surface-alt); border: 1px solid var(--rule); padding: 0.35rem 0.75rem; border-radius: 999px; }
+
+    .bench-card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius-md); padding: 1.5rem; margin-bottom: 1.5rem; box-shadow: var(--shadow-badge); overflow-x: auto; }
+    .bench-card h2 { font-family: var(--font-serif); font-size: 1.75rem; font-weight: 400; margin: 0 0 0.35rem; }
+    .bench-desc { font-size: 0.94rem; color: var(--ink-muted); margin: 0 0 1.15rem; }
+
+    .bench-table { width: 100%; border-collapse: collapse; font-size: 0.92rem; min-width: 480px; }
+    .bench-table th, .bench-table td { text-align: left; padding: 0.75rem 0.9rem; border-bottom: 1px solid var(--rule); }
+    .bench-table th { font-family: var(--font-mono); font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-muted); background: var(--surface-alt); }
+    .bench-table td.num, .bench-table th.num { text-align: right; font-family: var(--font-mono); }
+    .bench-table tr:last-child td { border-bottom: 0; }
+    .winner { font-weight: 600; color: var(--pine); }
+
+    .bar-row { display: grid; grid-template-columns: 115px 1fr 90px; gap: 0.75rem; align-items: center; margin: 0.55rem 0; font-size: 0.88rem; }
+    .bar-label { font-family: var(--font-mono); font-size: 0.8rem; color: var(--ink); }
+    .bar-track { height: 12px; background: var(--surface-alt); border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; background: var(--accent); }
+    .bar-fill.node { background: #5b6d63; }
+    .bar-fill.rust { background: var(--pine); }
+    .bar-val { font-family: var(--font-mono); font-size: 0.8rem; text-align: right; color: var(--ink-muted); }
+
+    .callout { background: var(--accent-soft); border: 1px solid #e7cbb8; border-radius: var(--radius-md); padding: 1.15rem 1.35rem; margin: 1.75rem 0; font-size: 0.94rem; color: var(--ink); }
+    .callout strong { color: var(--accent-dark); }
+    .repro pre { background: var(--pine); color: #f5efe6; padding: 1rem 1.15rem; border-radius: var(--radius-sm); overflow-x: auto; font-size: 0.84rem; margin: 0.75rem 0 0; }
+
+    @media (max-width: 640px) {
+      .bench-main { padding: 2.75rem 0 3.5rem; }
+      .nav-links .hide-sm { display: none; }
+      .container { padding: 0 16px; }
+      .bench-card { padding: 1.15rem; }
+      .bar-row { grid-template-columns: 88px 1fr 74px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header scrolled">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand" aria-label="Krell Home">
+        <img class="brand-emblem" src="assets/emblem.svg" width="30" height="30" alt="" aria-hidden="true" />
+        <span class="brand-wordmark">Krell</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="learn.html">Learn</a>
+        <a href="playground.html" class="hide-sm">Playground</a>
+        <a href="index.html#quickstart" class="hide-sm">Quick Start</a>
+        <a href="https://github.com/jojin1709/Krell" class="nav-github" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="bench-main">
+    <div class="container">
+      <section class="bench-hero">
+        <p class="bench-eyebrow">Honest Measurements</p>
+        <h1 class="bench-title">Krell <em>benchmarks.</em></h1>
+        <p class="bench-sub">Real wall-clock medians (1 warmup + 5 runs) measured on the same machine, including places where Krell is fast and places we still need to optimize.</p>
+        <div class="spec-strip">
+          <span>Intel i5-12500H (Windows)</span>
+          <span>Krell v0.7.0 (Cranelift, debug runtime)</span>
+          <span>Node.js v26.13.1</span>
+          <span>rustc 1.100.1 (-O)</span>
+          <span>2026-12-30</span>
+        </div>
+      </section>
+
+      <section class="bench-card">
+        <h2>Summary (median ms — lower is better)</h2>
+        <p class="bench-desc">All three programs produce identical output on every run. Scripts live in <code>benchmarks/</code>.</p>
+        <table class="bench-table">
+          <thead>
+            <tr>
+              <th>Workload</th>
+              <th class="num">Krell v0.7.0</th>
+              <th class="num">Node.js v26.13.1</th>
+              <th class="num">Rust (-O)</th>
+              <th>Output</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>csv_parse</strong> (5,000 rows)</td>
+              <td class="num winner">95.1 ms</td>
+              <td class="num">156.7 ms</td>
+              <td class="num">22.8 ms</td>
+              <td><code>5000</code></td>
+            </tr>
+            <tr>
+              <td><strong>int_loop</strong> (50M checked + - *)</td>
+              <td class="num">265.8 ms</td>
+              <td class="num">171.4 ms</td>
+              <td class="num">101.2 ms</td>
+              <td><code>50000001</code></td>
+            </tr>
+            <tr>
+              <td><strong>fib(35)</strong> (29.8M calls)</td>
+              <td class="num">23,755.3 ms</td>
+              <td class="num">389.3 ms</td>
+              <td class="num">60.5 ms</td>
+              <td><code>9227465</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="bench-card">
+        <h2>csv_parse — 5,000 rows</h2>
+        <p class="bench-desc">Builds a 5,000-row CSV string and parses it into nested row/column arrays. Krell beats Node.js by 1.65× even with an unoptimized debug runtime.</p>
+        <div class="bar-row"><span class="bar-label">Rust (-O)</span><div class="bar-track"><div class="bar-fill rust" style="width:14.5%"></div></div><span class="bar-val">22.8 ms</span></div>
+        <div class="bar-row"><span class="bar-label">Krell</span><div class="bar-track"><div class="bar-fill" style="width:60.7%"></div></div><span class="bar-val">95.1 ms</span></div>
+        <div class="bar-row"><span class="bar-label">Node.js</span><div class="bar-track"><div class="bar-fill node" style="width:100%"></div></div><span class="bar-val">156.7 ms</span></div>
+      </section>
+
+      <section class="bench-card">
+        <h2>int_loop — 50M checked iterations</h2>
+        <p class="bench-desc">Runs <code>acc = acc + 3; acc = acc - 2; acc = acc * 1; i = i + 1</code> 50,000,000 times with signed overflow checks in Krell and Rust (<code>checked_add/sub/mul</code>).</p>
+        <div class="bar-row"><span class="bar-label">Rust (-O)</span><div class="bar-track"><div class="bar-fill rust" style="width:38.1%"></div></div><span class="bar-val">101.2 ms</span></div>
+        <div class="bar-row"><span class="bar-label">Node.js</span><div class="bar-track"><div class="bar-fill node" style="width:64.5%"></div></div><span class="bar-val">171.4 ms</span></div>
+        <div class="bar-row"><span class="bar-label">Krell</span><div class="bar-track"><div class="bar-fill" style="width:100%"></div></div><span class="bar-val">265.8 ms</span></div>
+      </section>
+
+      <div class="callout">
+        <strong>Why is <code>fib(35)</code> slow right now?</strong> Every Krell function call currently calls into the runtime (<code>krell_rt_call_enter_named</code>) for call-depth, stack-trace, and <code>@limit(steps)</code> tracking — 29.8 million times for <code>fib(35)</code> — and these numbers used the unoptimized debug runtime. Optimizing the call-entry fast path (inlining the thread-local check when no <code>@limit</code> is active) is a top performance target for a future release.
+      </div>
+
+      <section class="bench-card repro">
+        <h2>Reproduce on your machine</h2>
+        <p class="bench-desc">All source files (<code>.krl</code>, <code>.js</code>, <code>.rs</code>) and the runner live in the repository.</p>
+        <pre><code>powershell -ExecutionPolicy Bypass -File benchmarks\run.ps1</code></pre>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
