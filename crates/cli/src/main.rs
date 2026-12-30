@@ -5,6 +5,7 @@ use std::process::{Command, ExitCode};
 
 use clap::{Parser, Subcommand};
 
+mod cache;
 mod fmt;
 mod lsp;
 mod manifest;
@@ -33,6 +34,9 @@ enum Commands {
         /// Emit machine-readable JSON errors
         #[arg(long)]
         json: bool,
+        /// Bypass the incremental per-module check cache
+        #[arg(long = "no-cache")]
+        no_cache: bool,
     },
     /// Compile a Krell source file to a native executable.
     Build {
@@ -94,8 +98,12 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Commands::New { name } => cmd_new(&name),
-        Commands::Check { file, json } => match manifest::resolve_entry(file.as_deref()) {
-            Ok(path) => cmd_check(&path, json),
+        Commands::Check {
+            file,
+            json,
+            no_cache,
+        } => match manifest::resolve_entry(file.as_deref()) {
+            Ok(path) => cmd_check(&path, json, no_cache),
             Err(e) => {
                 eprintln!("{e}");
                 ExitCode::from(1)
@@ -211,7 +219,7 @@ fun main() {
     ExitCode::SUCCESS
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Diag {
     file: String,
     line: usize,
@@ -352,7 +360,7 @@ fn compile_to_object_inner(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
     })
 }
 
-fn cmd_check(path: &str, json: bool) -> ExitCode {
+fn cmd_check(path: &str, json: bool, no_cache: bool) -> ExitCode {
     let source = match read_source(path) {
         Ok(s) => s,
         Err(d) => {
@@ -360,17 +368,48 @@ fn cmd_check(path: &str, json: bool) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let program = match modules::load_program(path, &source) {
-        Ok(p) => p,
-        Err(d) => {
-            report(&d, Some(&source), json);
-            return ExitCode::from(1);
-        }
+    let entry_path = Path::new(path);
+    let cache_dir = cache::cache_dir_for(entry_path);
+    let cache_key = if no_cache {
+        None
+    } else {
+        let mut visiting = std::collections::HashSet::new();
+        let overrides = std::collections::HashMap::new();
+        cache::compute_module_key(entry_path, &source, &overrides, &mut visiting)
     };
-    match check_phase(path, &program) {
+    if let Some(ref key) = cache_key {
+        if let Some(cached) = cache::load_entry(&cache_dir, key) {
+            return match cached {
+                Ok(()) => {
+                    if json {
+                        println!(
+                            "{{\"ok\":true,\"file\":\"{}\",\"cached\":true}}",
+                            json_escape(path)
+                        );
+                    } else {
+                        println!("All clear! {} looks good (cached).", path);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(d) => {
+                    report(&d, Some(&source), json);
+                    ExitCode::from(1)
+                }
+            };
+        }
+    }
+    let result =
+        modules::load_program(path, &source).and_then(|program| check_phase(path, &program));
+    if let Some(ref key) = cache_key {
+        cache::save_entry(&cache_dir, key, &result);
+    }
+    match result {
         Ok(()) => {
             if json {
-                println!("{{\"ok\":true,\"file\":\"{}\"}}", json_escape(path));
+                println!(
+                    "{{\"ok\":true,\"file\":\"{}\",\"cached\":false}}",
+                    json_escape(path)
+                );
             } else {
                 println!("All clear! {} looks good.", path);
             }

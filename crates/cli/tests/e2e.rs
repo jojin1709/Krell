@@ -2873,3 +2873,112 @@ fun main() -> ! {
     assert!(out.contains("closed="), "stdout: {out}");
     assert!(out.contains("invalid or closed"), "stdout: {out}");
 }
+
+#[test]
+fn e2e_incremental_check_cache_hit_invalidation_and_json() {
+    let dir = std::env::temp_dir().join(format!(
+        "krell_check_cache_e2e_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let toml = dir.join("krell.toml");
+    let lock = dir.join("krell.lock");
+    let dep = dir.join("dep.krl");
+    let main = dir.join("main.krl");
+
+    std::fs::write(
+        &toml,
+        "[package]\nname = \"cache_demo\"\nversion = \"0.1.0\"\nentry = \"main.krl\"\n",
+    )
+    .unwrap();
+    std::fs::write(&dep, "pub fun value() -> int { return 7 }\n").unwrap();
+    std::fs::write(
+        &main,
+        "import \"dep.krl\" as d\nfun main() { say(d.value()) }\n",
+    )
+    .unwrap();
+
+    let run_check = |extra: &[&str]| {
+        let mut cmd = std::process::Command::new(krell_bin());
+        cmd.arg("check").arg(&main).arg("--json");
+        cmd.args(extra);
+        cmd.output().expect("run krell check")
+    };
+
+    // 1. Cold check -> cached:false
+    let out1 = run_check(&[]);
+    let s1 = String::from_utf8_lossy(&out1.stdout);
+    assert!(
+        out1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(
+        s1.contains("\"ok\":true") && s1.contains("\"cached\":false"),
+        "stdout: {s1}"
+    );
+
+    // 2. Warm check -> cached:true
+    let out2 = run_check(&[]);
+    let s2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(
+        out2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert!(
+        s2.contains("\"ok\":true") && s2.contains("\"cached\":true"),
+        "stdout: {s2}"
+    );
+
+    // 3. --no-cache forces fresh check -> cached:false
+    let out3 = run_check(&["--no-cache"]);
+    let s3 = String::from_utf8_lossy(&out3.stdout);
+    assert!(out3.status.success());
+    assert!(s3.contains("\"cached\":false"), "stdout: {s3}");
+
+    // 4. Edit imported dependency -> cache invalidated -> cached:false, then cached:true
+    std::fs::write(&dep, "pub fun value() -> int { return 99 }\n").unwrap();
+    let out4 = run_check(&[]);
+    let s4 = String::from_utf8_lossy(&out4.stdout);
+    assert!(out4.status.success());
+    assert!(s4.contains("\"cached\":false"), "stdout: {s4}");
+    let out5 = run_check(&[]);
+    let s5 = String::from_utf8_lossy(&out5.stdout);
+    assert!(out5.status.success());
+    assert!(s5.contains("\"cached\":true"), "stdout: {s5}");
+
+    // 5. Edit krell.toml / krell.lock -> cache invalidated
+    std::fs::write(
+        &toml,
+        "[package]\nname = \"cache_demo\"\nversion = \"0.2.0\"\nentry = \"main.krl\"\n",
+    )
+    .unwrap();
+    let out6 = run_check(&[]);
+    assert!(out6.status.success());
+    assert!(
+        String::from_utf8_lossy(&out6.stdout).contains("\"cached\":false"),
+        "expected invalidation after krell.toml change"
+    );
+    std::fs::write(&lock, "version = 1\n").unwrap();
+    let out7 = run_check(&[]);
+    assert!(out7.status.success());
+    assert!(
+        String::from_utf8_lossy(&out7.stdout).contains("\"cached\":false"),
+        "expected invalidation after krell.lock change"
+    );
+
+    // 6. Delete imported dependency -> never serves stale cached ok:true
+    std::fs::remove_file(&dep).unwrap();
+    let out8 = run_check(&[]);
+    assert!(
+        !out8.status.success(),
+        "expected failure after deleting dep.krl"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

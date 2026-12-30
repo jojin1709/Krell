@@ -126,6 +126,17 @@ const BUILTINS: &[(&str, &str)] = &[
 #[derive(Default)]
 pub struct LspState {
     docs: HashMap<String, String>,
+    cache: crate::cache::MemCheckCache,
+}
+
+/// Convert a `file://` URI into a local `PathBuf` when possible.
+fn uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
+    let stripped = uri.strip_prefix("file://")?;
+    #[cfg(windows)]
+    let normalized = stripped.strip_prefix('/').unwrap_or(stripped);
+    #[cfg(not(windows))]
+    let normalized = stripped;
+    Some(std::path::PathBuf::from(normalized))
 }
 
 /// Check in-memory Krell source text and return a single `Diag` on error.
@@ -496,7 +507,35 @@ impl LspState {
             "textDocument/didOpen" | "textDocument/didChange" => {
                 if let Some(uri) = extract_json_string(msg, "uri") {
                     let text = extract_json_string(msg, "text").unwrap_or_default();
-                    let diag = check_source_text(&uri, &text);
+                    let cache_key = if let Some(p) = uri_to_path(&uri) {
+                        let mut overrides = HashMap::new();
+                        for (doc_uri, doc_text) in &self.docs {
+                            if let Some(dp) = uri_to_path(doc_uri) {
+                                let canon = std::fs::canonicalize(&dp).unwrap_or(dp);
+                                overrides.insert(canon, doc_text.clone());
+                            }
+                        }
+                        let mut visiting = std::collections::HashSet::new();
+                        crate::cache::compute_module_key(&p, &text, &overrides, &mut visiting)
+                    } else {
+                        Some(crate::cache::hash_bytes_hex(&[
+                            env!("CARGO_PKG_VERSION").as_bytes(),
+                            uri.as_bytes(),
+                            text.as_bytes(),
+                        ]))
+                    };
+                    let diag = if let Some(ref key) = cache_key {
+                        if let Some(hit) = self.cache.get(&uri, key) {
+                            hit
+                        } else {
+                            let d = check_source_text(&uri, &text);
+                            self.cache.insert(uri.clone(), key.clone(), d.clone());
+                            d
+                        }
+                    } else {
+                        self.cache.invalidate(&uri);
+                        check_source_text(&uri, &text)
+                    };
                     self.docs.insert(uri.clone(), text);
                     replies.push(format_publish_diagnostics(&uri, diag.as_ref()));
                 }
@@ -504,6 +543,7 @@ impl LspState {
             "textDocument/didClose" => {
                 if let Some(uri) = extract_json_string(msg, "uri") {
                     self.docs.remove(&uri);
+                    self.cache.invalidate(&uri);
                     replies.push(format_publish_diagnostics(&uri, None));
                 }
             }
@@ -644,5 +684,22 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":6,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///b.krl"}}}"#,
         );
         assert!(fmt_reply[0].contains("    return"));
+    }
+
+    #[test]
+    fn lsp_cache_invalidates_on_edit_and_close() {
+        let mut state = LspState::default();
+        let bad = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///c.krl","text":"fun main() { say(nope) }"}}}"#;
+        let (r1, _) = state.handle_message(bad);
+        assert!(r1[0].contains("unknown") || r1[0].contains("nope"));
+
+        let fixed = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///c.krl"},"contentChanges":[{"text":"fun main() { say(1) }"}]}}"#;
+        let (r2, _) = state.handle_message(fixed);
+        assert!(r2[0].contains("\"diagnostics\":[]"), "got: {}", r2[0]);
+
+        let close = r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///c.krl"}}}"#;
+        let (r3, _) = state.handle_message(close);
+        assert!(r3[0].contains("\"diagnostics\":[]"), "got: {}", r3[0]);
+        assert!(!state.docs.contains_key("file:///c.krl"));
     }
 }
