@@ -793,6 +793,7 @@ fun load_report(name: string) -> string ! {
   - `csv_parse(text: string) -> [[string]]` parses RFC-4180-style CSV incrementally into `Store` (unclosed quotes do not crash or hang), charging `@limit(memory)` per row and `@limit(steps)` per row and every 64 characters.
   - `regex_match(pattern, text) -> bool` and `regex_replace(pattern, text, replacement) -> string` match Unicode scalar values (`chars()`, including Malayalam), support `. ^ $ * + ? [...] \d \w \s`, collapse consecutive duplicate `*` atoms, cap compiled patterns at `512` tokens, use a memoized `(token, index)` table (capped at 2 MB), and charge `@limit(steps)` during matching and replacement.
 - **Project manifest (`krell.toml`)**: `[package]` (`name`, `version`, `entry`) and `[dependencies]` local path entries (`name = { path = "../dir" }` or `name = "../file.krl"`).
+- **`@derive(json)` on structs**: annotating a struct with `@derive(json)` generates `<Struct>__to_json(self: <Struct>) -> json !` (callable as `u.to_json()`) and `<Struct>_from_json(j: json) -> <Struct> !`. Supported field types: `int`, `float`, `bool`, `string`, `json`, and nested `@derive(json)` structs. Unsupported field types (arrays, maps, enums, or structs without `@derive(json)`) produce a compile error with a suggested fix.
 - **Safety limits note**: `@limit` and `@allow` are runtime safety guardrails, **not** a secure sandbox against untrusted native code.
 
 

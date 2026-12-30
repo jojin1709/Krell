@@ -48,6 +48,7 @@ pub struct StructDef {
     pub name: String,
     pub name_span: Span,
     pub is_pub: bool,
+    pub annotations: Vec<Annotation>,
     pub fields: Vec<StructField>,
 }
 
@@ -549,10 +550,20 @@ impl<'a> Parser<'a> {
                 }
                 let is_pub = self.eat(&TokenKind::KwPub);
                 if self.at(&TokenKind::KwStruct) {
+                    if annotations.iter().all(|a| a.name == "derive") {
+                        let mut sd = self.parse_struct_def()?;
+                        sd.is_pub = is_pub;
+                        sd.annotations = annotations;
+                        structs.push(sd);
+                        continue;
+                    }
                     return Err(self.err_at_span(
                         annotations[0].span,
-                        "annotations are only allowed on functions",
-                        "Move the annotation directly above a 'fun' declaration.",
+                        &format!(
+                            "'@{}' annotations are only allowed on functions",
+                            annotations[0].name
+                        ),
+                        "Move '@limit(...)' or '@allow(...)' above a 'fun' declaration; only '@derive(json)' is allowed on structs.",
                     ));
                 }
                 if !self.at(&TokenKind::KwFun) {
@@ -720,6 +731,7 @@ impl<'a> Parser<'a> {
             name,
             name_span,
             is_pub: false,
+            annotations: Vec::new(),
             fields,
         })
     }
@@ -736,6 +748,13 @@ impl<'a> Parser<'a> {
                 let (part, _) = self.expect_ident()?;
                 kname.push('.');
                 kname.push_str(&part);
+            }
+            if name == "derive" && !self.at(&TokenKind::Colon) {
+                args.push((kname, kspan, AnnValue::Bool(true), kspan));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+                continue;
             }
             self.expect(&TokenKind::Colon)?;
             let vspan = self.peek_span();

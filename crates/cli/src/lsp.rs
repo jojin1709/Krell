@@ -419,6 +419,7 @@ fn handle_completion(id: &str, text: &str, line: usize, col: usize) -> String {
         }
     }
     for (ann, doc) in [
+        ("@derive", "@derive(json)"),
         ("@limit", "@limit(memory: 64MB, steps: 1_000_000)"),
         (
             "@allow",

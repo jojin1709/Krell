@@ -95,6 +95,7 @@ struct Checker {
     scopes: Vec<HashMap<String, Binding>>,
     func_defs: Vec<Function>,
     funcs: HashMap<String, Function>,
+    synthetic_funcs: HashSet<String>,
     struct_defs: Vec<StructDef>,
     structs: HashMap<String, StructInfo>,
     enum_defs: Vec<EnumDef>,
@@ -110,6 +111,7 @@ impl Checker {
             scopes: vec![HashMap::new()],
             func_defs: program.functions.clone(),
             funcs: HashMap::new(),
+            synthetic_funcs: HashSet::new(),
             struct_defs: program.structs.clone(),
             structs: HashMap::new(),
             enum_defs: program.enums.clone(),
@@ -231,6 +233,92 @@ impl Checker {
         let names: Vec<String> = self.struct_defs.iter().map(|s| s.name.clone()).collect();
         for name in &names {
             self.check_struct_cycle(name, &mut visiting, &mut visited)?;
+        }
+
+        // Pass 4: validate `@derive(json)` structs and register derived helpers.
+        let mut derived_json: HashSet<String> = HashSet::new();
+        for sd in &self.struct_defs {
+            for ann in &sd.annotations {
+                if ann.name != "derive" {
+                    return Err(diag(
+                        ann.span,
+                        format!("annotation '@{}' is not supported on structs", ann.name),
+                        "Only `@derive(json)` is supported on structs.",
+                    ));
+                }
+                for (k, kspan, _, _) in &ann.args {
+                    if k != "json" {
+                        return Err(diag(
+                            *kspan,
+                            format!("unknown derive target '{k}'"),
+                            "Use `@derive(json)` on a struct.",
+                        ));
+                    }
+                    derived_json.insert(sd.name.clone());
+                }
+            }
+        }
+        for sd in &self.struct_defs {
+            if !derived_json.contains(&sd.name) {
+                continue;
+            }
+            if let Some(info) = self.structs.get(&sd.name) {
+                for fname in &info.order {
+                    if let Some((fty, fspan)) = info.fields.get(fname) {
+                        match fty {
+                            Type::Int | Type::Float | Type::Bool | Type::String | Type::Json => {}
+                            Type::Struct(nested) if derived_json.contains(nested) => {}
+                            Type::Struct(nested) => {
+                                return Err(diag(
+                                    *fspan,
+                                    format!(
+                                        "cannot derive json for struct '{}': nested struct '{}' does not have '@derive(json)'",
+                                        sd.name, nested
+                                    ),
+                                    format!("Add `@derive(json)` above `struct {nested}`."),
+                                ));
+                            }
+                            other => {
+                                return Err(diag(
+                                    *fspan,
+                                    format!(
+                                        "cannot derive json for field '{}.{}' of type {}",
+                                        sd.name,
+                                        fname,
+                                        other.display_name()
+                                    ),
+                                    "Supported `@derive(json)` field types: int, float, bool, string, json, and nested `@derive(json)` structs.",
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            let sp = sd.name_span;
+            let to_name = format!("{}__to_json", sd.name);
+            self.synthetic_funcs.insert(to_name.clone());
+            self.funcs.entry(to_name.clone()).or_insert(Function {
+                name: to_name,
+                name_span: sp,
+                params: vec![("self".to_string(), TypeName::Named(sd.name.clone()), sp)],
+                ret: Some(TypeName::Named("json".to_string())),
+                is_fallible: true,
+                is_pub: sd.is_pub,
+                annotations: Vec::new(),
+                body: Vec::new(),
+            });
+            let from_name = format!("{}_from_json", sd.name);
+            self.synthetic_funcs.insert(from_name.clone());
+            self.funcs.entry(from_name.clone()).or_insert(Function {
+                name: from_name,
+                name_span: sp,
+                params: vec![("j".to_string(), TypeName::Named("json".to_string()), sp)],
+                ret: Some(TypeName::Named(sd.name.clone())),
+                is_fallible: true,
+                is_pub: sd.is_pub,
+                annotations: Vec::new(),
+                body: Vec::new(),
+            });
         }
         Ok(())
     }
@@ -640,6 +728,9 @@ impl Checker {
     }
 
     fn check_function(&mut self, f: &Function) -> Result<(), Diagnostic> {
+        if self.synthetic_funcs.contains(&f.name) {
+            return Ok(());
+        }
         self.check_annotations(&f.annotations, &f.name)?;
         self.scopes.clear();
         self.scopes.push(HashMap::new());

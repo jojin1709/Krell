@@ -562,3 +562,38 @@ fun main() {
         err.message
     );
 }
+
+#[test]
+fn derive_json_validates_fields_and_nested_structs() {
+    let ok = check_src(
+        r#"
+@derive(json)
+struct Inner { n: int }
+@derive(json)
+struct Outer { name: string, inner: Inner }
+fun main() -> ! {
+    let o = Outer { name: "ok", inner: Inner { n: 1 } }
+    let j = try o.to_json()
+    let _b = try Outer_from_json(j)
+}
+"#,
+    );
+    assert!(ok.is_ok(), "unexpected err: {:?}", ok.err());
+
+    let bad_arr =
+        check_src("@derive(json)\nstruct Bad { xs: [int] }\nfun main() {}\n").unwrap_err();
+    assert!(
+        bad_arr.message.contains("cannot derive json"),
+        "got: {}",
+        bad_arr.message
+    );
+
+    let bad_nested =
+        check_src("struct Raw { x: int }\n@derive(json)\nstruct Wrap { r: Raw }\nfun main() {}\n")
+            .unwrap_err();
+    assert!(
+        bad_nested.message.contains("does not have '@derive(json)'"),
+        "got: {}",
+        bad_nested.message
+    );
+}

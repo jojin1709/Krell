@@ -2354,3 +2354,48 @@ fun main() {
     assert_eq!(code, 0, "stderr: {err}");
     assert_eq!(out.replace("\r\n", "\n"), "[3, 6, 9, 12]\n[6, 9, 12]\n57\n");
 }
+
+#[test]
+fn e2e_derive_json_roundtrip_nested_and_errors() {
+    let src = r#"
+@derive(json)
+struct Address {
+    city: string,
+    pin: int
+}
+
+@derive(json)
+struct User {
+    name: string,
+    age: int,
+    score: float,
+    active: bool,
+    addr: Address
+}
+
+fun main() -> ! {
+    let u = User {
+        name: "Ada",
+        age: 30,
+        score: 9.5,
+        active: true,
+        addr: Address { city: "Kochi", pin: 682001 }
+    }
+    let j = try u.to_json()
+    let raw = json_stringify(j)
+    let parsed = try json_parse(raw)
+    let back = try User_from_json(parsed)
+    say(f"{back.name}:{back.age}:{back.active}:{back.addr.city}:{back.addr.pin}")
+
+    let missing = try json_parse("{\"name\":\"Bob\"}")
+    let _bad = User_from_json(missing) catch err {
+        say(f"missing_err={err}")
+        return
+    }
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("Ada:30:true:Kochi:682001"), "stdout: {out}");
+    assert!(out.contains("missing_err="), "stdout: {out}");
+}

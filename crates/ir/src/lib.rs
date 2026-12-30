@@ -581,8 +581,219 @@ impl Lowerer {
             self.structs[id].field_types = field_types;
         }
 
+        // Synthesize `@derive(json)` helpers (`<Struct>__to_json` and `<Struct>_from_json`).
+        let mut derived_json_names = std::collections::HashSet::new();
+        for sd in &program.structs {
+            if sd
+                .annotations
+                .iter()
+                .any(|a| a.name == "derive" && a.args.iter().any(|(k, _, _, _)| k == "json"))
+            {
+                derived_json_names.insert(sd.name.clone());
+            }
+        }
+        let mut derived_funcs: Vec<parser::Function> = Vec::new();
+        for sd in &program.structs {
+            if !derived_json_names.contains(&sd.name) {
+                continue;
+            }
+            let sp = sd.name_span;
+            let mk_var = |n: &str| parser::Expr {
+                span: sp,
+                kind: ExprKind::Var(n.to_string()),
+            };
+            let mk_call = |callee: &str, args: Vec<parser::Expr>| parser::Expr {
+                span: sp,
+                kind: ExprKind::Call {
+                    callee: Box::new(mk_var(callee)),
+                    args,
+                },
+            };
+            // `<Struct>__to_json(self: <Struct>) -> json !`
+            let mut to_body = vec![Stmt {
+                span: sp,
+                kind: StmtKind::Let {
+                    name: "__obj".to_string(),
+                    ty: Some(parser::TypeName::Named("json".to_string())),
+                    expr: Box::new(mk_call("json_object", Vec::new())),
+                },
+            }];
+            for f in &sd.fields {
+                let field_expr = parser::Expr {
+                    span: f.span,
+                    kind: ExprKind::Field {
+                        object: Box::new(mk_var("self")),
+                        name: f.name.clone(),
+                    },
+                };
+                let jval = match &f.ty {
+                    parser::TypeName::Int => mk_call("json_from_int", vec![field_expr]),
+                    parser::TypeName::Float => mk_call("json_from_float", vec![field_expr]),
+                    parser::TypeName::Bool => mk_call("json_from_bool", vec![field_expr]),
+                    parser::TypeName::String => mk_call("json_from_str", vec![field_expr]),
+                    parser::TypeName::Named(n) if n == "json" => field_expr,
+                    parser::TypeName::Named(nested) if derived_json_names.contains(nested) => {
+                        parser::Expr {
+                            span: f.span,
+                            kind: ExprKind::Try {
+                                expr: Box::new(parser::Expr {
+                                    span: f.span,
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(parser::Expr {
+                                            span: f.span,
+                                            kind: ExprKind::Field {
+                                                object: Box::new(field_expr),
+                                                name: "to_json".to_string(),
+                                            },
+                                        }),
+                                        args: Vec::new(),
+                                    },
+                                }),
+                            },
+                        }
+                    }
+                    _ => field_expr,
+                };
+                to_body.push(Stmt {
+                    span: f.span,
+                    kind: StmtKind::ExprStmt {
+                        expr: Box::new(parser::Expr {
+                            span: f.span,
+                            kind: ExprKind::Try {
+                                expr: Box::new(mk_call(
+                                    "json_set",
+                                    vec![
+                                        mk_var("__obj"),
+                                        parser::Expr {
+                                            span: f.span,
+                                            kind: ExprKind::Str(f.name.clone()),
+                                        },
+                                        jval,
+                                    ],
+                                )),
+                            },
+                        }),
+                    },
+                });
+            }
+            to_body.push(Stmt {
+                span: sp,
+                kind: StmtKind::Return {
+                    expr: Some(Box::new(mk_var("__obj"))),
+                },
+            });
+            derived_funcs.push(parser::Function {
+                name: format!("{}__to_json", sd.name),
+                name_span: sp,
+                params: vec![(
+                    "self".to_string(),
+                    parser::TypeName::Named(sd.name.clone()),
+                    sp,
+                )],
+                ret: Some(parser::TypeName::Named("json".to_string())),
+                is_fallible: true,
+                is_pub: sd.is_pub,
+                annotations: Vec::new(),
+                body: to_body,
+            });
+
+            // `<Struct>_from_json(j: json) -> <Struct> !`
+            // Bind each parsed field to a local `let` so early `try` returns release prior heap fields.
+            let mut from_body = Vec::with_capacity(sd.fields.len() + 1);
+            let mut from_fields = Vec::with_capacity(sd.fields.len());
+            for f in &sd.fields {
+                let raw = parser::Expr {
+                    span: f.span,
+                    kind: ExprKind::Try {
+                        expr: Box::new(mk_call(
+                            "json_get",
+                            vec![
+                                mk_var("j"),
+                                parser::Expr {
+                                    span: f.span,
+                                    kind: ExprKind::Str(f.name.clone()),
+                                },
+                            ],
+                        )),
+                    },
+                };
+                let parsed = match &f.ty {
+                    parser::TypeName::Int => parser::Expr {
+                        span: f.span,
+                        kind: ExprKind::Try {
+                            expr: Box::new(mk_call("json_as_int", vec![raw])),
+                        },
+                    },
+                    parser::TypeName::Float => parser::Expr {
+                        span: f.span,
+                        kind: ExprKind::Try {
+                            expr: Box::new(mk_call("json_as_float", vec![raw])),
+                        },
+                    },
+                    parser::TypeName::Bool => parser::Expr {
+                        span: f.span,
+                        kind: ExprKind::Try {
+                            expr: Box::new(mk_call("json_as_bool", vec![raw])),
+                        },
+                    },
+                    parser::TypeName::String => parser::Expr {
+                        span: f.span,
+                        kind: ExprKind::Try {
+                            expr: Box::new(mk_call("json_as_string", vec![raw])),
+                        },
+                    },
+                    parser::TypeName::Named(n) if n == "json" => raw,
+                    parser::TypeName::Named(nested) if derived_json_names.contains(nested) => {
+                        parser::Expr {
+                            span: f.span,
+                            kind: ExprKind::Try {
+                                expr: Box::new(mk_call(&format!("{nested}_from_json"), vec![raw])),
+                            },
+                        }
+                    }
+                    _ => raw,
+                };
+                let tmp = format!("__f_{}", f.name);
+                from_body.push(Stmt {
+                    span: f.span,
+                    kind: StmtKind::Let {
+                        name: tmp.clone(),
+                        ty: Some(f.ty.clone()),
+                        expr: Box::new(parsed),
+                    },
+                });
+                from_fields.push((f.name.clone(), mk_var(&tmp), f.span));
+            }
+            from_body.push(Stmt {
+                span: sp,
+                kind: StmtKind::Return {
+                    expr: Some(Box::new(parser::Expr {
+                        span: sp,
+                        kind: ExprKind::StructLit {
+                            name: sd.name.clone(),
+                            fields: from_fields,
+                        },
+                    })),
+                },
+            });
+            derived_funcs.push(parser::Function {
+                name: format!("{}_from_json", sd.name),
+                name_span: sp,
+                params: vec![(
+                    "j".to_string(),
+                    parser::TypeName::Named("json".to_string()),
+                    sp,
+                )],
+                ret: Some(parser::TypeName::Named(sd.name.clone())),
+                is_fallible: true,
+                is_pub: sd.is_pub,
+                annotations: Vec::new(),
+                body: from_body,
+            });
+        }
+
         // Register function signatures.
-        for f in &program.functions {
+        for f in program.functions.iter().chain(derived_funcs.iter()) {
             let ret = match f.ret.as_ref() {
                 Some(t) => self.resolve_type(t)?,
                 None => ValType::Void,
@@ -605,7 +816,7 @@ impl Lowerer {
             .any(|f| f.annotations.iter().any(|a| a.name == "limit"));
 
         let mut functions = Vec::new();
-        for f in &program.functions {
+        for f in program.functions.iter().chain(derived_funcs.iter()) {
             let func = self.lower_function(f)?;
             functions.push(func);
         }
@@ -2275,6 +2486,53 @@ impl Lowerer {
         let ExprKind::Call { callee, args } = &expr.kind else {
             return Err("internal error: expected fallible function call".to_string());
         };
+        if let ExprKind::Field {
+            object,
+            name: method_name,
+        } = &callee.kind
+        {
+            let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
+            let prefix = match obj_ty {
+                Some(ValType::Struct(id)) => self
+                    .structs
+                    .get(id)
+                    .map(|s| s.name.clone())
+                    .ok_or_else(|| format!("internal error: unknown struct id {id}"))?,
+                _ => {
+                    let mut found = None;
+                    for ename in self.enums.keys() {
+                        let cand = format!("{ename}__{method_name}");
+                        if self.func_param_types.contains_key(&cand) {
+                            found = Some(ename.clone());
+                            break;
+                        }
+                    }
+                    found.ok_or_else(|| {
+                        format!(
+                            "internal error: cannot resolve receiver type for fallible method '{method_name}'"
+                        )
+                    })?
+                }
+            };
+            let mangled = format!("{prefix}__{method_name}");
+            let param_tys = self.func_param_types.get(&mangled).cloned();
+            for (i, a) in args.iter().enumerate() {
+                let expected_arg = param_tys.as_ref().and_then(|pts| pts.get(i + 1));
+                self.lower_expr_expect(a, expected_arg)?;
+            }
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::CallFallible {
+                func: mangled.clone(),
+                nargs: args.len() + 1,
+                err_slot,
+            });
+            let ret = self
+                .func_ret
+                .get(&mangled)
+                .cloned()
+                .unwrap_or(ValType::Void);
+            return Ok((err_slot, ret));
+        }
         let ExprKind::Var(name) = &callee.kind else {
             return Err("internal error: non-name call".to_string());
         };
