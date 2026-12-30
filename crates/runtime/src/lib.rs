@@ -7,6 +7,9 @@
 //! `release(0)` are no-ops). Nested objects are released **iteratively**
 //! using an explicit work stack, never recursion.
 
+#[cfg(test)]
+mod sharded;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
