@@ -993,13 +993,38 @@ struct StackFrame {
     line: i64,
 }
 
+struct CallState {
+    depth: usize,
+    active_contracts: usize,
+    stack: Vec<StackFrame>,
+}
+
+impl CallState {
+    const fn new() -> Self {
+        Self {
+            depth: 0,
+            active_contracts: 0,
+            stack: Vec::new(),
+        }
+    }
+}
+
 thread_local! {
-    static CALL_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static CALL_STACK: RefCell<Vec<StackFrame>> = const { RefCell::new(Vec::new()) };
+    static CALL_STATE: std::cell::UnsafeCell<CallState> = const { std::cell::UnsafeCell::new(CallState::new()) };
     static THREAD_PERMS: RefCell<Vec<PermFrame>> = const { RefCell::new(Vec::new()) };
     static THREAD_PERM_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static THREAD_CONTRACTS: RefCell<Vec<SharedContract>> = const { RefCell::new(Vec::new()) };
     static THREAD_CONTRACT_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn active_contract_count() -> usize {
+    CALL_STATE.with(|cell| unsafe { (*cell.get()).active_contracts })
+}
+
+#[inline]
+fn set_active_contract_count(n: usize) {
+    CALL_STATE.with(|cell| unsafe { (*cell.get()).active_contracts = n });
 }
 
 type ThreadTable = (i64, HashMap<i64, std::thread::JoinHandle<()>>);
@@ -1016,9 +1041,10 @@ fn thread_table() -> &'static Mutex<ThreadTable> {
 }
 
 fn current_call_loc() -> (String, i64) {
-    CALL_STACK.with(|st| {
-        if let Some(f) = st.borrow().last() {
-            let file = unsafe { read_utf8(f.file_ptr, f.file_len) };
+    CALL_STATE.with(|cell| unsafe {
+        let st = &*cell.get();
+        if let Some(f) = st.stack.last() {
+            let file = read_utf8(f.file_ptr, f.file_len);
             (file, f.line)
         } else {
             ("<runtime>".to_string(), 0)
@@ -1028,6 +1054,9 @@ fn current_call_loc() -> (String, i64) {
 
 #[inline]
 fn charge_builtin_step() {
+    if active_contract_count() == 0 {
+        return;
+    }
     let err = with_store(|s| {
         if !s.has_active_contracts() {
             None
@@ -1044,8 +1073,8 @@ fn charge_builtin_step() {
 }
 
 fn print_stack_trace() {
-    CALL_STACK.with(|st| {
-        let frames = st.borrow();
+    CALL_STATE.with(|cell| unsafe {
+        let frames = &(*cell.get()).stack;
         if frames.is_empty() {
             return;
         }
@@ -1053,8 +1082,8 @@ fn print_stack_trace() {
         const MAX_FRAMES: usize = 20;
         let total = frames.len();
         for f in frames.iter().rev().take(MAX_FRAMES) {
-            let func = unsafe { read_utf8(f.func_ptr, f.func_len) };
-            let file = unsafe { read_utf8(f.file_ptr, f.file_len) };
+            let func = read_utf8(f.func_ptr, f.func_len);
+            let file = read_utf8(f.file_ptr, f.file_len);
             if func.is_empty() {
                 eprintln!("  at {file}:{}", f.line);
             } else {
@@ -1070,20 +1099,9 @@ fn print_stack_trace() {
 const MAX_CALL_DEPTH: usize = 100_000;
 const USER_STACK_SIZE: usize = 128 * 1024 * 1024; // 128 MB virtual reserve (committed lazily)
 
-/// Increment the call depth counter and check active `@limit(steps: ...)` budgets.
-/// Exits with code 1 and a friendly message if recursion exceeds `MAX_CALL_DEPTH`
-/// or a step limit is exceeded.
-///
-/// # Safety
-/// `file_ptr` must point to `file_len` valid bytes if non-null.
-#[no_mangle]
-pub unsafe extern "C" fn krell_rt_call_enter(file_ptr: i64, file_len: i64, line: i64) {
-    let depth = CALL_DEPTH.with(|c| {
-        let next = c.get() + 1;
-        c.set(next);
-        next
-    });
-    if depth > MAX_CALL_DEPTH {
+#[cold]
+unsafe fn call_enter_slow(depth_exceeded: bool, file_ptr: i64, file_len: i64, line: i64) {
+    if depth_exceeded {
         let file = unsafe { read_utf8(file_ptr, file_len) };
         eprintln!(
             "runtime error at {file}:{line}: maximum call depth ({MAX_CALL_DEPTH}) exceeded (possible infinite recursion)"
@@ -1106,6 +1124,25 @@ pub unsafe extern "C" fn krell_rt_call_enter(file_ptr: i64, file_len: i64, line:
     }
 }
 
+/// Increment the call depth counter and check active `@limit(steps: ...)` budgets.
+/// Exits with code 1 and a friendly message if recursion exceeds `MAX_CALL_DEPTH`
+/// or a step limit is exceeded.
+///
+/// # Safety
+/// `file_ptr` must point to `file_len` valid bytes if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_call_enter(file_ptr: i64, file_len: i64, line: i64) {
+    let (depth_exceeded, has_contracts) = CALL_STATE.with(|cell| unsafe {
+        let st = &mut *cell.get();
+        let next = st.depth + 1;
+        st.depth = next;
+        (next > MAX_CALL_DEPTH, st.active_contracts != 0)
+    });
+    if depth_exceeded || has_contracts {
+        unsafe { call_enter_slow(depth_exceeded, file_ptr, file_len, line) };
+    }
+}
+
 /// Like `krell_rt_call_enter`, also pushing the static function name/file pointers
 /// for zero-allocation stack traces on runtime errors.
 ///
@@ -1119,16 +1156,22 @@ pub unsafe extern "C" fn krell_rt_call_enter_named(
     file_len: i64,
     line: i64,
 ) {
-    CALL_STACK.with(|st| {
-        st.borrow_mut().push(StackFrame {
+    let (depth_exceeded, has_contracts) = CALL_STATE.with(|cell| unsafe {
+        let st = &mut *cell.get();
+        st.stack.push(StackFrame {
             func_ptr,
             func_len,
             file_ptr,
             file_len,
             line,
         });
+        let next = st.depth + 1;
+        st.depth = next;
+        (next > MAX_CALL_DEPTH, st.active_contracts != 0)
     });
-    unsafe { krell_rt_call_enter(file_ptr, file_len, line) };
+    if depth_exceeded || has_contracts {
+        unsafe { call_enter_slow(depth_exceeded, file_ptr, file_len, line) };
+    }
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -1178,7 +1221,9 @@ pub unsafe extern "C" fn krell_rt_limit_push(
         steps_remaining: max_steps,
     }));
     THREAD_CONTRACTS.with(|cell| {
-        cell.borrow_mut().push(frame);
+        let mut contracts = cell.borrow_mut();
+        contracts.push(frame);
+        set_active_contract_count(contracts.len());
     });
 }
 
@@ -1191,6 +1236,7 @@ pub extern "C" fn krell_rt_limit_pop() {
         let mut contracts = cell.borrow_mut();
         if contracts.len() > floor {
             contracts.pop();
+            set_active_contract_count(contracts.len());
         }
     });
 }
@@ -1253,6 +1299,9 @@ pub extern "C" fn krell_rt_perm_pop() {
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_step_check(file_ptr: i64, file_len: i64, line: i64) {
+    if active_contract_count() == 0 {
+        return;
+    }
     let step_err = with_store(|s| {
         if !s.has_active_contracts() {
             None
@@ -1270,9 +1319,10 @@ pub unsafe extern "C" fn krell_rt_step_check(file_ptr: i64, file_len: i64, line:
 /// Decrement the call depth counter when leaving a function.
 #[no_mangle]
 pub extern "C" fn krell_rt_call_exit() {
-    CALL_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
-    CALL_STACK.with(|st| {
-        st.borrow_mut().pop();
+    CALL_STATE.with(|cell| unsafe {
+        let st = &mut *cell.get();
+        st.depth = st.depth.saturating_sub(1);
+        st.stack.pop();
     });
 }
 
@@ -1307,6 +1357,7 @@ pub extern "C" fn krell_rt_spawn(entry: extern "C" fn()) -> i64 {
                 *cell.borrow_mut() = inherited_contracts;
             });
             THREAD_CONTRACT_FLOOR.with(|c| c.set(contract_floor));
+            set_active_contract_count(contract_floor);
             let f: extern "C" fn() = unsafe { std::mem::transmute(addr) };
             f();
         }) {
