@@ -1367,15 +1367,26 @@ impl Lowerer {
                 {
                     let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
                     let prefix = match obj_ty {
-                        Some(ValType::Struct(id)) => self
-                            .structs
-                            .get(id)
-                            .map(|s| s.name.clone())
-                            .ok_or_else(|| format!("internal error: unknown struct id {id}"))?,
+                        Some(ValType::Struct(id)) => {
+                            self.structs
+                                .get(id)
+                                .map(|s| s.name.clone())
+                                .ok_or_else(|| format!("internal error: unknown struct id {id}"))?
+                        }
                         _ => {
-                            return Err(format!(
-                                "internal error: cannot resolve receiver type for method '{method_name}'"
-                            ))
+                            let mut found = None;
+                            for ename in self.enums.keys() {
+                                let cand = format!("{ename}__{method_name}");
+                                if self.func_param_types.contains_key(&cand) {
+                                    found = Some(ename.clone());
+                                    break;
+                                }
+                            }
+                            found.ok_or_else(|| {
+                                format!(
+                                    "internal error: cannot resolve receiver type for method '{method_name}'"
+                                )
+                            })?
                         }
                     };
                     let name = format!("{prefix}__{method_name}");

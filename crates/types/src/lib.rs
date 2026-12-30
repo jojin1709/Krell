@@ -1612,6 +1612,7 @@ impl Checker {
                     let obj_ty = self.check_expr(object)?;
                     let type_prefix = match &obj_ty {
                         Type::Struct(sn) => Some(sn.clone()),
+                        Type::Enum(en) => Some(en.clone()),
                         _ => None,
                     };
                     if let Some(prefix) = type_prefix {

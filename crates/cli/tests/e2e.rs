@@ -2269,3 +2269,48 @@ fun main() {
         "[2, 4, 6, 8, 10]\n[2, 4]\n[3, 6, 9, 12, 15]\n"
     );
 }
+
+#[test]
+fn e2e_enum_methods_and_self_shorthand() {
+    let src = r#"
+struct Counter {
+    val: int
+}
+
+impl Counter {
+    fun add(self, n: int) {
+        self.val = self.val + n
+    }
+
+    fun get(self) -> int {
+        return self.val
+    }
+}
+
+enum Light {
+    Red
+    Green
+}
+
+impl Light {
+    fun label(self) -> string {
+        match self {
+            Light.Red => return "stop"
+            Light.Green => return "go"
+        }
+    }
+}
+
+fun main() {
+    let c = Counter { val: 10 }
+    c.add(5)
+    say(c.get())
+    let l = Light.Green
+    say(l.label())
+    say(Light.Red.label())
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "15\ngo\nstop\n");
+}

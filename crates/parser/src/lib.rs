@@ -536,7 +536,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::LBrace)?;
                 while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
                     let is_pub = self.eat(&TokenKind::KwPub);
-                    let mut f = self.parse_function()?;
+                    let mut f = self.parse_function_with_self(Some(&type_name))?;
                     f.is_pub = is_pub;
                     f.name = format!("{type_name}__{}", f.name);
                     functions.push(f);
@@ -820,6 +820,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_function(&mut self) -> Result<Function, Diagnostic> {
+        self.parse_function_with_self(None)
+    }
+
+    fn parse_function_with_self(
+        &mut self,
+        self_type: Option<&str>,
+    ) -> Result<Function, Diagnostic> {
         self.expect(&TokenKind::KwFun)?;
         let (name, name_span) = self.expect_ident()?;
         self.expect(&TokenKind::LParen)?;
@@ -827,8 +834,17 @@ impl<'a> Parser<'a> {
         if !self.at(&TokenKind::RParen) {
             loop {
                 let (pname, pspan) = self.expect_ident()?;
-                self.expect(&TokenKind::Colon)?;
-                let pty = self.expect_type()?;
+                let pty = if params.is_empty() && pname == "self" && !self.at(&TokenKind::Colon) {
+                    if let Some(st) = self_type {
+                        TypeName::Named(st.to_string())
+                    } else {
+                        self.expect(&TokenKind::Colon)?;
+                        self.expect_type()?
+                    }
+                } else {
+                    self.expect(&TokenKind::Colon)?;
+                    self.expect_type()?
+                };
                 params.push((pname, pty, pspan));
                 if !self.eat(&TokenKind::Comma) {
                     break;
