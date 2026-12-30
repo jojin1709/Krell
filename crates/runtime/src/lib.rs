@@ -1017,14 +1017,93 @@ thread_local! {
     static THREAD_CONTRACT_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+static HAS_SPAWNED_THREAD: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static mut MAIN_DEPTH: usize = 0;
+static mut MAIN_ACTIVE_CONTRACTS: usize = 0;
+static mut MAIN_STACK_PTR: *mut StackFrame = std::ptr::null_mut();
+static mut MAIN_STACK_LEN: usize = 0;
+static mut MAIN_STACK_CAP: usize = 0;
+
+#[inline(always)]
+unsafe fn main_stack_push(frame: StackFrame) {
+    let len = unsafe { MAIN_STACK_LEN };
+    let cap = unsafe { MAIN_STACK_CAP };
+    if len == cap {
+        main_stack_grow();
+    }
+    unsafe {
+        MAIN_STACK_PTR.add(len).write(frame);
+        MAIN_STACK_LEN = len + 1;
+    }
+}
+
+#[cold]
+unsafe fn main_stack_grow() {
+    let ptr = unsafe { MAIN_STACK_PTR };
+    let len = unsafe { MAIN_STACK_LEN };
+    let cap = unsafe { MAIN_STACK_CAP };
+    let new_cap = if cap == 0 { 256 } else { cap * 2 };
+    let mut v = if ptr.is_null() {
+        Vec::with_capacity(new_cap)
+    } else {
+        let mut old = unsafe { Vec::from_raw_parts(ptr, len, cap) };
+        old.reserve(new_cap - cap);
+        old
+    };
+    let c = v.capacity();
+    let p = v.as_mut_ptr();
+    std::mem::forget(v);
+    unsafe {
+        MAIN_STACK_PTR = p;
+        MAIN_STACK_CAP = c;
+    }
+}
+
+/// Migrate single-thread main state into TLS before spawning the first worker thread.
+fn ensure_tls_call_state() {
+    if !HAS_SPAWNED_THREAD.load(std::sync::atomic::Ordering::Acquire) {
+        HAS_SPAWNED_THREAD.store(true, std::sync::atomic::Ordering::Release);
+        unsafe {
+            let depth = MAIN_DEPTH;
+            let active = MAIN_ACTIVE_CONTRACTS;
+            let ptr = MAIN_STACK_PTR;
+            let len = MAIN_STACK_LEN;
+            let cap = MAIN_STACK_CAP;
+            MAIN_STACK_PTR = std::ptr::null_mut();
+            MAIN_STACK_LEN = 0;
+            MAIN_STACK_CAP = 0;
+            let stack = if ptr.is_null() {
+                Vec::new()
+            } else {
+                Vec::from_raw_parts(ptr, len, cap)
+            };
+            CALL_STATE.with(|cell| {
+                let st = &mut *cell.get();
+                st.depth = depth;
+                st.active_contracts = active;
+                st.stack = stack;
+            });
+        }
+    }
+}
+
 #[inline]
 fn active_contract_count() -> usize {
-    CALL_STATE.with(|cell| unsafe { (*cell.get()).active_contracts })
+    if !HAS_SPAWNED_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
+        unsafe { MAIN_ACTIVE_CONTRACTS }
+    } else {
+        CALL_STATE.with(|cell| unsafe { (*cell.get()).active_contracts })
+    }
 }
 
 #[inline]
 fn set_active_contract_count(n: usize) {
-    CALL_STATE.with(|cell| unsafe { (*cell.get()).active_contracts = n });
+    if !HAS_SPAWNED_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
+        unsafe { MAIN_ACTIVE_CONTRACTS = n };
+    } else {
+        CALL_STATE.with(|cell| unsafe { (*cell.get()).active_contracts = n });
+    }
 }
 
 type ThreadTable = (i64, HashMap<i64, std::thread::JoinHandle<()>>);
@@ -1041,6 +1120,15 @@ fn thread_table() -> &'static Mutex<ThreadTable> {
 }
 
 fn current_call_loc() -> (String, i64) {
+    if !HAS_SPAWNED_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
+        unsafe {
+            if MAIN_STACK_LEN == 0 || MAIN_STACK_PTR.is_null() {
+                return ("<runtime>".to_string(), 0);
+            }
+            let f = &*MAIN_STACK_PTR.add(MAIN_STACK_LEN - 1);
+            return (read_utf8(f.file_ptr, f.file_len), f.line);
+        }
+    }
     CALL_STATE.with(|cell| unsafe {
         let st = &*cell.get();
         if let Some(f) = st.stack.last() {
@@ -1072,27 +1160,39 @@ fn charge_builtin_step() {
     }
 }
 
-fn print_stack_trace() {
-    CALL_STATE.with(|cell| unsafe {
-        let frames = &(*cell.get()).stack;
-        if frames.is_empty() {
-            return;
+fn print_frames(frames: &[StackFrame]) {
+    if frames.is_empty() {
+        return;
+    }
+    eprintln!("stack trace:");
+    const MAX_FRAMES: usize = 20;
+    let total = frames.len();
+    for f in frames.iter().rev().take(MAX_FRAMES) {
+        let func = unsafe { read_utf8(f.func_ptr, f.func_len) };
+        let file = unsafe { read_utf8(f.file_ptr, f.file_len) };
+        if func.is_empty() {
+            eprintln!("  at {file}:{}", f.line);
+        } else {
+            eprintln!("  at {func} ({file}:{})", f.line);
         }
-        eprintln!("stack trace:");
-        const MAX_FRAMES: usize = 20;
-        let total = frames.len();
-        for f in frames.iter().rev().take(MAX_FRAMES) {
-            let func = read_utf8(f.func_ptr, f.func_len);
-            let file = read_utf8(f.file_ptr, f.file_len);
-            if func.is_empty() {
-                eprintln!("  at {file}:{}", f.line);
-            } else {
-                eprintln!("  at {func} ({file}:{})", f.line);
+    }
+    if total > MAX_FRAMES {
+        eprintln!("  ... ({} more frames)", total - MAX_FRAMES);
+    }
+}
+
+fn print_stack_trace() {
+    if !HAS_SPAWNED_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
+        unsafe {
+            if !MAIN_STACK_PTR.is_null() && MAIN_STACK_LEN > 0 {
+                let slice = std::slice::from_raw_parts(MAIN_STACK_PTR, MAIN_STACK_LEN);
+                print_frames(slice);
             }
         }
-        if total > MAX_FRAMES {
-            eprintln!("  ... ({} more frames)", total - MAX_FRAMES);
-        }
+        return;
+    }
+    CALL_STATE.with(|cell| unsafe {
+        print_frames(&(*cell.get()).stack);
     });
 }
 
@@ -1132,12 +1232,21 @@ unsafe fn call_enter_slow(depth_exceeded: bool, file_ptr: i64, file_len: i64, li
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_call_enter(file_ptr: i64, file_len: i64, line: i64) {
-    let (depth_exceeded, has_contracts) = CALL_STATE.with(|cell| unsafe {
-        let st = &mut *cell.get();
-        let next = st.depth + 1;
-        st.depth = next;
-        (next > MAX_CALL_DEPTH, st.active_contracts != 0)
-    });
+    let (depth_exceeded, has_contracts) =
+        if !HAS_SPAWNED_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
+            unsafe {
+                let next = MAIN_DEPTH + 1;
+                MAIN_DEPTH = next;
+                (next > MAX_CALL_DEPTH, MAIN_ACTIVE_CONTRACTS != 0)
+            }
+        } else {
+            CALL_STATE.with(|cell| unsafe {
+                let st = &mut *cell.get();
+                let next = st.depth + 1;
+                st.depth = next;
+                (next > MAX_CALL_DEPTH, st.active_contracts != 0)
+            })
+        };
     if depth_exceeded || has_contracts {
         unsafe { call_enter_slow(depth_exceeded, file_ptr, file_len, line) };
     }
@@ -1156,19 +1265,30 @@ pub unsafe extern "C" fn krell_rt_call_enter_named(
     file_len: i64,
     line: i64,
 ) {
-    let (depth_exceeded, has_contracts) = CALL_STATE.with(|cell| unsafe {
-        let st = &mut *cell.get();
-        st.stack.push(StackFrame {
-            func_ptr,
-            func_len,
-            file_ptr,
-            file_len,
-            line,
-        });
-        let next = st.depth + 1;
-        st.depth = next;
-        (next > MAX_CALL_DEPTH, st.active_contracts != 0)
-    });
+    let frame = StackFrame {
+        func_ptr,
+        func_len,
+        file_ptr,
+        file_len,
+        line,
+    };
+    let (depth_exceeded, has_contracts) =
+        if !HAS_SPAWNED_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
+            unsafe {
+                main_stack_push(frame);
+                let next = MAIN_DEPTH + 1;
+                MAIN_DEPTH = next;
+                (next > MAX_CALL_DEPTH, MAIN_ACTIVE_CONTRACTS != 0)
+            }
+        } else {
+            CALL_STATE.with(|cell| unsafe {
+                let st = &mut *cell.get();
+                st.stack.push(frame);
+                let next = st.depth + 1;
+                st.depth = next;
+                (next > MAX_CALL_DEPTH, st.active_contracts != 0)
+            })
+        };
     if depth_exceeded || has_contracts {
         unsafe { call_enter_slow(depth_exceeded, file_ptr, file_len, line) };
     }
@@ -1319,6 +1439,13 @@ pub unsafe extern "C" fn krell_rt_step_check(file_ptr: i64, file_len: i64, line:
 /// Decrement the call depth counter when leaving a function.
 #[no_mangle]
 pub extern "C" fn krell_rt_call_exit() {
+    if !HAS_SPAWNED_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
+        unsafe {
+            MAIN_DEPTH = MAIN_DEPTH.saturating_sub(1);
+            MAIN_STACK_LEN = MAIN_STACK_LEN.saturating_sub(1);
+        }
+        return;
+    }
     CALL_STATE.with(|cell| unsafe {
         let st = &mut *cell.get();
         st.depth = st.depth.saturating_sub(1);
@@ -1339,6 +1466,7 @@ fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
 /// Returns a positive thread handle ID suitable for `krell_rt_join`.
 #[no_mangle]
 pub extern "C" fn krell_rt_spawn(entry: extern "C" fn()) -> i64 {
+    ensure_tls_call_state();
     let addr = entry as usize;
     let inherited_perms: Vec<PermFrame> = THREAD_PERMS.with(|cell| cell.borrow().clone());
     let inherited_contracts: Vec<SharedContract> =
