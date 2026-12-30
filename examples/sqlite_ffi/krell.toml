@@ -1,0 +1,7 @@
+[package]
+name = "sqlite_ffi_demo"
+version = "0.1.0"
+entry = "main.krl"
+
+[link]
+libs = ["krell_sqlite_shim", "sqlite3"]

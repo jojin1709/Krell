@@ -2982,3 +2982,163 @@ fn e2e_incremental_check_cache_hit_invalidation_and_json() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn e2e_sqlite_ffi_module_link_and_cleanup() {
+    let dir = std::env::temp_dir().join(format!(
+        "krell_sqlite_ffi_e2e_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Compile a tiny C-ABI shim implementing the `krell_sqlite_*` surface.
+    let shim_rs = dir.join("krell_sqlite_shim.rs");
+    std::fs::write(
+        &shim_rs,
+        r#"
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_int, c_void};
+
+struct FakeDb {
+    row_text: CString,
+    last_err: CString,
+}
+struct FakeStmt {
+    db: *mut FakeDb,
+    stepped: bool,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn krell_sqlite_open(_path: *const c_char) -> *mut c_void {
+    Box::into_raw(Box::new(FakeDb {
+        row_text: CString::new("hello krell").unwrap(),
+        last_err: CString::new("").unwrap(),
+    })) as *mut c_void
+}
+#[no_mangle]
+pub extern "C" fn krell_sqlite_is_null(p: *mut c_void) -> c_int {
+    if p.is_null() { 1 } else { 0 }
+}
+#[no_mangle]
+pub unsafe extern "C" fn krell_sqlite_exec(db: *mut c_void, sql: *const c_char) -> c_int {
+    if db.is_null() || sql.is_null() { return 1; }
+    let s = CStr::from_ptr(sql).to_string_lossy();
+    if s.contains("FAIL") {
+        (*(db as *mut FakeDb)).last_err = CString::new("syntax error").unwrap();
+        return 1;
+    }
+    0
+}
+#[no_mangle]
+pub unsafe extern "C" fn krell_sqlite_prepare(db: *mut c_void, _sql: *const c_char) -> *mut c_void {
+    if db.is_null() { return std::ptr::null_mut(); }
+    Box::into_raw(Box::new(FakeStmt {
+        db: db as *mut FakeDb,
+        stepped: false,
+    })) as *mut c_void
+}
+#[no_mangle]
+pub unsafe extern "C" fn krell_sqlite_step(stmt: *mut c_void) -> c_int {
+    if stmt.is_null() { return 1; }
+    let st = &mut *(stmt as *mut FakeStmt);
+    if !st.stepped {
+        st.stepped = true;
+        100 // SQLITE_ROW
+    } else {
+        101 // SQLITE_DONE
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn krell_sqlite_column_text(stmt: *mut c_void, _col: c_int) -> *const c_char {
+    let st = &*(stmt as *mut FakeStmt);
+    (*st.db).row_text.as_ptr()
+}
+#[no_mangle]
+pub unsafe extern "C" fn krell_sqlite_finalize(stmt: *mut c_void) {
+    if !stmt.is_null() {
+        drop(Box::from_raw(stmt as *mut FakeStmt));
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn krell_sqlite_close(db: *mut c_void) {
+    if !db.is_null() {
+        drop(Box::from_raw(db as *mut FakeDb));
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn krell_sqlite_errmsg(db: *mut c_void) -> *const c_char {
+    if db.is_null() {
+        b"null db\0".as_ptr() as *const c_char
+    } else {
+        (*(db as *mut FakeDb)).last_err.as_ptr()
+    }
+}
+"#,
+    )
+    .unwrap();
+    let static_lib = if cfg!(all(windows, target_env = "msvc")) {
+        dir.join("krell_sqlite_shim.lib")
+    } else {
+        dir.join("libkrell_sqlite_shim.a")
+    };
+    let rc = std::process::Command::new("rustc")
+        .args([
+            "--crate-type=staticlib",
+            "-O",
+            shim_rs.to_str().unwrap(),
+            "-o",
+            static_lib.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile fake sqlite shim");
+    assert!(
+        rc.status.success(),
+        "rustc shim failed: {}",
+        String::from_utf8_lossy(&rc.stderr)
+    );
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    std::fs::copy(
+        repo_root.join("examples/sqlite_ffi/sqlite.krl"),
+        dir.join("sqlite.krl"),
+    )
+    .unwrap();
+    std::fs::copy(
+        repo_root.join("examples/sqlite_ffi/main.krl"),
+        dir.join("main.krl"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("krell.toml"),
+        format!(
+            "[package]\nname = \"sqlite_ffi_e2e\"\nversion = \"0.1.0\"\nentry = \"main.krl\"\n\n[link]\nlibs = [\"krell_sqlite_shim\"]\npaths = [\"{}\"]\n",
+            dir.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+
+    let run = std::process::Command::new(krell_bin())
+        .arg("run")
+        .current_dir(&dir)
+        .env("KRELL_CHECK_LEAKS", "1")
+        .output()
+        .expect("run sqlite_ffi example via krell.toml");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "sqlite_ffi failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("hello krell"), "stdout: {stdout}");
+}
