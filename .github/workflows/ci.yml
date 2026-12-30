@@ -36,6 +36,11 @@ jobs:
           cargo run -p krell-cli -- run examples/hello.krl
           cargo run -p krell-cli -- run examples/structs.krl
           cargo run -p krell-cli -- run examples/arrays.krl
+          Get-ChildItem -Path examples/learn -Filter *.krl | Sort-Object Name | ForEach-Object {
+            Write-Host "Checking $($_.Name)"
+            cargo run -p krell-cli -- run $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Learn example failed: $($_.Name)" }
+          }
 
   unix-ci:
     timeout-minutes: 8
@@ -64,6 +69,15 @@ jobs:
 
       - name: Run full test suite (Linux & macOS native)
         run: cargo test --all
+
+      - name: Run Learn in 30 min examples and answers
+        env:
+          KRELL_CHECK_LEAKS: "1"
+        run: |
+          for f in examples/learn/*.krl; do
+            echo "Checking $f"
+            cargo run -p krell-cli -- run "$f"
+          done
 
   package-windows:
     runs-on: windows-latest

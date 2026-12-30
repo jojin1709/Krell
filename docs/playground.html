@@ -616,7 +616,13 @@ fun main() {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); execute(); }
     });
 
-    editor.value = PRESETS.hello;
+    const params = new URLSearchParams(window.location.search);
+    const urlCode = params.get('code');
+    if (urlCode) {
+      editor.value = urlCode;
+    } else {
+      editor.value = PRESETS.hello;
+    }
     execute();
   </script>
 </body>

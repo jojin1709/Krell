@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Learn Krell in 30 Minutes — Krell</title>
+  <meta name="description" content="Eleven short, beginner-friendly Krell lessons with verified compiler examples, expected outputs, and exercises with hidden answers." />
+  <link rel="icon" type="image/svg+xml" href="assets/emblem.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .learn-main { padding: 4.5rem 0 5rem; }
+    .learn-hero { max-width: 720px; margin-bottom: 2.5rem; }
+    .learn-eyebrow { font-size: 0.85rem; font-weight: 600; color: var(--accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0 0 0.75rem; }
+    .learn-title { font-family: var(--font-serif); font-size: clamp(2.5rem, 6vw, 4rem); line-height: 1.05; margin: 0 0 1rem; color: var(--ink); font-weight: 400; }
+    .learn-sub { font-size: 1.05rem; color: var(--ink-muted); margin: 0 0 1.25rem; }
+    .learn-meta { display: flex; flex-wrap: wrap; gap: 0.75rem; font-size: 0.88rem; color: var(--ink-muted); }
+    .learn-meta span { background: var(--surface-alt); border: 1px solid var(--rule); padding: 0.35rem 0.75rem; border-radius: 999px; }
+
+    .toc-card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius-md); padding: 1.25rem 1.5rem; margin-bottom: 3rem; box-shadow: var(--shadow-badge); }
+    .toc-card h2 { font-family: var(--font-serif); font-size: 1.45rem; font-weight: 400; margin: 0 0 0.85rem; }
+    .toc-list { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 0.5rem 1rem; }
+    .toc-list a { display: flex; align-items: center; gap: 0.55rem; font-size: 0.92rem; color: var(--ink); padding: 0.3rem 0.45rem; border-radius: 8px; transition: background 0.15s ease; }
+    .toc-list a:hover { background: var(--surface-alt); color: var(--accent-dark); }
+    .toc-num { font-family: var(--font-mono); font-size: 0.78rem; color: var(--accent); font-weight: 500; }
+
+    .lesson { scroll-margin-top: 84px; padding: 2rem 0; border-top: 1px solid var(--rule); max-width: 820px; }
+    .lesson-head { margin-bottom: 0.75rem; }
+    .lesson-kicker { font-family: var(--font-mono); font-size: 0.8rem; color: var(--accent); }
+    .lesson h2 { font-family: var(--font-serif); font-size: clamp(1.75rem, 3.5vw, 2.35rem); font-weight: 400; line-height: 1.15; margin: 0.2rem 0 0; }
+    .lesson-intro { color: var(--ink-muted); font-size: 1rem; margin: 0.5rem 0 1.25rem; }
+    .lesson-intro code, .lesson-exercise code { background: var(--surface-alt); border: 1px solid var(--rule); border-radius: 5px; padding: 0.1em 0.35em; font-size: 0.88em; color: var(--ink); }
+
+    .lesson-code-card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius-md); overflow: hidden; box-shadow: var(--shadow-badge); }
+    .lesson-code-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.65rem 1rem; background: var(--surface-alt); border-bottom: 1px solid var(--rule); font-family: var(--font-mono); font-size: 0.78rem; color: var(--ink-muted); }
+    .lesson-code-card pre { margin: 0; padding: 1.05rem 1.2rem; overflow-x: auto; font-size: 0.88rem; line-height: 1.6; background: var(--surface); color: var(--ink); }
+    .btn-pg { font-family: var(--font-sans); font-size: 0.8rem; font-weight: 600; color: var(--accent-dark); background: var(--accent-soft); border: 1px solid #e7cbb8; padding: 0.3rem 0.7rem; border-radius: 999px; white-space: nowrap; }
+    .btn-pg:hover { background: #efd7c5; }
+    .local-note { font-family: var(--font-sans); font-size: 0.78rem; color: var(--ink-muted); }
+    .local-note code { font-size: 0.76rem; }
+
+    .lesson-output { margin-top: 0.9rem; background: var(--pine); color: #f5efe6; border-radius: var(--radius-sm); padding: 0.85rem 1.1rem; overflow-x: auto; }
+    .output-label { display: block; font-family: var(--font-mono); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: #a8b7ae; margin-bottom: 0.35rem; }
+    .lesson-output pre { margin: 0; font-size: 0.86rem; line-height: 1.55; }
+
+    .lesson-exercise { margin-top: 1.15rem; background: var(--surface-alt); border: 1px solid var(--rule); border-radius: var(--radius-md); padding: 1.05rem 1.25rem; }
+    .lesson-exercise h3 { margin: 0 0 0.35rem; font-size: 0.95rem; font-weight: 600; color: var(--ink); }
+    .lesson-exercise p { margin: 0 0 0.75rem; font-size: 0.94rem; color: var(--ink-muted); }
+    .answer-toggle summary { cursor: pointer; font-size: 0.88rem; font-weight: 600; color: var(--accent-dark); user-select: none; }
+    .answer-toggle summary:hover { text-decoration: underline; }
+    .answer-body { margin-top: 0.75rem; }
+    .answer-body pre { margin: 0 0 0.65rem; padding: 0.9rem 1rem; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--rule); overflow-x: auto; font-size: 0.84rem; line-height: 1.55; }
+    .answer-body pre.answer-out { background: var(--pine); border-color: var(--pine); color: #f5efe6; margin-bottom: 0; }
+
+    .learn-next { margin-top: 2.5rem; padding-top: 2rem; border-top: 1px solid var(--rule); max-width: 820px; }
+    .learn-next h2 { font-family: var(--font-serif); font-size: 1.9rem; font-weight: 400; margin: 0 0 0.6rem; }
+    .learn-next p { color: var(--ink-muted); margin: 0 0 1.25rem; }
+    .learn-next-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+
+    @media (max-width: 640px) {
+      .learn-main { padding: 2.75rem 0 3.5rem; }
+      .nav-links { display: flex; gap: 0.8rem; font-size: 0.86rem; }
+      .nav-links .hide-sm { display: none; }
+      .container { padding: 0 16px; }
+      .toc-card { padding: 1rem 1.1rem; }
+      .lesson-code-card pre, .answer-body pre { font-size: 0.8rem; padding: 0.85rem 0.95rem; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header scrolled" id="site-header">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand" aria-label="Krell Home">
+        <img class="brand-emblem" src="assets/emblem.svg" width="30" height="30" alt="" aria-hidden="true" />
+        <span class="brand-wordmark">Krell</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="index.html">Home</a>
+        <a href="playground.html">Playground</a>
+        <a href="index.html#quickstart" class="hide-sm">Quick Start</a>
+        <a href="https://github.com/jojin1709/Krell" class="nav-github" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="learn-main">
+    <div class="container">
+      <section class="learn-hero">
+        <p class="learn-eyebrow">Quick Tutorial</p>
+        <h1 class="learn-title">Learn Krell in <em>30 minutes.</em></h1>
+        <p class="learn-sub">Eleven short lessons covering the core language from <code>Hello, Krell!</code> to files, <code>@limit</code>, and <code>@allow</code>. Every example and exercise answer is compiled and tested in CI.</p>
+        <div class="learn-meta">
+          <span>11 short lessons</span>
+          <span>~30 minutes total</span>
+          <span>Verified in CI</span>
+        </div>
+      </section>
+
+      <nav class="toc-card" aria-label="Lessons">
+        <h2>Lessons</h2>
+        <ol class="toc-list">
+          <li><a href="#hello"><span class="toc-num">01</span>Hello, World</a></li>
+          <li><a href="#variables"><span class="toc-num">02</span>Variables &amp; f-Strings</a></li>
+          <li><a href="#functions"><span class="toc-num">03</span>Functions</a></li>
+          <li><a href="#if-and-loops"><span class="toc-num">04</span>If &amp; Loops</a></li>
+          <li><a href="#arrays"><span class="toc-num">05</span>Arrays</a></li>
+          <li><a href="#maps"><span class="toc-num">06</span>Maps</a></li>
+          <li><a href="#structs"><span class="toc-num">07</span>Structs</a></li>
+          <li><a href="#enums"><span class="toc-num">08</span>Enums &amp; match</a></li>
+          <li><a href="#errors"><span class="toc-num">09</span>Explicit Errors</a></li>
+          <li><a href="#files"><span class="toc-num">10</span>Files</a></li>
+          <li><a href="#limits"><span class="toc-num">11</span>Safety Limits: @limit &amp; @allow</a></li>
+        </ol>
+      </nav>
+
+      <article class="lesson" id="hello">
+        <div class="lesson-head">
+          <span class="lesson-kicker">Lesson 1 of 11 &middot; 2 min</span>
+          <h2>Hello, World</h2>
+        </div>
+        <p class="lesson-intro">Every Krell program starts in <code>fun main()</code>. There are no semicolons, and <code>say()</code> prints a value on its own line.</p>
+
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>examples/learn/01_hello.krl</span>
+            <a class="btn-pg" href="playground.html?code=fun%20main()%20%7B%0A%20%20%20%20say(%22Hello%2C%20Krell!%22)%0A%20%20%20%20say(2%20%2B%203)%0A%7D">Open in playground &rarr;</a>
+          </div>
+          <pre><code>fun main() {
+    say(&quot;Hello, Krell!&quot;)
+    say(2 + 3)
+}</code></pre>
+        </div>
+
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>Hello, Krell!
+5</code></pre>
+        </div>
+
+        <div class="lesson-exercise">
+          <h3>Try it</h3>
+          <p>Print <code>Hello, Krell!</code>, then a line introducing yourself (for example <code>My name is Ada</code>), then the result of <code>10 * 4</code>.</p>
+          <details class="answer-toggle">
+            <summary>Show answer</summary>
+            <div class="answer-body">
+              <pre><code>fun main() {
+    say(&quot;Hello, Krell!&quot;)
+    say(&quot;My name is Ada&quot;)
+    say(10 * 4)
+}</code></pre>
+              <span class="output-label">Answer output</span>
+              <pre class="answer-out"><code>Hello, Krell!
+My name is Ada
+40</code></pre>
+            </div>
+          </details>
+        </div>
+      </article>
+
+      <article class="lesson" id="variables">
+        <div class="lesson-head">
+          <span class="lesson-kicker">Lesson 2 of 11 &middot; 2 min</span>
+          <h2>Variables &amp; f-Strings</h2>
+        </div>
+        <p class="lesson-intro">Use <code>let</code> when a variable name should not be reassigned, and <code>var</code> when it can change. Put expressions inside <code>f"...{value}..."</code> to build strings cleanly.</p>
+
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>examples/learn/02_variables.krl</span>
+            <a class="btn-pg" href="playground.html?code=fun%20main()%20%7B%0A%20%20%20%20let%20name%20%3D%20%22Ada%22%0A%20%20%20%20var%20score%20%3D%2010%0A%20%20%20%20score%20%3D%20score%20%2B%205%0A%20%20%20%20say(f%22%7Bname%7D%20has%20%7Bscore%7D%20points%22)%0A%7D">Open in playground &rarr;</a>
+          </div>
+          <pre><code>fun main() {
+    let name = &quot;Ada&quot;
+    var score = 10
+    score = score + 5
+    say(f&quot;{name} has {score} points&quot;)
+}</code></pre>
+        </div>
+
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>Ada has 15 points</code></pre>
+        </div>
+
+        <div class="lesson-exercise">
+          <h3>Try it</h3>
+          <p>Create a <code>let city = "Kochi"</code> and a <code>var temp = 28</code>. Add <code>3</code> to <code>temp</code>, then print <code>Kochi: 31C</code> using an f-string.</p>
+          <details class="answer-toggle">
+            <summary>Show answer</summary>
+            <div class="answer-body">
+              <pre><code>fun main() {
+    let city = &quot;Kochi&quot;
+    var temp = 28
+    temp = temp + 3
+    say(f&quot;{city}: {temp}C&quot;)
+}</code></pre>
+              <span class="output-label">Answer output</span>
+              <pre class="answer-out"><code>Kochi: 31C</code></pre>
+            </div>
+          </details>
+        </div>
+      </article>
+
+      <article class="lesson" id="functions">
+        <div class="lesson-head">
+          <span class="lesson-kicker">Lesson 3 of 11 &middot; 3 min</span>
+          <h2>Functions</h2>
+        </div>
+        <p class="lesson-intro">Declare functions with <code>fun name(param: type) -&gt; return_type</code>. Parameter and return types are explicit so Krell can check mistakes before your program runs.</p>
+
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>examples/learn/03_functions.krl</span>
+            <a class="btn-pg" href="playground.html?code=fun%20add(a%3A%20int%2C%20b%3A%20int)%20-%3E%20int%20%7B%0A%20%20%20%20return%20a%20%2B%20b%0A%7D%0A%0Afun%20main()%20%7B%0A%20%20%20%20let%20total%20%3D%20add(7%2C%205)%0A%20%20%20%20say(f%227%20%2B%205%20%3D%20%7Btotal%7D%22)%0A%7D">Open in playground &rarr;</a>
+          </div>
+          <pre><code>fun add(a: int, b: int) -&gt; int {
+    return a + b
+}
+
+fun main() {
+    let total = add(7, 5)
+    say(f&quot;7 + 5 = {total}&quot;)
+}</code></pre>
+        </div>
+
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>7 + 5 = 12</code></pre>
+        </div>
+
+        <div class="lesson-exercise">
+          <h3>Try it</h3>
+          <p>Write a function <code>double(n: int) -&gt; int</code> that returns <code>n * 2</code>. Call it with <code>9</code> and <code>21</code> and print both results.</p>
+          <details class="answer-toggle">
+            <summary>Show answer</summary>
+            <div class="answer-body">
+              <pre><code>fun double(n: int) -&gt; int {
+    return n * 2
+}
+
+fun main() {
+    say(double(9))
+    say(double(21))
+}</code></pre>
+              <span class="output-label">Answer output</span>
+              <pre class="answer-out"><code>18
+42</code></pre>
+            </div>
+          </details>
+        </div>
+      </article>
+
+      <article class="lesson" id="if-and-loops">
+        <div class="lesson-head">
+          <span class="lesson-kicker">Lesson 4 of 11 &middot; 3 min</span>
+          <h2>If &amp; Loops</h2>
+        </div>
+        <p class="lesson-intro">Conditions in <code>if (...)</code> and <code>while (...)</code> go inside parentheses. Use <code>else if</code> and <code>else</code> for extra branches, and <code>break</code>/<code>continue</code> to control loops.</p>
+
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>examples/learn/04_if_and_loops.krl</span>
+            <a class="btn-pg" href="playground.html?code=fun%20main()%20%7B%0A%20%20%20%20var%20i%20%3D%201%0A%20%20%20%20while%20(i%20%3C%3D%205)%20%7B%0A%20%20%20%20%20%20%20%20if%20(i%20%3D%3D%203)%20%7B%0A%20%20%20%20%20%20%20%20%20%20%20%20say(%22three!%22)%0A%20%20%20%20%20%20%20%20%7D%20else%20%7B%0A%20%20%20%20%20%20%20%20%20%20%20%20say(i)%0A%20%20%20%20%20%20%20%20%7D%0A%20%20%20%20%20%20%20%20i%20%3D%20i%20%2B%201%0A%20%20%20%20%7D%0A%7D">Open in playground &rarr;</a>
+          </div>
+          <pre><code>fun main() {
+    var i = 1
+    while (i &lt;= 5) {
+        if (i == 3) {
+            say(&quot;three!&quot;)
+        } else {
+            say(i)
+        }
+        i = i + 1
+    }
+}</code></pre>
+        </div>
+
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>1
+2
+three!
+4
+5</code></pre>
+        </div>
+
+        <div class="lesson-exercise">
+          <h3>Try it</h3>
+          <p>Use a <code>while</code> loop to add all integers from <code>1</code> to <code>10</code> into a <code>var sum</code>, then print <code>sum = 55</code>.</p>
+          <details class="answer-toggle">
+            <summary>Show answer</summary>
+            <div class="answer-body">
+              <pre><code>fun main() {
+    var sum = 0
+    var i = 1
+    while (i &lt;= 10) {
+        sum = sum + i
+        i = i + 1
+    }
+    say(f&quot;sum = {sum}&quot;)
+}</code></pre>
+              <span class="output-label">Answer output</span>
+              <pre class="answer-out"><code>sum = 55</code></pre>
+            </div>
+          </details>
+        </div>
+      </article>
+
+      <article class="lesson" id="arrays">
+        <div class="lesson-head">
+          <span class="lesson-kicker">Lesson 5 of 11 &middot; 3 min</span>
+          <h2>Arrays</h2>
+        </div>
+        <p class="lesson-intro">Arrays hold values of the same type inside <code>[ ... ]</code>. Use <code>push(xs, value)</code> to append, <code>len(xs)</code> for the count, and <code>for item in xs</code> to loop over every element.</p>
+
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>examples/learn/05_arrays.krl</span>
+            <a class="btn-pg" href="playground.html?code=fun%20main()%20%7B%0A%20%20%20%20let%20nums%20%3D%20%5B10%2C%2020%2C%2030%5D%0A%20%20%20%20push(nums%2C%2040)%0A%20%20%20%20var%20total%20%3D%200%0A%20%20%20%20for%20n%20in%20nums%20%7B%0A%20%20%20%20%20%20%20%20total%20%3D%20total%20%2B%20n%0A%20%20%20%20%7D%0A%20%20%20%20say(f%22len%20%3D%20%7Blen(nums)%7D%22)%0A%20%20%20%20say(f%22total%20%3D%20%7Btotal%7D%22)%0A%7D">Open in playground &rarr;</a>
+          </div>
+          <pre><code>fun main() {
+    let nums = [10, 20, 30]
+    push(nums, 40)
+    var total = 0
+    for n in nums {
+        total = total + n
+    }
+    say(f&quot;len = {len(nums)}&quot;)
+    say(f&quot;total = {total}&quot;)
+}</code></pre>
+        </div>
+
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>len = 4
+total = 100</code></pre>
+        </div>
+
+        <div class="lesson-exercise">
+          <h3>Try it</h3>
+          <p>Create <code>let names = ["Ada", "Linus"]</code>, push <code>"Grace"</code>, print <code>hi &lt;name&gt;</code> for each person, then print the length.</p>
+          <details class="answer-toggle">
+            <summary>Show answer</summary>
+            <div class="answer-body">
+              <pre><code>fun main() {
+    let names = [&quot;Ada&quot;, &quot;Linus&quot;]
+    push(names, &quot;Grace&quot;)
+    for name in names {
+        say(f&quot;hi {name}&quot;)
+    }
+    say(len(names))
+}</code></pre>
+              <span class="output-label">Answer output</span>
+              <pre class="answer-out"><code>hi Ada
+hi Linus
+hi Grace
+3</code></pre>
+            </div>
+          </details>
+        </div>
+      </article>
+
+      <article class="lesson" id="maps">
+        <div class="lesson-head">
+          <span class="lesson-kicker">Lesson 6 of 11 &middot; 3 min</span>
+          <h2>Maps</h2>
+        </div>
+        <p class="lesson-intro">Maps store key-value pairs inside <code>{ "key": value }</code>. Reading a key (<code>scores["bob"]</code>) is fallible because the key might be missing, so unwrap it with <code>or</code>, <code>try</code>, or <code>catch</code>.</p>
+
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>examples/learn/06_maps.krl</span>
+            <span class="local-note">Run locally with <code>krell run examples/learn/06_maps.krl</code></span>
+          </div>
+          <pre><code>fun main() {
+    let scores = { &quot;alice&quot;: 10, &quot;bob&quot;: 20 }
+    scores[&quot;carol&quot;] = 30
+    say(f&quot;players = {len(scores)}&quot;)
+    say(scores[&quot;bob&quot;] or 0)
+    say(scores[&quot;missing&quot;] or -1)
+}</code></pre>
+        </div>
+
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>players = 3
+20
+-1</code></pre>
+        </div>
+
+        <div class="lesson-exercise">
+          <h3>Try it</h3>
+          <p>Create a map <code>prices</code> with <code>"apple": 3</code> and <code>"tea": 5</code>. Add <code>"bread": 4</code>, unwrap all three with <code>or 0</code>, and print <code>total = 12</code>.</p>
+          <details class="answer-toggle">
+            <summary>Show answer</summary>
+            <div class="answer-body">
+              <pre><code>fun main() {
+    let prices = { &quot;apple&quot;: 3, &quot;tea&quot;: 5 }
+    prices[&quot;bread&quot;] = 4
+    let a = prices[&quot;apple&quot;] or 0
+    let t = prices[&quot;tea&quot;] or 0
+    let b = prices[&quot;bread&quot;] or 0
+    say(f&quot;total = {a + t + b}&quot;)
+}</code></pre>
+              <span class="output-label">Answer output</span>
+              <pre class="answer-out"><code>total = 12</code></pre>
+            </div>
+          </details>
+        </div>
+      </article>
+
+      <article class="lesson" id="structs">
+        <div class="lesson-head">
+          <span class="lesson-kicker">Lesson 7 of 11 &middot; 3 min</span>
+          <h2>Structs</h2>
+        </div>
+        <p class="lesson-intro">Structs group named fields into your own type. Notice that <code>let p</code> stops you from reassigning <code>p</code>, but you can still update fields like <code>p.x = 10</code>.</p>
+
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>examples/learn/07_structs.krl</span>
+            <span class="local-note">Run locally with <code>krell run examples/learn/07_structs.krl</code></span>
+          </div>
+          <pre><code>struct Point {
+    x: int,
+    y: int
+}
+
+fun main() {
+    let p = Point { x: 3, y: 4 }
+    p.x = 10
+    say(f&quot;({p.x}, {p.y})&quot;)
+}</code></pre>
+        </div>
+
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>(10, 4)</code></pre>
+        </div>
+
+        <div class="lesson-exercise">
+          <h3>Try it</h3>
+          <p>Define a <code>struct Book</code> with <code>title: string</code> and <code>pages: int</code>. Create one with 120 pages, add 10 to <code>b.pages</code>, and print <code>Krell Guide: 130 pages</code>.</p>
+          <details class="answer-toggle">
+            <summary>Show answer</summary>
+            <div class="answer-body">
+              <pre><code>struct Book {
+    title: string,
+    pages: int
+}
+
+fun main() {
+    let b = Book { title: &quot;Krell Guide&quot;, pages: 120 }
+    b.pages = b.pages + 10
+    say(f&quot;{b.title}: {b.pages} pages&quot;)
+}</code></pre>
+              <span class="output-label">Answer output</span>
+              <pre class="answer-out"><code>Krell Guide: 130 pages</code></pre>
+            </div>
+          </details>
+        </div>
+      </article>
+
+      <article class="lesson" id="enums">
+        <div class="lesson-head">
+          <span class="lesson-kicker">Lesson 8 of 11 &middot; 3 min</span>
+          <h2>Enums &amp; match</h2>
+        </div>
+        <p class="lesson-intro">Enums represent a fixed set of named choices with zero heap allocation. Use <code>match</code> to handle every variant cleanly.</p>
+
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>examples/learn/08_enums.krl</span>
+            <a class="btn-pg" href="playground.html?code=enum%20Light%20%7B%0A%20%20%20%20Red%0A%20%20%20%20Yellow%0A%20%20%20%20Green%0A%7D%0A%0Afun%20action(l%3A%20Light)%20-%3E%20string%20%7B%0A%20%20%20%20match%20l%20%7B%0A%20%20%20%20%20%20%20%20Light.Red%20%3D%3E%20return%20%22stop%22%0A%20%20%20%20%20%20%20%20Light.Yellow%20%3D%3E%20return%20%22slow%20down%22%0A%20%20%20%20%20%20%20%20Light.Green%20%3D%3E%20return%20%22go%22%0A%20%20%20%20%7D%0A%20%20%20%20return%20%22stop%22%0A%7D%0A%0Afun%20main()%20%7B%0A%20%20%20%20say(action(Light.Red))%0A%20%20%20%20say(action(Light.Green))%0A%7D">Open in playground &rarr;</a>
+          </div>
+          <pre><code>enum Light {
+    Red
+    Yellow
+    Green
+}
+
+fun action(l: Light) -&gt; string {
+    match l {
+        Light.Red =&gt; return &quot;stop&quot;
+        Light.Yellow =&gt; return &quot;slow down&quot;
+        Light.Green =&gt; return &quot;go&quot;
+    }
+    return &quot;stop&quot;
+}
+
+fun main() {
+    say(action(Light.Red))
+    say(action(Light.Green))
+}</code></pre>
+        </div>
+
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>stop
+go</code></pre>
+        </div>
+
+        <div class="lesson-exercise">
+          <h3>Try it</h3>
+          <p>Define <code>enum Day</code> with <code>Mon</code>, <code>Fri</code>, and <code>Sun</code>. Write <code>mood(d: Day) -&gt; string</code> returning <code>"start"</code>, <code>"almost"</code>, or <code>"rest"</code>, and print the moods for Friday and Sunday.</p>
+          <details class="answer-toggle">
+            <summary>Show answer</summary>
+            <div class="answer-body">
+              <pre><code>enum Day {
+    Mon
+    Fri
+    Sun
+}
+
+fun mood(d: Day) -&gt; string {
+    match d {
+        Day.Mon =&gt; return &quot;start&quot;
+        Day.Fri =&gt; return &quot;almost&quot;
+        Day.Sun =&gt; return &quot;rest&quot;
+    }
+    return &quot;start&quot;
+}
+
+fun main() {
+    say(mood(Day.Fri))
+    say(mood(Day.Sun))
+}</code></pre>
+              <span class="output-label">Answer output</span>
+              <pre class="answer-out"><code>almost
+rest</code></pre>
+            </div>
+          </details>
+        </div>
+      </article>
+
+      <article class="lesson" id="errors">
+        <div class="lesson-head">
+          <span class="lesson-kicker">Lesson 9 of 11 &middot; 3 min</span>
+          <h2>Explicit Errors</h2>
+        </div>
+        <p class="lesson-intro">Krell has no hidden exceptions. Functions that can fail mark their return type with <code>!</code> (like <code>-&gt; int !</code>) and use <code>fail "message"</code>. Callers handle them explicitly with <code>or</code>, <code>try</code>, or <code>catch err { ... }</code>.</p>
+
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>examples/learn/09_errors.krl</span>
+            <span class="local-note">Run locally with <code>krell run examples/learn/09_errors.krl</code></span>
+          </div>
+          <pre><code>fun divide(a: int, b: int) -&gt; int ! {
+    if (b == 0) {
+        fail &quot;cannot divide by zero&quot;
+    }
+    return a / b
+}
+
+fun main() {
+    let ok = divide(20, 4) or 0
+    let bad = divide(20, 0) or -1
+    say(ok)
+    say(bad)
+}</code></pre>
+        </div>
+
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>5
+-1</code></pre>
+        </div>
+
+        <div class="lesson-exercise">
+          <h3>Try it</h3>
+          <p>Write <code>positive_only(n: int) -&gt; int !</code> that fails with <code>"must be positive"</code> if <code>n &lt;= 0</code>. Call it with <code>-5</code> and use <code>catch err</code> to print <code>error: must be positive</code>.</p>
+          <details class="answer-toggle">
+            <summary>Show answer</summary>
+            <div class="answer-body">
+              <pre><code>fun positive_only(n: int) -&gt; int ! {
+    if (n &lt;= 0) {
+        fail &quot;must be positive&quot;
+    }
+    return n
+}
+
+fun main() {
+    let x = positive_only(-5) catch err {
+        say(f&quot;error: {err}&quot;)
+        return
+    }
+    say(x)
+}</code></pre>
+              <span class="output-label">Answer output</span>
+              <pre class="answer-out"><code>error: must be positive</code></pre>
+            </div>
+          </details>
+        </div>
+      </article>
+
+      <article class="lesson" id="files">
+        <div class="lesson-head">
+          <span class="lesson-kicker">Lesson 10 of 11 &middot; 2 min</span>
+          <h2>Files</h2>
+        </div>
+        <p class="lesson-intro">File builtins (<code>write_file</code>, <code>read_file</code>, <code>append_file</code>, <code>delete_file</code>) are all fallible, so mark <code>fun main() -&gt; !</code> and call them with <code>try</code>.</p>
+
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>examples/learn/10_files.krl</span>
+            <span class="local-note">Run locally with <code>krell run examples/learn/10_files.krl</code></span>
+          </div>
+          <pre><code>fun main() -&gt; ! {
+    let path = &quot;krell_learn_note.txt&quot;
+    try write_file(path, &quot;hello from disk&quot;)
+    let text = try read_file(path)
+    say(text)
+    try delete_file(path)
+}</code></pre>
+        </div>
+
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>hello from disk</code></pre>
+        </div>
+
+        <div class="lesson-exercise">
+          <h3>Try it</h3>
+          <p>Write <code>"line 1\n"</code> to <code>krell_learn_log.txt</code>, append <code>"line 2\n"</code>, print the file contents, then delete the file.</p>
+          <details class="answer-toggle">
+            <summary>Show answer</summary>
+            <div class="answer-body">
+              <pre><code>fun main() -&gt; ! {
+    let path = &quot;krell_learn_log.txt&quot;
+    try write_file(path, &quot;line 1\n&quot;)
+    try append_file(path, &quot;line 2\n&quot;)
+    say(try read_file(path))
+    try delete_file(path)
+}</code></pre>
+              <span class="output-label">Answer output</span>
+              <pre class="answer-out"><code>line 1
+line 2</code></pre>
+            </div>
+          </details>
+        </div>
+      </article>
+
+      <article class="lesson" id="limits">
+        <div class="lesson-head">
+          <span class="lesson-kicker">Lesson 11 of 11 &middot; 3 min</span>
+          <h2>Safety Limits: @limit &amp; @allow</h2>
+        </div>
+        <p class="lesson-intro">Add <code>@limit(memory: ..., steps: ...)</code> to cap heap memory and loop/call steps, and <code>@allow(fs.read: ..., fs.write: ..., net: ...)</code> to restrict file and network access. These are safety guardrails against accidental bugs, <strong>not</strong> a secure sandbox.</p>
+
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>examples/learn/11_limits_and_allow.krl</span>
+            <span class="local-note">Run locally with <code>krell run examples/learn/11_limits_and_allow.krl</code></span>
+          </div>
+          <pre><code>@limit(memory: 1MB, steps: 1000)
+@allow(fs.read: false, fs.write: false, net: false)
+fun safe_sum(n: int) -&gt; int {
+    var total = 0
+    var i = 1
+    while (i &lt;= n) {
+        total = total + i
+        i = i + 1
+    }
+    return total
+}
+
+fun main() {
+    say(safe_sum(10))
+}</code></pre>
+        </div>
+
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>55</code></pre>
+        </div>
+
+        <div class="lesson-exercise">
+          <h3>Try it</h3>
+          <p>Write a function <code>try_read() -&gt; string !</code> annotated with <code>@allow(fs.read: false, fs.write: false, net: false)</code> that calls <code>try read_file("secret.txt")</code>. From <code>main()</code>, handle the error with <code>or "blocked by @allow"</code> and print it.</p>
+          <details class="answer-toggle">
+            <summary>Show answer</summary>
+            <div class="answer-body">
+              <pre><code>@allow(fs.read: false, fs.write: false, net: false)
+fun try_read() -&gt; string ! {
+    return try read_file(&quot;secret.txt&quot;)
+}
+
+fun main() {
+    let msg = try_read() or &quot;blocked by @allow&quot;
+    say(msg)
+}</code></pre>
+              <span class="output-label">Answer output</span>
+              <pre class="answer-out"><code>blocked by @allow</code></pre>
+            </div>
+          </details>
+        </div>
+      </article>
+
+      <section class="learn-next">
+        <h2>Ready to build something real?</h2>
+        <p>Install Krell locally to run structs, explicit errors, files, JSON, HTTP, threads, <code>@limit</code>, and <code>@allow</code> at native speed.</p>
+        <div class="learn-next-actions">
+          <a href="index.html#quickstart" class="btn btn-primary">Quick Start</a>
+          <a href="playground.html" class="btn btn-secondary">Open Playground</a>
+          <a href="https://github.com/jojin1709/Krell/tree/master/examples" class="btn btn-secondary" target="_blank" rel="noopener noreferrer">Browse Examples</a>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
