@@ -180,7 +180,7 @@ cargo run -p cli -- run examples/config.krl
 
 ### VS Code Extension
 
-Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** (or download `krell-lang-0.6.0.vsix` from [`editors/vscode/`](editors/vscode)):
+Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** (or download `krell-lang-0.7.0.vsix` from [`editors/vscode/`](editors/vscode)):
 
 ```powershell
 code --install-extension jojin1709.krell-lang
