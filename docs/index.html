@@ -80,7 +80,7 @@
       <div class="container hero-content">
         <div class="hero-status reveal">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>v0.8.0 (formerly Kestrel) · closures, impl methods, WASM playground, krell.lock &amp; benchmarks</span>
+          <span>v0.9.0 (formerly Kestrel) · @derive(json), scoped concurrency, test mocks &amp; property testing</span>
         </div>
 
         <h1 class="hero-title reveal">Native speed,<br /><em>calm syntax.</em></h1>
@@ -481,7 +481,7 @@
       <div class="container">
         <div class="section-header reveal">
           <p class="eyebrow">Architecture</p>
-          <h2 class="section-title">Seven focused Rust crates.</h2>
+          <h2 class="section-title">Eight focused Rust crates.</h2>
           <p class="section-desc">
             Every stage has one clear job and strict dependency order — no tangled
             monolith, easy to read from first token to native executable.
@@ -561,7 +561,7 @@
               <li><span>VS Code extension (<a href="https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang" target="_blank" rel="noopener noreferrer">Marketplace</a>)</span><span class="status-pill status-done">Published</span></li>
               <li><span>crates.io packages (<code>cargo install krell-cli</code>)</span><span class="status-pill status-done">Published</span></li>
               <li><span>Browser Playground (<a href="playground.html">Try it live</a>)</span><span class="status-pill status-done">Live</span></li>
-              <li><span>Standalone Windows/Linux/macOS (<code>v0.8.0</code> latest)</span><span class="status-pill status-done">Released</span></li>
+              <li><span>Standalone Windows/Linux/macOS (<code>v0.9.0</code> latest)</span><span class="status-pill status-done">Released</span></li>
               <li><span>Native Windows, Linux &amp; macOS codegen (5/5 CI green)</span><span class="status-pill status-done">Done</span></li>
               <li><span>Debugger &amp; WASM playground</span><span class="status-pill status-planned">Planned</span></li>
             </ul>
@@ -570,7 +570,7 @@
           <div class="roadmap-col reveal">
             <h3>Known Limits</h3>
             <ul class="limits-list">
-              <li><strong>Latest release:</strong> download Windows, Linux, or macOS binaries from <a href="https://github.com/jojin1709/Krell/releases/tag/v0.8.0" target="_blank" rel="noopener noreferrer">v0.8.0</a>.</li>
+              <li><strong>Latest release:</strong> download Windows, Linux, or macOS binaries from <a href="https://github.com/jojin1709/Krell/releases/tag/v0.9.0" target="_blank" rel="noopener noreferrer">v0.9.0</a>.</li>
               <li><strong>Safety limits, not a secure sandbox:</strong> <code>@allow</code> and <code>@limit</code> are inherited per thread tree (shared remaining budget) as guardrails against accidental bugs, not OS-level isolation (file checks have a check-then-open TOCTOU race).</li>
               <li><strong>Cross-platform native &amp; TLS:</strong> full native E2E tests pass on Windows <code>x86_64</code>, Linux <code>x86_64</code>, and macOS <code>arm64</code>. Standalone zip ships for Windows; Linux/macOS use <code>cargo install krell-cli</code>. HTTPS/TLS uses <code>native-tls</code> (SChannel/OpenSSL/Security.framework); <code>windows-gnu</code> falls back to plain <code>http://</code>.</li>
               <li><strong>Reference cycles:</strong> pure reference counting frees acyclic data immediately; call <code>collect_cycles()</code> to reclaim unreachable cycles. <code>say()</code> prints <code>&lt;cycle&gt;</code> safely.</li>
@@ -597,7 +597,7 @@
             </p>
             <div class="honest-note">
               <strong>Download available:</strong> grab the standalone Windows zip from the
-              <a href="https://github.com/jojin1709/krell/releases/tag/v0.8.0" target="_blank" rel="noopener noreferrer"><strong>v0.8.0</strong></a>
+              <a href="https://github.com/jojin1709/krell/releases/tag/v0.9.0" target="_blank" rel="noopener noreferrer"><strong>v0.9.0</strong></a>
               (no Rust, MinGW, or Visual Studio needed), or build from source on the right.
               For editor support, install
               <a href="https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang" target="_blank" rel="noopener noreferrer"><code>jojin1709.krell-lang</code></a>

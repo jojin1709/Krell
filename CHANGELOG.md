@@ -8,6 +8,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.9.0] — 2026-12-30
+
+Reliability, concurrency, and testing release adding **`@derive(json)` for structs**, **scoped/structured concurrency** (`scope`, `race`, `join_timeout`), **test-scoped `fs`/`net` mocking** on top of `@allow`, and **deterministic property-based testing** with shrinking and `krell test --json --seed`.
+
+### Added
+- **`@derive(json)` for Structs (`245d747`):** annotating a struct with `@derive(json)` validates supported field types (`int`, `float`, `bool`, `string`, `json`, nested `@derive(json)` structs) and synthesizes `u.to_json() -> json !` and `<Struct>_from_json(j: json) -> <Struct> !` reusing Krell's existing JSON builtins with zero leaks on error paths.
+- **Scoped / Structured Concurrency (`dae9409`):** `scope(worker_or_lambda)` tracks and deterministically joins all spawned children on exit (normal return or unwind), `race(a, b) -> int` returns `0`/`1` and joins both workers before returning, and `join_timeout(handle, timeout_ms) -> bool !` adds deadline waits while preserving tighten-only thread-inherited `@limit`/`@allow` contracts.
+- **Test-Scoped `fs`/`net` Mocking (`78de4f7`):** `mock_fs(path, content)`, `mock_http(url, response)`, and `mock_reset()` work strictly inside `krell test` (`KRELL_TEST_MODE=1`) for `file_exists`, `read_file`, `write_file`, `append_file`, `http_get`, and `http_post`. `@allow` checks always run before mock lookup so mocks never bypass denied capabilities, and calling `mock_*` outside `krell test` fails immediately.
+- **Property-Based Testing & `krell test --json --seed` (`1750cca`):** deterministic `SplitMix64` generators (`prop_seed`, `prop_int`, `prop_float`, `prop_bool`, `prop_string`, `prop_int_array`), `prop_check_int` with automatic shrinking toward `0`, and `--json` / `--seed <u64>` flags on `krell test` emitting structured `property` failure metadata (`name`, `seed`, `cases`, `counterexample`).
+- **Tooling Sync:** registered all new builtins in `crates/cli/src/modules.rs` and `crates/cli/src/lsp.rs`, and rebuilt `docs/krell_check.wasm` for the playground.
+
+---
+
 ## [0.8.0] — 2026-12-30
 
 Major language, performance, and cross-platform release with **26.9× faster `fib(35)`**, `impl` methods on structs and enums, inline lambdas with closure capture (`map`/`filter`/`reduce`, `spawn(fun() { ... })`), git dependencies with `krell.lock`, Linux/macOS release tarballs, a **full WebAssembly playground**, and the **"Learn Krell in 30 minutes"** guide.
