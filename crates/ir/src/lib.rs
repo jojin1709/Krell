@@ -1349,6 +1349,50 @@ impl Lowerer {
                 Ok((None, out_ty))
             }
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Field {
+                    object,
+                    name: method_name,
+                } = &callee.kind
+                {
+                    let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
+                    let prefix = match obj_ty {
+                        Some(ValType::Struct(id)) => self
+                            .structs
+                            .get(id)
+                            .map(|s| s.name.clone())
+                            .ok_or_else(|| format!("internal error: unknown struct id {id}"))?,
+                        _ => {
+                            return Err(format!(
+                                "internal error: cannot resolve receiver type for method '{method_name}'"
+                            ))
+                        }
+                    };
+                    let name = format!("{prefix}__{method_name}");
+                    let param_tys = self.func_param_types.get(&name).cloned();
+                    for (i, a) in args.iter().enumerate() {
+                        let expected_arg = param_tys.as_ref().and_then(|pts| pts.get(i + 1));
+                        self.lower_expr_expect(a, expected_arg)?;
+                    }
+                    let is_fall = self.func_fallible.get(&name).copied().unwrap_or(false);
+                    if is_fall {
+                        let err_slot = self.fresh_slot(ValType::Int);
+                        self.emit(Instr::CallFallible {
+                            func: name.clone(),
+                            nargs: args.len() + 1,
+                            err_slot,
+                        });
+                        return Err(format!(
+                            "internal error: bare fallible method call '{}' without try/or/catch",
+                            name
+                        ));
+                    }
+                    self.emit(Instr::Call {
+                        func: name.clone(),
+                        nargs: args.len() + 1,
+                    });
+                    let ret = self.func_ret.get(&name).cloned().unwrap_or(ValType::Void);
+                    return Ok((None, Some(ret)));
+                }
                 let name = match &callee.kind {
                     ExprKind::Var(n) => n.clone(),
                     _ => return Err("internal error: non-name call".to_string()),

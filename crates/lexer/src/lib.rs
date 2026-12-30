@@ -50,6 +50,8 @@ enum RawToken {
     KwOr,
     #[token("import")]
     KwImport,
+    #[token("impl")]
+    KwImpl,
     #[token("as")]
     KwAs,
     #[token("int")]
@@ -212,6 +214,7 @@ pub enum TokenKind {
     KwCatch,
     KwOr,
     KwImport,
+    KwImpl,
     KwAs,
     TypeInt,
     TypeFloat,
@@ -297,6 +300,7 @@ fn to_kind(raw: RawToken) -> TokenKind {
         RawToken::KwCatch => TokenKind::KwCatch,
         RawToken::KwOr => TokenKind::KwOr,
         RawToken::KwImport => TokenKind::KwImport,
+        RawToken::KwImpl => TokenKind::KwImpl,
         RawToken::KwAs => TokenKind::KwAs,
         RawToken::TypeInt => TokenKind::TypeInt,
         RawToken::TypeFloat => TokenKind::TypeFloat,

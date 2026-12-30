@@ -293,6 +293,7 @@ fn kind_name(kind: &TokenKind) -> &'static str {
         TokenKind::KwCatch => "keyword 'catch'",
         TokenKind::KwOr => "keyword 'or'",
         TokenKind::KwImport => "keyword 'import'",
+        TokenKind::KwImpl => "keyword 'impl'",
         TokenKind::KwAs => "keyword 'as'",
         TokenKind::TypeInt => "type 'int'",
         TokenKind::TypeFloat => "type 'float'",
@@ -524,6 +525,18 @@ impl<'a> Parser<'a> {
                 structs.push(self.parse_struct_def()?);
             } else if self.at(&TokenKind::KwEnum) {
                 enums.push(self.parse_enum_def()?);
+            } else if self.at(&TokenKind::KwImpl) {
+                self.advance();
+                let (type_name, _) = self.expect_ident()?;
+                self.expect(&TokenKind::LBrace)?;
+                while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+                    let is_pub = self.eat(&TokenKind::KwPub);
+                    let mut f = self.parse_function()?;
+                    f.is_pub = is_pub;
+                    f.name = format!("{type_name}__{}", f.name);
+                    functions.push(f);
+                }
+                self.expect(&TokenKind::RBrace)?;
             } else if self.at(&TokenKind::At) {
                 let mut annotations = Vec::new();
                 while self.at(&TokenKind::At) {

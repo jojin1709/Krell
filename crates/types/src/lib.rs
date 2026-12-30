@@ -1604,6 +1604,87 @@ impl Checker {
                 }
             }
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Field {
+                    object,
+                    name: method_name,
+                } = &callee.kind
+                {
+                    let obj_ty = self.check_expr(object)?;
+                    let type_prefix = match &obj_ty {
+                        Type::Struct(sn) => Some(sn.clone()),
+                        _ => None,
+                    };
+                    if let Some(prefix) = type_prefix {
+                        let mangled = format!("{prefix}__{method_name}");
+                        if let Some(f) = self.funcs.get(&mangled).cloned() {
+                            if args.len() + 1 != f.params.len() {
+                                return Err(diag(
+                                    e.span,
+                                    format!(
+                                        "method '{prefix}.{method_name}' expects {} argument(s), found {}",
+                                        f.params.len().saturating_sub(1),
+                                        args.len()
+                                    ),
+                                    format!(
+                                        "Call it with {} argument(s).",
+                                        f.params.len().saturating_sub(1)
+                                    ),
+                                ));
+                            }
+                            let self_pt = self.resolve_type(&f.params[0].1, f.params[0].2)?;
+                            if obj_ty != self_pt {
+                                return Err(diag(
+                                    object.span,
+                                    format!(
+                                        "receiver type mismatch for '{prefix}.{method_name}': expected {}, found {}",
+                                        self_pt.display_name(),
+                                        obj_ty.display_name()
+                                    ),
+                                    "Pass a matching receiver value.",
+                                ));
+                            }
+                            for (i, arg) in args.iter().enumerate() {
+                                let pt =
+                                    self.resolve_type(&f.params[i + 1].1, f.params[i + 1].2)?;
+                                let at = self.check_expr_expect(arg, Some(&pt))?;
+                                if at != pt {
+                                    return Err(diag(
+                                        arg.span,
+                                        format!(
+                                            "argument {} to '{prefix}.{method_name}' has type {}, expected {}",
+                                            i + 1,
+                                            at.display_name(),
+                                            pt.display_name()
+                                        ),
+                                        "Pass a value of the expected type.",
+                                    ));
+                                }
+                            }
+                            let base = match f.ret.as_ref() {
+                                Some(t) => self.resolve_type(t, f.name_span)?,
+                                None => Type::None,
+                            };
+                            return Ok(if f.is_fallible {
+                                Type::Fallible(Box::new(base))
+                            } else {
+                                base
+                            });
+                        }
+                        return Err(diag(
+                            callee.span,
+                            format!("type '{prefix}' has no method '{method_name}'"),
+                            format!("Add `fun {method_name}(self: {prefix}, ...)` inside `impl {prefix} {{ ... }}`."),
+                        ));
+                    }
+                    return Err(diag(
+                        callee.span,
+                        format!(
+                            "cannot call method '{method_name}' on type {}",
+                            obj_ty.display_name()
+                        ),
+                        "Methods are supported on struct and enum values.",
+                    ));
+                }
                 let name = match &callee.kind {
                     ExprKind::Var(n) => n.clone(),
                     _ => {

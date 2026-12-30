@@ -2213,3 +2213,34 @@ fn e2e_manifest_path_dependency_import() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("hi Krell"), "stdout: {stdout}");
 }
+
+#[test]
+fn e2e_struct_methods_impl() {
+    let src = r#"
+struct Point {
+    x: int,
+    y: int
+}
+
+impl Point {
+    fun manhattan(p: Point, dx: int) -> int {
+        return abs(p.x + dx) + abs(p.y)
+    }
+
+    fun move_by(p: Point, dx: int, dy: int) {
+        p.x = p.x + dx
+        p.y = p.y + dy
+    }
+}
+
+fun main() {
+    let p = Point { x: 3, y: 4 }
+    say(p.manhattan(2))
+    p.move_by(7, -1)
+    say(f"({p.x}, {p.y})")
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "9\n(10, 3)\n");
+}
