@@ -640,6 +640,7 @@ fn main() {
         if stderr.contains("cannot find -l")
             || stderr.contains("unable to find library")
             || stderr.contains("library not found")
+            || (stderr.contains("library '") && stderr.contains("not found"))
             || stderr.contains("LNK1181")
         {
             return Err(format!(
