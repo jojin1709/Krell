@@ -473,7 +473,7 @@ fun main() {
         <div class="lesson-code-card">
           <div class="lesson-code-bar">
             <span>examples/learn/08_enums.krl</span>
-            <a class="btn-pg" href="playground.html?code=enum%20Light%20%7B%0A%20%20%20%20Red%0A%20%20%20%20Yellow%0A%20%20%20%20Green%0A%7D%0A%0Afun%20action(l%3A%20Light)%20-%3E%20string%20%7B%0A%20%20%20%20match%20l%20%7B%0A%20%20%20%20%20%20%20%20Light.Red%20%3D%3E%20return%20%22stop%22%0A%20%20%20%20%20%20%20%20Light.Yellow%20%3D%3E%20return%20%22slow%20down%22%0A%20%20%20%20%20%20%20%20Light.Green%20%3D%3E%20return%20%22go%22%0A%20%20%20%20%7D%0A%20%20%20%20return%20%22stop%22%0A%7D%0A%0Afun%20main()%20%7B%0A%20%20%20%20say(action(Light.Red))%0A%20%20%20%20say(action(Light.Green))%0A%7D">Open in playground &rarr;</a>
+            <a class="btn-pg" href="playground.html?code=enum%20Light%20%7B%0A%20%20%20%20Red%0A%20%20%20%20Yellow%0A%20%20%20%20Green%0A%7D%0A%0Afun%20action(l%3A%20Light)%20-%3E%20string%20%7B%0A%20%20%20%20match%20l%20%7B%0A%20%20%20%20%20%20%20%20Light.Red%20%3D%3E%20return%20%22stop%22%0A%20%20%20%20%20%20%20%20Light.Yellow%20%3D%3E%20return%20%22slow%20down%22%0A%20%20%20%20%20%20%20%20Light.Green%20%3D%3E%20return%20%22go%22%0A%20%20%20%20%7D%0A%7D%0A%0Afun%20main()%20%7B%0A%20%20%20%20say(action(Light.Red))%0A%20%20%20%20say(action(Light.Green))%0A%7D">Open in playground &rarr;</a>
           </div>
           <pre><code>enum Light {
     Red
@@ -487,7 +487,6 @@ fun action(l: Light) -&gt; string {
         Light.Yellow =&gt; return &quot;slow down&quot;
         Light.Green =&gt; return &quot;go&quot;
     }
-    return &quot;stop&quot;
 }
 
 fun main() {
@@ -520,7 +519,6 @@ fun mood(d: Day) -&gt; string {
         Day.Fri =&gt; return &quot;almost&quot;
         Day.Sun =&gt; return &quot;rest&quot;
     }
-    return &quot;start&quot;
 }
 
 fun main() {

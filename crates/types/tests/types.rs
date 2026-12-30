@@ -503,3 +503,62 @@ fun main() {
         e_get.message
     );
 }
+
+#[test]
+fn exhaustive_match_satisfies_return_check() {
+    assert!(check_src(
+        r#"
+enum Light {
+    Red
+    Yellow
+    Green
+}
+fun action(l: Light) -> string {
+    match l {
+        Light.Red => return "stop"
+        Light.Yellow => return "slow"
+        Light.Green => return "go"
+    }
+}
+fun label(b: bool) -> string {
+    match b {
+        true => return "yes"
+        false => return "no"
+    }
+}
+fun main() {
+    say(action(Light.Red))
+    say(label(true))
+}
+"#
+    )
+    .is_ok());
+
+    let err = check_src(
+        r#"
+enum Light {
+    Red
+    Yellow
+    Green
+}
+fun bad(l: Light) -> string {
+    match l {
+        Light.Red => return "stop"
+        Light.Yellow => {
+            say("wait")
+        }
+        Light.Green => return "go"
+    }
+}
+fun main() {
+    say(bad(Light.Red))
+}
+"#,
+    )
+    .unwrap_err();
+    assert!(
+        err.message.contains("must return a value"),
+        "got: {}",
+        err.message
+    );
+}

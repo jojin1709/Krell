@@ -10,7 +10,6 @@ fun action(l: Light) -> string {
         Light.Yellow => return "slow down"
         Light.Green => return "go"
     }
-    return "stop"
 }
 
 fun main() {

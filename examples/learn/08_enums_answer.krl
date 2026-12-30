@@ -10,7 +10,6 @@ fun mood(d: Day) -> string {
         Day.Fri => return "almost"
         Day.Sun => return "rest"
     }
-    return "start"
 }
 
 fun main() {

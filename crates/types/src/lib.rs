@@ -14,8 +14,8 @@
 //! The checker never panics; all problems are reported as `Diagnostic` with span and hint.
 
 use parser::{
-    AnnValue, Annotation, BinOp, EnumDef, Expr, ExprKind, Function, MatchPattern, Program, Span,
-    Stmt, StmtKind, StructDef, TypeName, UnaryOp,
+    AnnValue, Annotation, BinOp, EnumDef, Expr, ExprKind, Function, MatchArm, MatchPattern,
+    Program, Span, Stmt, StmtKind, StructDef, TypeName, UnaryOp,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -341,7 +341,53 @@ impl Checker {
         None
     }
 
-    fn block_always_returns(stmts: &[Stmt]) -> bool {
+    fn match_is_exhaustive(&self, arms: &[MatchArm]) -> bool {
+        if arms
+            .iter()
+            .any(|a| matches!(a.pattern, MatchPattern::Wildcard))
+        {
+            return true;
+        }
+        let mut enum_name: Option<&str> = None;
+        let mut enum_variants = HashSet::new();
+        let mut saw_true = false;
+        let mut saw_false = false;
+        let mut saw_other = false;
+        for arm in arms {
+            match &arm.pattern {
+                MatchPattern::EnumVariant {
+                    enum_name: en,
+                    variant,
+                } => match enum_name {
+                    None => {
+                        enum_name = Some(en.as_str());
+                        enum_variants.insert(variant.as_str());
+                    }
+                    Some(prev) if prev == en.as_str() => {
+                        enum_variants.insert(variant.as_str());
+                    }
+                    Some(_) => {
+                        saw_other = true;
+                    }
+                },
+                MatchPattern::Bool(true) => saw_true = true,
+                MatchPattern::Bool(false) => saw_false = true,
+                _ => saw_other = true,
+            }
+        }
+        if saw_other {
+            return false;
+        }
+        if let Some(en) = enum_name {
+            return self
+                .enums
+                .get(en)
+                .is_some_and(|all| all.iter().all(|v| enum_variants.contains(v.as_str())));
+        }
+        saw_true && saw_false
+    }
+
+    fn block_always_returns(&self, stmts: &[Stmt]) -> bool {
         for s in stmts {
             match &s.kind {
                 StmtKind::Return { .. } | StmtKind::Fail { .. } => return true,
@@ -349,14 +395,12 @@ impl Checker {
                     then,
                     else_branch: Some(else_stmts),
                     ..
-                } if Self::block_always_returns(then) && Self::block_always_returns(else_stmts) => {
+                } if self.block_always_returns(then) && self.block_always_returns(else_stmts) => {
                     return true;
                 }
                 StmtKind::Match { arms, .. }
-                    if arms
-                        .iter()
-                        .any(|a| matches!(a.pattern, MatchPattern::Wildcard))
-                        && arms.iter().all(|a| Self::block_always_returns(&a.body)) =>
+                    if self.match_is_exhaustive(arms)
+                        && arms.iter().all(|a| self.block_always_returns(&a.body)) =>
                 {
                     return true;
                 }
@@ -366,7 +410,7 @@ impl Checker {
         false
     }
 
-    fn block_always_exits(stmts: &[Stmt]) -> bool {
+    fn block_always_exits(&self, stmts: &[Stmt]) -> bool {
         for s in stmts {
             match &s.kind {
                 StmtKind::Return { .. }
@@ -377,14 +421,12 @@ impl Checker {
                     then,
                     else_branch: Some(else_stmts),
                     ..
-                } if Self::block_always_exits(then) && Self::block_always_exits(else_stmts) => {
+                } if self.block_always_exits(then) && self.block_always_exits(else_stmts) => {
                     return true;
                 }
                 StmtKind::Match { arms, .. }
-                    if arms
-                        .iter()
-                        .any(|a| matches!(a.pattern, MatchPattern::Wildcard))
-                        && arms.iter().all(|a| Self::block_always_exits(&a.body)) =>
+                    if self.match_is_exhaustive(arms)
+                        && arms.iter().all(|a| self.block_always_exits(&a.body)) =>
                 {
                     return true;
                 }
@@ -632,7 +674,7 @@ impl Checker {
         self.cur_fn_declared = declared.clone();
         self.check_block(&f.body, &mut ctx)?;
         if let Some(ret_ty) = declared {
-            if ret_ty != Type::None && !Self::block_always_returns(&f.body) {
+            if ret_ty != Type::None && !self.block_always_returns(&f.body) {
                 return Err(diag(
                     f.name_span,
                     format!(
@@ -3096,7 +3138,7 @@ impl Checker {
                     }
                 }
                 self.pop_scope();
-                if *ok_ty != Type::None && !Self::block_always_exits(body) {
+                if *ok_ty != Type::None && !self.block_always_exits(body) {
                     return Err(diag(
                         e.span,
                         "'catch' block must exit with return, fail, break, or continue",
