@@ -7,7 +7,6 @@
 //! `release(0)` are no-ops). Nested objects are released **iteratively**
 //! using an explicit work stack, never recursion.
 
-#[cfg(test)]
 mod sharded;
 
 use std::cell::RefCell;
@@ -34,6 +33,7 @@ impl ValKind {
     }
 }
 
+#[derive(Clone)]
 struct StructMeta {
     name: String,
     field_names: Vec<String>,
@@ -233,6 +233,7 @@ fn path_allowed_by_prefix(path: &str, prefix: &str) -> bool {
     raw_p.iter().zip(raw_pre.iter()).all(|(a, b)| a == b)
 }
 
+#[allow(dead_code)]
 struct Store {
     /// 1-indexed slab: slot `0` is permanently `None` (reserved as null/empty handle).
     objects: Vec<Option<Entry>>,
@@ -244,6 +245,7 @@ struct Store {
     perms: Vec<PermFrame>,
 }
 
+#[allow(dead_code)]
 impl Store {
     fn new() -> Self {
         Self {
@@ -1120,11 +1122,11 @@ struct ThreadEntry {
 
 type ThreadTable = (i64, HashMap<i64, ThreadEntry>);
 
-static GLOBAL_STORE: OnceLock<Mutex<Store>> = OnceLock::new();
+static GLOBAL_STORE: OnceLock<sharded::ShardedStore> = OnceLock::new();
 static THREAD_TABLE: OnceLock<Mutex<ThreadTable>> = OnceLock::new();
 
-fn global_store() -> &'static Mutex<Store> {
-    GLOBAL_STORE.get_or_init(|| Mutex::new(Store::new()))
+fn global_store() -> &'static sharded::ShardedStore {
+    GLOBAL_STORE.get_or_init(sharded::ShardedStore::new)
 }
 
 fn thread_table() -> &'static Mutex<ThreadTable> {
@@ -1466,9 +1468,8 @@ pub extern "C" fn krell_rt_call_exit() {
 }
 
 #[inline]
-fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
-    let mut guard = global_store().lock().unwrap_or_else(|e| e.into_inner());
-    f(&mut guard)
+fn with_store<T>(f: impl FnOnce(&sharded::ShardedStore) -> T) -> T {
+    f(global_store())
 }
 
 type DoneSignal = std::sync::Arc<(Mutex<bool>, std::sync::Condvar)>;
@@ -1722,7 +1723,7 @@ pub extern "C" fn krell_rt_release(h: i64) {
 
 #[no_mangle]
 pub extern "C" fn krell_rt_live_count() -> i64 {
-    with_store(|s| s.live_count() as i64)
+    with_store(|s| s.live_count())
 }
 
 /// Reclaim unreachable reference cycles and return the number of objects freed.
@@ -1749,7 +1750,7 @@ pub extern "C" fn krell_rt_args() -> i64 {
     })
 }
 
-fn push_csv_row(s: &mut Store, row: Vec<String>, row_handles: &mut Vec<i64>) {
+fn push_csv_row(s: &sharded::ShardedStore, row: Vec<String>, row_handles: &mut Vec<i64>) {
     let col_handles: Vec<i64> = row.into_iter().map(|c| s.insert(HeapObj::Str(c))).collect();
     let rh = s.insert(HeapObj::Array {
         elem_kind: ValKind::Heap,
@@ -1763,7 +1764,7 @@ fn push_csv_row(s: &mut Store, row: Vec<String>, row_handles: &mut Vec<i64>) {
 #[no_mangle]
 pub extern "C" fn krell_rt_csv_parse(text_h: i64) -> i64 {
     let text = with_store(|s| {
-        let t = s.get_str_ref(text_h).unwrap_or("").to_string();
+        let t = s.get_str(text_h).unwrap_or_default();
         s.release(text_h);
         t
     });
@@ -2183,8 +2184,8 @@ fn rx_replace_all(pattern: &str, text: &str, replacement: &str) -> String {
 #[no_mangle]
 pub extern "C" fn krell_rt_regex_match(pat_h: i64, text_h: i64) -> i64 {
     let (pat, text) = with_store(|s| {
-        let p = s.get_str_ref(pat_h).unwrap_or("").to_string();
-        let t = s.get_str_ref(text_h).unwrap_or("").to_string();
+        let p = s.get_str(pat_h).unwrap_or_default();
+        let t = s.get_str(text_h).unwrap_or_default();
         s.release(pat_h);
         s.release(text_h);
         (p, t)
@@ -2200,9 +2201,9 @@ pub extern "C" fn krell_rt_regex_match(pat_h: i64, text_h: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_regex_replace(pat_h: i64, text_h: i64, repl_h: i64) -> i64 {
     let (pat, text, repl) = with_store(|s| {
-        let p = s.get_str_ref(pat_h).unwrap_or("").to_string();
-        let t = s.get_str_ref(text_h).unwrap_or("").to_string();
-        let r = s.get_str_ref(repl_h).unwrap_or("").to_string();
+        let p = s.get_str(pat_h).unwrap_or_default();
+        let t = s.get_str(text_h).unwrap_or_default();
+        let r = s.get_str(repl_h).unwrap_or_default();
         s.release(pat_h);
         s.release(text_h);
         s.release(repl_h);
@@ -2219,7 +2220,7 @@ pub extern "C" fn krell_rt_regex_replace(pat_h: i64, text_h: i64, repl_h: i64) -
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_env(name_h: i64, err_out: *mut i64) -> i64 {
     let name = with_store(|s| {
-        let n = s.get_str_ref(name_h).unwrap_or("").to_string();
+        let n = s.get_str(name_h).unwrap_or_default();
         s.release(name_h);
         n
     });
@@ -2268,7 +2269,7 @@ pub extern "C" fn krell_rt_sleep(ms: i64) {
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_list_dir(path_h: i64, err_out: *mut i64) -> i64 {
     let (path, denied) = with_store(|s| {
-        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let p = s.get_str(path_h).unwrap_or_default();
         let d = s.check_fs_perm(&p, false).err();
         s.release(path_h);
         (p, d)
@@ -2322,7 +2323,7 @@ pub unsafe extern "C" fn krell_rt_list_dir(path_h: i64, err_out: *mut i64) -> i6
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_make_dir(path_h: i64, err_out: *mut i64) {
     let (path, denied) = with_store(|s| {
-        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let p = s.get_str(path_h).unwrap_or_default();
         let d = s.check_fs_perm(&p, true).err();
         s.release(path_h);
         (p, d)
@@ -2360,7 +2361,7 @@ pub unsafe extern "C" fn krell_rt_make_dir(path_h: i64, err_out: *mut i64) {
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_delete_file(path_h: i64, err_out: *mut i64) {
     let (path, denied) = with_store(|s| {
-        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let p = s.get_str(path_h).unwrap_or_default();
         let d = s.check_fs_perm(&p, true).err();
         s.release(path_h);
         (p, d)
@@ -2409,7 +2410,7 @@ fn http_request(method: &str, url: &str, body: Option<&str>) -> Result<String, S
         "POST" => agent
             .post(url)
             .set("Content-Type", "text/plain; charset=utf-8")
-            .send_string(body.unwrap_or("")),
+            .send_string(body.as_deref().unwrap_or("")),
         _ => agent.get(url).call(),
     };
 
@@ -2521,7 +2522,7 @@ unsafe fn set_err(err_out: *mut i64, msg: String) {
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_tcp_listen(addr_h: i64, err_out: *mut i64) -> i64 {
     let (addr, denied) = with_store(|s| {
-        let a = s.get_str_ref(addr_h).unwrap_or("").to_string();
+        let a = s.get_str(addr_h).unwrap_or_default();
         let d = s.check_net_perm(&format!("tcp://{a}")).err();
         s.release(addr_h);
         (a, d)
@@ -2619,7 +2620,7 @@ pub unsafe extern "C" fn krell_rt_tcp_read(stream_id: i64, err_out: *mut i64) ->
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_tcp_write(stream_id: i64, data_h: i64, err_out: *mut i64) {
     let data = with_store(|s| {
-        let d = s.get_str_ref(data_h).unwrap_or("").to_string();
+        let d = s.get_str(data_h).unwrap_or_default();
         s.release(data_h);
         d
     });
@@ -2664,8 +2665,8 @@ pub unsafe extern "C" fn krell_rt_http_serve(
     err_out: *mut i64,
 ) {
     let (addr, body, denied) = with_store(|s| {
-        let a = s.get_str_ref(addr_h).unwrap_or("").to_string();
-        let b = s.get_str_ref(body_h).unwrap_or("").to_string();
+        let a = s.get_str(addr_h).unwrap_or_default();
+        let b = s.get_str(body_h).unwrap_or_default();
         let d = s.check_net_perm(&format!("http://{a}")).err();
         s.release(addr_h);
         s.release(body_h);
@@ -2716,7 +2717,7 @@ pub unsafe extern "C" fn krell_rt_http_serve(
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_http_get(url_h: i64, err_out: *mut i64) -> i64 {
     let (url, denied) = with_store(|s| {
-        let u = s.get_str_ref(url_h).unwrap_or("").to_string();
+        let u = s.get_str(url_h).unwrap_or_default();
         let d = s.check_net_perm(&u).err();
         s.release(url_h);
         (u, d)
@@ -2789,8 +2790,8 @@ fn require_test_mode(name: &str) {
 #[no_mangle]
 pub extern "C" fn krell_rt_mock_fs(path_h: i64, content_h: i64) {
     let (path, content) = with_store(|s| {
-        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
-        let c = s.get_str_ref(content_h).unwrap_or("").to_string();
+        let p = s.get_str(path_h).unwrap_or_default();
+        let c = s.get_str(content_h).unwrap_or_default();
         s.release(path_h);
         s.release(content_h);
         (p, c)
@@ -2804,8 +2805,8 @@ pub extern "C" fn krell_rt_mock_fs(path_h: i64, content_h: i64) {
 #[no_mangle]
 pub extern "C" fn krell_rt_mock_http(url_h: i64, resp_h: i64) {
     let (url, resp) = with_store(|s| {
-        let u = s.get_str_ref(url_h).unwrap_or("").to_string();
-        let r = s.get_str_ref(resp_h).unwrap_or("").to_string();
+        let u = s.get_str(url_h).unwrap_or_default();
+        let r = s.get_str(resp_h).unwrap_or_default();
         s.release(url_h);
         s.release(resp_h);
         (u, r)
@@ -2988,7 +2989,7 @@ pub extern "C" fn krell_rt_prop_check_int(
     pred: extern "C" fn(i64) -> i64,
 ) -> i64 {
     let name = with_store(|s| {
-        let n = s.get_str_ref(name_h).unwrap_or("property").to_string();
+        let n = s.get_str(name_h).unwrap_or_else(|| "property".to_string());
         s.release(name_h);
         n
     });
@@ -3014,7 +3015,7 @@ pub extern "C" fn krell_rt_prop_check_int(
 #[no_mangle]
 pub extern "C" fn krell_rt_cstr_new(str_h: i64) -> i64 {
     let text = with_store(|s| {
-        let v = s.get_str_ref(str_h).unwrap_or("").to_string();
+        let v = s.get_str(str_h).unwrap_or_default();
         s.release(str_h);
         v
     });
@@ -3058,8 +3059,8 @@ pub unsafe extern "C" fn krell_rt_cstr_to_string(ptr: i64) -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_http_post(url_h: i64, body_h: i64, err_out: *mut i64) -> i64 {
     let (url, body, denied) = with_store(|s| {
-        let u = s.get_str_ref(url_h).unwrap_or("").to_string();
-        let b = s.get_str_ref(body_h).unwrap_or("").to_string();
+        let u = s.get_str(url_h).unwrap_or_default();
+        let b = s.get_str(body_h).unwrap_or_default();
         let d = s.check_net_perm(&u).err();
         s.release(url_h);
         s.release(body_h);
@@ -3222,13 +3223,21 @@ pub unsafe extern "C" fn krell_rt_new_string(ptr: i64, len: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_concat(a: i64, b: i64) -> i64 {
     with_store(|s| {
-        let sa = s.get_str_ref(a).unwrap_or("");
-        let sb = s.get_str_ref(b).unwrap_or("");
-        let mut out = String::with_capacity(sa.len() + sb.len());
-        out.push_str(sa);
-        out.push_str(sb);
+        let mut out = String::new();
+        s.with_two_entries(a, b, |ea, eb| {
+            let sa = match ea.map(|e| &e.obj) {
+                Some(HeapObj::Str(st)) => st.as_str(),
+                _ => "",
+            };
+            let sb = match eb.map(|e| &e.obj) {
+                Some(HeapObj::Str(st)) => st.as_str(),
+                _ => "",
+            };
+            out.reserve(sa.len() + sb.len());
+            out.push_str(sa);
+            out.push_str(sb);
+        });
         let id = s.insert(HeapObj::Str(out));
-        // consume inputs
         s.release(a);
         s.release(b);
         id
@@ -3238,11 +3247,18 @@ pub extern "C" fn krell_rt_concat(a: i64, b: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_str_eq(a: i64, b: i64) -> i64 {
     with_store(|s| {
-        if s.get_str_ref(a) == s.get_str_ref(b) {
-            1
-        } else {
-            0
-        }
+        let eq = s.with_two_entries(a, b, |ea, eb| {
+            let sa = match ea.map(|e| &e.obj) {
+                Some(HeapObj::Str(st)) => Some(st.as_str()),
+                _ => None,
+            };
+            let sb = match eb.map(|e| &e.obj) {
+                Some(HeapObj::Str(st)) => Some(st.as_str()),
+                _ => None,
+            };
+            sa == sb
+        });
+        i64::from(eq)
     })
 }
 
@@ -3292,14 +3308,14 @@ pub extern "C" fn krell_rt_struct_new(struct_id: i64, nfields: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_struct_init_field(h: i64, offset: i64, val: i64) {
     with_store(|s| {
-        if let Some(entry) = s.get_mut(h) {
+        s.with_entry_mut(h, |entry| {
             if let HeapObj::Struct { fields, .. } = &mut entry.obj {
                 let idx = offset.max(0) as usize;
                 if idx < fields.len() {
                     fields[idx] = val;
                 }
             }
-        }
+        });
     });
 }
 
@@ -3307,12 +3323,14 @@ pub extern "C" fn krell_rt_struct_init_field(h: i64, offset: i64, val: i64) {
 #[no_mangle]
 pub extern "C" fn krell_rt_struct_get(h: i64, offset: i64, is_heap: i64) -> i64 {
     with_store(|s| {
-        let val = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Struct { fields, .. }) => {
-                fields.get(offset.max(0) as usize).copied().unwrap_or(0)
-            }
-            _ => 0,
-        };
+        let val = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Struct { fields, .. } => {
+                    fields.get(offset.max(0) as usize).copied().unwrap_or(0)
+                }
+                _ => 0,
+            })
+            .unwrap_or(0);
         if is_heap != 0 {
             s.retain(val);
         }
@@ -3326,16 +3344,19 @@ pub extern "C" fn krell_rt_struct_get(h: i64, offset: i64, is_heap: i64) -> i64 
 #[no_mangle]
 pub extern "C" fn krell_rt_struct_set(h: i64, offset: i64, val: i64, is_heap: i64) {
     with_store(|s| {
-        let mut old = 0i64;
-        if let Some(entry) = s.get_mut(h) {
-            if let HeapObj::Struct { fields, .. } = &mut entry.obj {
-                let idx = offset.max(0) as usize;
-                if idx < fields.len() {
-                    old = fields[idx];
-                    fields[idx] = val;
+        let old = s
+            .with_entry_mut(h, |entry| {
+                if let HeapObj::Struct { fields, .. } = &mut entry.obj {
+                    let idx = offset.max(0) as usize;
+                    if idx < fields.len() {
+                        let o = fields[idx];
+                        fields[idx] = val;
+                        return o;
+                    }
                 }
-            }
-        }
+                0
+            })
+            .unwrap_or(0);
         if is_heap != 0 {
             s.release(old);
         }
@@ -3360,11 +3381,11 @@ pub extern "C" fn krell_rt_array_new(elem_kind: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_array_push_init(h: i64, val: i64) {
     with_store(|s| {
-        if let Some(entry) = s.get_mut(h) {
+        s.with_entry_mut(h, |entry| {
             if let HeapObj::Array { items, .. } = &mut entry.obj {
                 items.push(val);
             }
-        }
+        });
     });
 }
 
@@ -3372,31 +3393,19 @@ pub extern "C" fn krell_rt_array_push_init(h: i64, val: i64) {
 #[no_mangle]
 pub extern "C" fn krell_rt_array_push(h: i64, val: i64) {
     with_store(|s| {
-        let grew = if s.has_active_contracts() {
-            if let Some(entry) = s.get_mut(h) {
+        let grew = s
+            .with_entry_mut(h, |entry| {
                 if let HeapObj::Array { items, .. } = &mut entry.obj {
                     let old_cap = items.capacity();
                     items.push(val);
                     let new_cap = items.capacity();
-                    if new_cap > old_cap {
-                        (new_cap - old_cap) as u64 * 8
-                    } else {
-                        0
+                    if new_cap > old_cap && !entry.alloc_contracts.is_empty() {
+                        return (new_cap - old_cap) as u64 * 8;
                     }
-                } else {
-                    0
                 }
-            } else {
                 0
-            }
-        } else {
-            if let Some(entry) = s.get_mut(h) {
-                if let HeapObj::Array { items, .. } = &mut entry.obj {
-                    items.push(val);
-                }
-            }
-            0
-        };
+            })
+            .unwrap_or(0);
         if grew > 0 {
             s.charge_extra_for_entry(h, grew);
         }
@@ -3408,10 +3417,12 @@ pub extern "C" fn krell_rt_array_push(h: i64, val: i64) {
 #[no_mangle]
 pub extern "C" fn krell_rt_array_len(h: i64) -> i64 {
     with_store(|s| {
-        let len = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Array { items, .. }) => items.len() as i64,
-            _ => 0,
-        };
+        let len = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Array { items, .. } => items.len() as i64,
+                _ => 0,
+            })
+            .unwrap_or(0);
         s.release(h);
         len
     })
@@ -3429,10 +3440,12 @@ pub unsafe extern "C" fn krell_rt_array_pop(
     line: i64,
 ) -> i64 {
     let result = with_store(|s| {
-        let popped = match s.get_mut(h).map(|e| &mut e.obj) {
-            Some(HeapObj::Array { items, .. }) => items.pop(),
-            _ => None,
-        };
+        let popped = s
+            .with_entry_mut(h, |e| match &mut e.obj {
+                HeapObj::Array { items, .. } => items.pop(),
+                _ => None,
+            })
+            .flatten();
         s.release(h);
         popped
     });
@@ -3459,17 +3472,19 @@ pub unsafe extern "C" fn krell_rt_array_remove_at(
     line: i64,
 ) -> i64 {
     let result = with_store(|s| {
-        let res = match s.get_mut(h).map(|e| &mut e.obj) {
-            Some(HeapObj::Array { items, .. }) => {
-                let len = items.len() as i64;
-                if idx < 0 || idx >= len {
-                    Err(len)
-                } else {
-                    Ok(items.remove(idx as usize))
+        let res = s
+            .with_entry_mut(h, |e| match &mut e.obj {
+                HeapObj::Array { items, .. } => {
+                    let len = items.len() as i64;
+                    if idx < 0 || idx >= len {
+                        Err(len)
+                    } else {
+                        Ok(items.remove(idx as usize))
+                    }
                 }
-            }
-            _ => Err(0),
-        };
+                _ => Err(0),
+            })
+            .unwrap_or(Err(0));
         s.release(h);
         res
     });
@@ -3493,17 +3508,19 @@ pub unsafe extern "C" fn krell_rt_array_get(
     line: i64,
 ) -> i64 {
     let result = with_store(|s| {
-        let (len, val) = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Array { items, .. }) => {
-                let len = items.len() as i64;
-                if idx < 0 || idx >= len {
-                    (len, None)
-                } else {
-                    (len, Some(items[idx as usize]))
+        let (len, val) = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Array { items, .. } => {
+                    let len = items.len() as i64;
+                    if idx < 0 || idx >= len {
+                        (len, None)
+                    } else {
+                        (len, Some(items[idx as usize]))
+                    }
                 }
-            }
-            _ => (0, None),
-        };
+                _ => (0, None),
+            })
+            .unwrap_or((0, None));
         match val {
             Some(v) => {
                 if elem_is_heap != 0 {
@@ -3535,22 +3552,32 @@ pub unsafe extern "C" fn krell_rt_array_set(
     file_len: i64,
     line: i64,
 ) {
-    let result = with_store(|s| match s.get_mut(h).map(|e| &mut e.obj) {
-        Some(HeapObj::Array { items, .. }) => {
-            let len = items.len() as i64;
-            if idx < 0 || idx >= len {
-                Some(len)
-            } else {
-                let old = items[idx as usize];
-                items[idx as usize] = val;
+    let result = with_store(|s| {
+        let res = s
+            .with_entry_mut(h, |e| match &mut e.obj {
+                HeapObj::Array { items, .. } => {
+                    let len = items.len() as i64;
+                    if idx < 0 || idx >= len {
+                        Err(len)
+                    } else {
+                        let old = items[idx as usize];
+                        items[idx as usize] = val;
+                        Ok(old)
+                    }
+                }
+                _ => Err(0),
+            })
+            .unwrap_or(Err(0));
+        match res {
+            Ok(old) => {
                 if elem_is_heap != 0 {
                     s.release(old);
                 }
                 s.release(h);
                 None
             }
+            Err(len) => Some(len),
         }
-        _ => Some(0),
     });
     if let Some(len) = result {
         unsafe { krell_rt_panic_oob(file_ptr, file_len, line, idx, len) };
@@ -3609,27 +3636,32 @@ pub unsafe extern "C" fn krell_rt_map_get(
     err_out: *mut i64,
 ) -> i64 {
     with_store(|s| {
-        let key_kind = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Map { key_kind, .. }) => *key_kind,
-            _ => {
-                if key_is_heap != 0 {
-                    s.release(key);
-                }
-                s.release(h);
-                if !err_out.is_null() {
-                    let msg = s.insert(HeapObj::Str("key not found".to_string()));
-                    unsafe { *err_out = msg };
-                }
-                return 0;
+        let key_kind = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Map { key_kind, .. } => Some(*key_kind),
+                _ => None,
+            })
+            .flatten();
+        let Some(key_kind) = key_kind else {
+            if key_is_heap != 0 {
+                s.release(key);
             }
+            s.release(h);
+            if !err_out.is_null() {
+                let msg = s.insert(HeapObj::Str("key not found".to_string()));
+                unsafe { *err_out = msg };
+            }
+            return 0;
         };
         let mk = s.make_map_key(key_kind, key);
-        let found = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Map { entries, index, .. }) => index
-                .get(&mk)
-                .and_then(|&pos| entries.get(pos).and_then(|slot| slot.map(|e| e.1))),
-            _ => None,
-        };
+        let found = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Map { entries, index, .. } => index
+                    .get(&mk)
+                    .and_then(|&pos| entries.get(pos).and_then(|slot| slot.map(|pair| pair.1))),
+                _ => None,
+            })
+            .flatten();
         if key_is_heap != 0 {
             s.release(key);
         }
@@ -3659,89 +3691,96 @@ pub unsafe extern "C" fn krell_rt_map_get(
 #[no_mangle]
 pub extern "C" fn krell_rt_map_has(h: i64, key: i64, key_is_heap: i64) -> i64 {
     with_store(|s| {
-        let key_kind = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Map { key_kind, .. }) => *key_kind,
-            _ => {
-                if key_is_heap != 0 {
-                    s.release(key);
-                }
-                s.release(h);
-                return 0;
+        let key_kind = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Map { key_kind, .. } => Some(*key_kind),
+                _ => None,
+            })
+            .flatten();
+        let Some(key_kind) = key_kind else {
+            if key_is_heap != 0 {
+                s.release(key);
             }
+            s.release(h);
+            return 0;
         };
         let mk = s.make_map_key(key_kind, key);
-        let has = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Map { index, .. }) => index.contains_key(&mk),
-            _ => false,
-        };
+        let has = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Map { index, .. } => index.contains_key(&mk),
+                _ => false,
+            })
+            .unwrap_or(false);
         if key_is_heap != 0 {
             s.release(key);
         }
         s.release(h);
-        if has {
-            1
-        } else {
-            0
-        }
+        i64::from(has)
     })
 }
 
 #[no_mangle]
 pub extern "C" fn krell_rt_map_remove(h: i64, key: i64, key_is_heap: i64, val_is_heap: i64) -> i64 {
     with_store(|s| {
-        let key_kind = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Map { key_kind, .. }) => *key_kind,
-            _ => {
-                if key_is_heap != 0 {
-                    s.release(key);
-                }
-                s.release(h);
-                return 0;
+        let key_kind = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Map { key_kind, .. } => Some(*key_kind),
+                _ => None,
+            })
+            .flatten();
+        let Some(key_kind) = key_kind else {
+            if key_is_heap != 0 {
+                s.release(key);
             }
+            s.release(h);
+            return 0;
         };
         let mk = s.make_map_key(key_kind, key);
-        let removed = {
-            let mut need_compact = false;
-            let rem = match s.get_mut(h).map(|e| &mut e.obj) {
-                Some(HeapObj::Map {
+        let (removed, need_compact) = s
+            .with_entry_mut(h, |e| match &mut e.obj {
+                HeapObj::Map {
                     entries,
                     index,
                     live,
                     ..
-                }) => {
-                    if let Some(pos) = index.remove(&mk) {
+                } => {
+                    let mut nc = false;
+                    let rem = if let Some(pos) = index.remove(&mk) {
                         let taken = entries[pos].take();
                         if taken.is_some() {
                             *live -= 1;
                             if entries.len() > 64 && *live * 2 < entries.len() {
-                                need_compact = true;
+                                nc = true;
                             }
                         }
                         taken
                     } else {
                         None
-                    }
+                    };
+                    (rem, nc)
                 }
-                _ => None,
-            };
-            if need_compact {
-                let raw_pairs: Vec<(i64, i64)> = match s.get(h).map(|e| &e.obj) {
-                    Some(HeapObj::Map { entries, .. }) => {
-                        entries.iter().flatten().copied().collect()
-                    }
+                _ => (None, false),
+            })
+            .unwrap_or((None, false));
+        if need_compact {
+            let raw_pairs: Vec<(i64, i64)> = s
+                .with_entry(h, |e| match &e.obj {
+                    HeapObj::Map { entries, .. } => entries.iter().flatten().copied().collect(),
                     _ => Vec::new(),
-                };
-                let new_keys: Vec<(MapKey, usize)> = raw_pairs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &(k, _))| (s.make_map_key(key_kind, k), i))
-                    .collect();
-                if let Some(HeapObj::Map {
+                })
+                .unwrap_or_default();
+            let new_keys: Vec<(MapKey, usize)> = raw_pairs
+                .iter()
+                .enumerate()
+                .map(|(i, &(k, _))| (s.make_map_key(key_kind, k), i))
+                .collect();
+            s.with_entry_mut(h, |e| {
+                if let HeapObj::Map {
                     entries,
                     index,
                     live,
                     ..
-                }) = s.get_mut(h).map(|e| &mut e.obj)
+                } = &mut e.obj
                 {
                     *entries = raw_pairs.into_iter().map(Some).collect();
                     index.clear();
@@ -3750,9 +3789,8 @@ pub extern "C" fn krell_rt_map_remove(h: i64, key: i64, key_is_heap: i64, val_is
                     }
                     *live = entries.len();
                 }
-            }
-            rem
-        };
+            });
+        }
         if key_is_heap != 0 {
             s.release(key);
         }
@@ -3774,10 +3812,12 @@ pub extern "C" fn krell_rt_map_remove(h: i64, key: i64, key_is_heap: i64, val_is
 #[no_mangle]
 pub extern "C" fn krell_rt_map_len(h: i64) -> i64 {
     with_store(|s| {
-        let len = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Map { live, .. }) => *live as i64,
-            _ => 0,
-        };
+        let len = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Map { live, .. } => *live as i64,
+                _ => 0,
+            })
+            .unwrap_or(0);
         s.release(h);
         len
     })
@@ -3787,19 +3827,21 @@ pub extern "C" fn krell_rt_map_len(h: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_map_keys(h: i64) -> i64 {
     with_store(|s| {
-        let (key_kind, raw_keys) = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Map {
-                key_kind, entries, ..
-            }) => (
-                *key_kind,
-                entries
-                    .iter()
-                    .flatten()
-                    .map(|(k, _)| *k)
-                    .collect::<Vec<_>>(),
-            ),
-            _ => (ValKind::Int, Vec::new()),
-        };
+        let (key_kind, raw_keys) = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Map {
+                    key_kind, entries, ..
+                } => (
+                    *key_kind,
+                    entries
+                        .iter()
+                        .flatten()
+                        .map(|(k, _)| *k)
+                        .collect::<Vec<_>>(),
+                ),
+                _ => (ValKind::Int, Vec::new()),
+            })
+            .unwrap_or((ValKind::Int, Vec::new()));
         if key_kind == ValKind::Heap {
             for &k in &raw_keys {
                 s.retain(k);
@@ -3820,7 +3862,9 @@ pub extern "C" fn krell_rt_map_keys(h: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_panic_error(err_handle: i64) -> ! {
     with_store(|s| {
-        let msg = s.get_str_ref(err_handle).unwrap_or("unknown error");
+        let msg = s
+            .get_str(err_handle)
+            .unwrap_or_else(|| "unknown error".to_string());
         eprintln!("error: {}", msg);
     });
     krell_rt_release(err_handle);
@@ -3894,7 +3938,7 @@ pub extern "C" fn krell_rt_bool_to_str(v: i64) -> i64 {
 pub extern "C" fn krell_rt_str_len(h: i64) -> i64 {
     with_store(|s| {
         let len = s
-            .get_str_ref(h)
+            .get_str(h)
             .map(|st| st.chars().count() as i64)
             .unwrap_or(0);
         s.release(h);
@@ -3906,7 +3950,7 @@ pub extern "C" fn krell_rt_str_len(h: i64) -> i64 {
 pub extern "C" fn krell_rt_str_trim(h: i64) -> i64 {
     with_store(|s| {
         let out = s
-            .get_str_ref(h)
+            .get_str(h)
             .map(|st| st.trim().to_string())
             .unwrap_or_default();
         s.release(h);
@@ -3917,10 +3961,7 @@ pub extern "C" fn krell_rt_str_trim(h: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_str_to_upper(h: i64) -> i64 {
     with_store(|s| {
-        let out = s
-            .get_str_ref(h)
-            .map(|st| st.to_uppercase())
-            .unwrap_or_default();
+        let out = s.get_str(h).map(|st| st.to_uppercase()).unwrap_or_default();
         s.release(h);
         s.insert(HeapObj::Str(out))
     })
@@ -3929,10 +3970,7 @@ pub extern "C" fn krell_rt_str_to_upper(h: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_str_to_lower(h: i64) -> i64 {
     with_store(|s| {
-        let out = s
-            .get_str_ref(h)
-            .map(|st| st.to_lowercase())
-            .unwrap_or_default();
+        let out = s.get_str(h).map(|st| st.to_lowercase()).unwrap_or_default();
         s.release(h);
         s.insert(HeapObj::Str(out))
     })
@@ -3941,51 +3979,39 @@ pub extern "C" fn krell_rt_str_to_lower(h: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_str_contains(h: i64, sub: i64) -> i64 {
     with_store(|s| {
-        let res = match (s.get_str_ref(h), s.get_str_ref(sub)) {
-            (Some(a), Some(b)) => a.contains(b),
+        let res = match (s.get_str(h), s.get_str(sub)) {
+            (Some(a), Some(b)) => a.contains(&b),
             _ => false,
         };
         s.release(h);
         s.release(sub);
-        if res {
-            1
-        } else {
-            0
-        }
+        i64::from(res)
     })
 }
 
 #[no_mangle]
 pub extern "C" fn krell_rt_str_starts_with(h: i64, prefix: i64) -> i64 {
     with_store(|s| {
-        let res = match (s.get_str_ref(h), s.get_str_ref(prefix)) {
-            (Some(a), Some(b)) => a.starts_with(b),
+        let res = match (s.get_str(h), s.get_str(prefix)) {
+            (Some(a), Some(b)) => a.starts_with(&b),
             _ => false,
         };
         s.release(h);
         s.release(prefix);
-        if res {
-            1
-        } else {
-            0
-        }
+        i64::from(res)
     })
 }
 
 #[no_mangle]
 pub extern "C" fn krell_rt_str_ends_with(h: i64, suffix: i64) -> i64 {
     with_store(|s| {
-        let res = match (s.get_str_ref(h), s.get_str_ref(suffix)) {
-            (Some(a), Some(b)) => a.ends_with(b),
+        let res = match (s.get_str(h), s.get_str(suffix)) {
+            (Some(a), Some(b)) => a.ends_with(&b),
             _ => false,
         };
         s.release(h);
         s.release(suffix);
-        if res {
-            1
-        } else {
-            0
-        }
+        i64::from(res)
     })
 }
 
@@ -4003,7 +4029,7 @@ pub unsafe extern "C" fn krell_rt_str_substr(
     line: i64,
 ) -> i64 {
     let result = with_store(|s| {
-        let text = s.get_str_ref(h).unwrap_or("");
+        let text = s.get_str(h).unwrap_or_default();
         let total = text.chars().count() as i64;
         let out = if start < 0 || count < 0 {
             Err((total, "start and count must be non-negative"))
@@ -4041,8 +4067,8 @@ pub unsafe extern "C" fn krell_rt_str_substr(
 #[no_mangle]
 pub extern "C" fn krell_rt_str_replace(h: i64, from: i64, to: i64) -> i64 {
     with_store(|s| {
-        let out = match (s.get_str_ref(h), s.get_str_ref(from), s.get_str_ref(to)) {
-            (Some(a), Some(f), Some(t)) => a.replace(f, t),
+        let out = match (s.get_str(h), s.get_str(from), s.get_str(to)) {
+            (Some(a), Some(f), Some(t)) => a.replace(&f, &t),
             _ => String::new(),
         };
         s.release(h);
@@ -4059,7 +4085,7 @@ pub extern "C" fn krell_rt_str_replace(h: i64, from: i64, to: i64) -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_str_split(h: i64, sep: i64, err_out: *mut i64) -> i64 {
     with_store(|s| {
-        let sep_empty = s.get_str_ref(sep).map(|st| st.is_empty()).unwrap_or(true);
+        let sep_empty = s.get_str(sep).map(|st| st.is_empty()).unwrap_or(true);
         if sep_empty {
             s.release(h);
             s.release(sep);
@@ -4069,8 +4095,8 @@ pub unsafe extern "C" fn krell_rt_str_split(h: i64, sep: i64, err_out: *mut i64)
             }
             return 0;
         }
-        let parts: Vec<String> = match (s.get_str_ref(h), s.get_str_ref(sep)) {
-            (Some(a), Some(b)) => a.split(b).map(|p| p.to_string()).collect(),
+        let parts: Vec<String> = match (s.get_str(h), s.get_str(sep)) {
+            (Some(a), Some(b)) => a.split(&b).map(|p| p.to_string()).collect(),
             _ => Vec::new(),
         };
         s.release(h);
@@ -4095,7 +4121,7 @@ pub unsafe extern "C" fn krell_rt_str_split(h: i64, sep: i64, err_out: *mut i64)
 pub unsafe extern "C" fn krell_rt_str_parse_int(h: i64, err_out: *mut i64) -> i64 {
     with_store(|s| {
         let parsed = s
-            .get_str_ref(h)
+            .get_str(h)
             .ok_or_else(|| "invalid integer string".to_string())
             .and_then(|st| {
                 st.trim()
@@ -4127,7 +4153,7 @@ pub unsafe extern "C" fn krell_rt_str_parse_int(h: i64, err_out: *mut i64) -> i6
 pub unsafe extern "C" fn krell_rt_str_parse_float(h: i64, err_out: *mut i64) -> f64 {
     with_store(|s| {
         let parsed = s
-            .get_str_ref(h)
+            .get_str(h)
             .ok_or_else(|| "invalid float string".to_string())
             .and_then(|st| {
                 st.trim()
@@ -4249,7 +4275,7 @@ pub unsafe extern "C" fn krell_rt_float_to_int(v: f64, err_out: *mut i64) -> i64
 #[no_mangle]
 pub extern "C" fn krell_rt_file_exists(path_h: i64) -> i64 {
     let (path, denied) = with_store(|s| {
-        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let p = s.get_str(path_h).unwrap_or_default();
         let d = s.check_fs_perm(&p, false).err();
         s.release(path_h);
         (p, d)
@@ -4280,7 +4306,7 @@ pub extern "C" fn krell_rt_file_exists(path_h: i64) -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_read_file(path_h: i64, err_out: *mut i64) -> i64 {
     let (path, denied) = with_store(|s| {
-        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let p = s.get_str(path_h).unwrap_or_default();
         let d = s.check_fs_perm(&p, false).err();
         s.release(path_h);
         (p, d)
@@ -4330,8 +4356,8 @@ pub unsafe extern "C" fn krell_rt_read_file(path_h: i64, err_out: *mut i64) -> i
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_write_file(path_h: i64, content_h: i64, err_out: *mut i64) {
     let (path, content, denied) = with_store(|s| {
-        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
-        let c = s.get_str_ref(content_h).unwrap_or("").to_string();
+        let p = s.get_str(path_h).unwrap_or_default();
+        let c = s.get_str(content_h).unwrap_or_default();
         let d = s.check_fs_perm(&p, true).err();
         s.release(path_h);
         s.release(content_h);
@@ -4377,8 +4403,8 @@ pub unsafe extern "C" fn krell_rt_write_file(path_h: i64, content_h: i64, err_ou
 pub unsafe extern "C" fn krell_rt_append_file(path_h: i64, content_h: i64, err_out: *mut i64) {
     use std::io::Write;
     let (path, content, denied) = with_store(|s| {
-        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
-        let c = s.get_str_ref(content_h).unwrap_or("").to_string();
+        let p = s.get_str(path_h).unwrap_or_default();
+        let c = s.get_str(content_h).unwrap_or_default();
         let d = s.check_fs_perm(&p, true).err();
         s.release(path_h);
         s.release(content_h);
@@ -4429,7 +4455,7 @@ pub unsafe extern "C" fn krell_rt_append_file(path_h: i64, content_h: i64, err_o
 pub unsafe extern "C" fn krell_rt_input_line(prompt_h: i64, err_out: *mut i64) -> i64 {
     use std::io::Write;
     let prompt = with_store(|s| {
-        let p = s.get_str_ref(prompt_h).unwrap_or("").to_string();
+        let p = s.get_str(prompt_h).unwrap_or_default();
         s.release(prompt_h);
         p
     });
@@ -4523,7 +4549,7 @@ pub extern "C" fn krell_rt_json_array() -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_json_from_str(h: i64) -> i64 {
     with_store(|s| {
-        let st = s.get_str_ref(h).unwrap_or("").to_string();
+        let st = s.get_str(h).unwrap_or_default();
         s.release(h);
         s.insert(HeapObj::Json(serde_json::Value::String(st)))
     })
@@ -4550,10 +4576,12 @@ pub extern "C" fn krell_rt_json_from_bool(v: i64) -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_json_stringify(h: i64) -> i64 {
     with_store(|s| {
-        let out = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Json(v)) => v.to_string(),
-            _ => "null".to_string(),
-        };
+        let out = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Json(v) => v.to_string(),
+                _ => "null".to_string(),
+            })
+            .unwrap_or_else(|| "null".to_string());
         s.release(h);
         s.insert(HeapObj::Str(out))
     })
@@ -4564,7 +4592,7 @@ pub extern "C" fn krell_rt_json_stringify(h: i64) -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_json_parse(h: i64, err_out: *mut i64) -> i64 {
     let text = with_store(|s| {
-        let t = s.get_str_ref(h).unwrap_or("").to_string();
+        let t = s.get_str(h).unwrap_or_default();
         s.release(h);
         t
     });
@@ -4592,15 +4620,17 @@ pub unsafe extern "C" fn krell_rt_json_parse(h: i64, err_out: *mut i64) -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_json_get(h: i64, key_h: i64, err_out: *mut i64) -> i64 {
     let res = with_store(|s| {
-        let key = s.get_str_ref(key_h).unwrap_or("").to_string();
-        let out = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Json(serde_json::Value::Object(map))) => match map.get(&key) {
-                Some(v) => Ok(v.clone()),
-                None => Err(format!("JSON key '{key}' not found")),
-            },
-            Some(HeapObj::Json(_)) => Err("JSON value is not an object".to_string()),
-            _ => Err("invalid JSON handle".to_string()),
-        };
+        let key = s.get_str(key_h).unwrap_or_default();
+        let out = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Json(serde_json::Value::Object(map)) => match map.get(&key) {
+                    Some(v) => Ok(v.clone()),
+                    None => Err(format!("JSON key '{key}' not found")),
+                },
+                HeapObj::Json(_) => Err("JSON value is not an object".to_string()),
+                _ => Err("invalid JSON handle".to_string()),
+            })
+            .unwrap_or_else(|| Err("invalid JSON handle".to_string()));
         s.release(key_h);
         s.release(h);
         out
@@ -4622,20 +4652,22 @@ pub unsafe extern "C" fn krell_rt_json_get(h: i64, key_h: i64, err_out: *mut i64
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_json_at(h: i64, idx: i64, err_out: *mut i64) -> i64 {
     let res = with_store(|s| {
-        let out = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Json(serde_json::Value::Array(items))) => {
-                if idx < 0 || idx >= items.len() as i64 {
-                    Err(format!(
-                        "JSON index {idx} out of bounds for array of length {}",
-                        items.len()
-                    ))
-                } else {
-                    Ok(items[idx as usize].clone())
+        let out = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Json(serde_json::Value::Array(items)) => {
+                    if idx < 0 || idx >= items.len() as i64 {
+                        Err(format!(
+                            "JSON index {idx} out of bounds for array of length {}",
+                            items.len()
+                        ))
+                    } else {
+                        Ok(items[idx as usize].clone())
+                    }
                 }
-            }
-            Some(HeapObj::Json(_)) => Err("JSON value is not an array".to_string()),
-            _ => Err("invalid JSON handle".to_string()),
-        };
+                HeapObj::Json(_) => Err("JSON value is not an array".to_string()),
+                _ => Err("invalid JSON handle".to_string()),
+            })
+            .unwrap_or_else(|| Err("invalid JSON handle".to_string()));
         s.release(h);
         out
     });
@@ -4656,11 +4688,13 @@ pub unsafe extern "C" fn krell_rt_json_at(h: i64, idx: i64, err_out: *mut i64) -
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_json_as_string(h: i64, err_out: *mut i64) -> i64 {
     let res = with_store(|s| {
-        let out = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Json(serde_json::Value::String(st))) => Ok(st.clone()),
-            Some(HeapObj::Json(_)) => Err("JSON value is not a string".to_string()),
-            _ => Err("invalid JSON handle".to_string()),
-        };
+        let out = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Json(serde_json::Value::String(st)) => Ok(st.clone()),
+                HeapObj::Json(_) => Err("JSON value is not a string".to_string()),
+                _ => Err("invalid JSON handle".to_string()),
+            })
+            .unwrap_or_else(|| Err("invalid JSON handle".to_string()));
         s.release(h);
         out
     });
@@ -4681,13 +4715,15 @@ pub unsafe extern "C" fn krell_rt_json_as_string(h: i64, err_out: *mut i64) -> i
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_json_as_int(h: i64, err_out: *mut i64) -> i64 {
     let res = with_store(|s| {
-        let out = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Json(serde_json::Value::Number(n))) => n
-                .as_i64()
-                .ok_or_else(|| "JSON number is not an int".to_string()),
-            Some(HeapObj::Json(_)) => Err("JSON value is not an int".to_string()),
-            _ => Err("invalid JSON handle".to_string()),
-        };
+        let out = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Json(serde_json::Value::Number(n)) => n
+                    .as_i64()
+                    .ok_or_else(|| "JSON number is not an int".to_string()),
+                HeapObj::Json(_) => Err("JSON value is not an int".to_string()),
+                _ => Err("invalid JSON handle".to_string()),
+            })
+            .unwrap_or_else(|| Err("invalid JSON handle".to_string()));
         s.release(h);
         out
     });
@@ -4708,13 +4744,15 @@ pub unsafe extern "C" fn krell_rt_json_as_int(h: i64, err_out: *mut i64) -> i64 
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_json_as_float(h: i64, err_out: *mut i64) -> f64 {
     let res = with_store(|s| {
-        let out = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Json(serde_json::Value::Number(n))) => n
-                .as_f64()
-                .ok_or_else(|| "JSON number is not a float".to_string()),
-            Some(HeapObj::Json(_)) => Err("JSON value is not a float".to_string()),
-            _ => Err("invalid JSON handle".to_string()),
-        };
+        let out = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Json(serde_json::Value::Number(n)) => n
+                    .as_f64()
+                    .ok_or_else(|| "JSON number is not a float".to_string()),
+                HeapObj::Json(_) => Err("JSON value is not a float".to_string()),
+                _ => Err("invalid JSON handle".to_string()),
+            })
+            .unwrap_or_else(|| Err("invalid JSON handle".to_string()));
         s.release(h);
         out
     });
@@ -4735,22 +4773,20 @@ pub unsafe extern "C" fn krell_rt_json_as_float(h: i64, err_out: *mut i64) -> f6
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_json_as_bool(h: i64, err_out: *mut i64) -> i64 {
     let res = with_store(|s| {
-        let out = match s.get(h).map(|e| &e.obj) {
-            Some(HeapObj::Json(serde_json::Value::Bool(b))) => Ok(*b),
-            Some(HeapObj::Json(_)) => Err("JSON value is not a bool".to_string()),
-            _ => Err("invalid JSON handle".to_string()),
-        };
+        let out = s
+            .with_entry(h, |e| match &e.obj {
+                HeapObj::Json(serde_json::Value::Bool(b)) => Ok(*b),
+                HeapObj::Json(_) => Err("JSON value is not a bool".to_string()),
+                _ => Err("invalid JSON handle".to_string()),
+            })
+            .unwrap_or_else(|| Err("invalid JSON handle".to_string()));
         s.release(h);
         out
     });
     match res {
         Ok(b) => {
             clear_err(err_out);
-            if b {
-                1
-            } else {
-                0
-            }
+            i64::from(b)
         }
         Err(msg) => {
             write_err(err_out, msg);
@@ -4766,39 +4802,36 @@ pub unsafe extern "C" fn krell_rt_json_as_bool(h: i64, err_out: *mut i64) -> i64
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_json_set(obj_h: i64, key_h: i64, val_h: i64, err_out: *mut i64) {
     let err = with_store(|s| {
-        let key = s.get_str_ref(key_h).unwrap_or("").to_string();
-        let val_clone = match s.get(val_h).map(|e| &e.obj) {
-            Some(HeapObj::Json(v)) => Ok(v.clone()),
-            _ => Err("invalid JSON value handle".to_string()),
-        };
+        let key = s.get_str(key_h).unwrap_or_default();
+        let val_clone = s
+            .with_entry(val_h, |e| match &e.obj {
+                HeapObj::Json(v) => Ok(v.clone()),
+                _ => Err("invalid JSON value handle".to_string()),
+            })
+            .unwrap_or_else(|| Err("invalid JSON value handle".to_string()));
         let out = match val_clone {
-            Ok(vc) => match s.get_mut(obj_h).map(|e| &mut e.obj) {
-                Some(HeapObj::Json(serde_json::Value::Object(map))) => {
-                    let prev = map.insert(key.clone(), vc);
-                    let cur_depth = match s.get(obj_h).map(|e| &e.obj) {
-                        Some(HeapObj::Json(root)) => json_depth(root),
-                        _ => 0,
-                    };
-                    if cur_depth > MAX_JSON_DEPTH {
-                        if let Some(HeapObj::Json(serde_json::Value::Object(map))) =
-                            s.get_mut(obj_h).map(|e| &mut e.obj)
-                        {
+            Ok(vc) => s
+                .with_entry_mut(obj_h, |e| match &mut e.obj {
+                    HeapObj::Json(serde_json::Value::Object(map)) => {
+                        let prev = map.insert(key.clone(), vc);
+                        let cur_depth = json_depth(&serde_json::Value::Object(map.clone()));
+                        if cur_depth > MAX_JSON_DEPTH {
                             if let Some(p) = prev {
                                 map.insert(key, p);
                             } else {
                                 map.remove(&key);
                             }
+                            Err(format!(
+                                "JSON nesting exceeds maximum depth of {MAX_JSON_DEPTH}"
+                            ))
+                        } else {
+                            Ok(())
                         }
-                        Err(format!(
-                            "JSON nesting exceeds maximum depth of {MAX_JSON_DEPTH}"
-                        ))
-                    } else {
-                        Ok(())
                     }
-                }
-                Some(HeapObj::Json(_)) => Err("JSON target is not an object".to_string()),
-                _ => Err("invalid JSON object handle".to_string()),
-            },
+                    HeapObj::Json(_) => Err("JSON target is not an object".to_string()),
+                    _ => Err("invalid JSON object handle".to_string()),
+                })
+                .unwrap_or_else(|| Err("invalid JSON object handle".to_string())),
             Err(m) => Err(m),
         };
         s.release(val_h);
@@ -4819,34 +4852,31 @@ pub unsafe extern "C" fn krell_rt_json_set(obj_h: i64, key_h: i64, val_h: i64, e
 #[no_mangle]
 pub unsafe extern "C" fn krell_rt_json_push(arr_h: i64, val_h: i64, err_out: *mut i64) {
     let err = with_store(|s| {
-        let val_clone = match s.get(val_h).map(|e| &e.obj) {
-            Some(HeapObj::Json(v)) => Ok(v.clone()),
-            _ => Err("invalid JSON value handle".to_string()),
-        };
+        let val_clone = s
+            .with_entry(val_h, |e| match &e.obj {
+                HeapObj::Json(v) => Ok(v.clone()),
+                _ => Err("invalid JSON value handle".to_string()),
+            })
+            .unwrap_or_else(|| Err("invalid JSON value handle".to_string()));
         let out = match val_clone {
-            Ok(vc) => match s.get_mut(arr_h).map(|e| &mut e.obj) {
-                Some(HeapObj::Json(serde_json::Value::Array(items))) => {
-                    items.push(vc);
-                    let cur_depth = match s.get(arr_h).map(|e| &e.obj) {
-                        Some(HeapObj::Json(root)) => json_depth(root),
-                        _ => 0,
-                    };
-                    if cur_depth > MAX_JSON_DEPTH {
-                        if let Some(HeapObj::Json(serde_json::Value::Array(items))) =
-                            s.get_mut(arr_h).map(|e| &mut e.obj)
-                        {
+            Ok(vc) => s
+                .with_entry_mut(arr_h, |e| match &mut e.obj {
+                    HeapObj::Json(serde_json::Value::Array(items)) => {
+                        items.push(vc);
+                        let cur_depth = json_depth(&serde_json::Value::Array(items.clone()));
+                        if cur_depth > MAX_JSON_DEPTH {
                             items.pop();
+                            Err(format!(
+                                "JSON nesting exceeds maximum depth of {MAX_JSON_DEPTH}"
+                            ))
+                        } else {
+                            Ok(())
                         }
-                        Err(format!(
-                            "JSON nesting exceeds maximum depth of {MAX_JSON_DEPTH}"
-                        ))
-                    } else {
-                        Ok(())
                     }
-                }
-                Some(HeapObj::Json(_)) => Err("JSON target is not an array".to_string()),
-                _ => Err("invalid JSON array handle".to_string()),
-            },
+                    HeapObj::Json(_) => Err("JSON target is not an array".to_string()),
+                    _ => Err("invalid JSON array handle".to_string()),
+                })
+                .unwrap_or_else(|| Err("invalid JSON array handle".to_string())),
             Err(m) => Err(m),
         };
         s.release(val_h);
@@ -4871,7 +4901,12 @@ pub extern "C" fn krell_rt_say_bool(v: i64) {
 
 #[no_mangle]
 pub extern "C" fn krell_rt_say_string(h: i64) {
-    with_store(|s| println!("{}", s.get_str_ref(h).unwrap_or("<bad string>")));
+    with_store(|s| {
+        println!(
+            "{}",
+            s.get_str(h).unwrap_or_else(|| "<bad string>".to_string())
+        )
+    });
 }
 
 #[no_mangle]
@@ -5533,7 +5568,7 @@ mod tests {
         let ch = unsafe { krell_rt_read_file(ph, &mut err_h) };
         assert_eq!(err_h, 0);
         let got = with_store(|s| {
-            let v = s.get_str_ref(ch).unwrap_or("").to_string();
+            let v = s.get_str(ch).unwrap_or_default();
             s.release(ch);
             v
         });
@@ -5553,7 +5588,7 @@ mod tests {
         let ch2 = unsafe { krell_rt_read_file(ph, &mut err_h) };
         assert_eq!(err_h, 0);
         let got2 = with_store(|s| {
-            let v = s.get_str_ref(ch2).unwrap_or("").to_string();
+            let v = s.get_str(ch2).unwrap_or_default();
             s.release(ch2);
             v
         });
@@ -5564,7 +5599,7 @@ mod tests {
         let rh = unsafe { krell_rt_http_get(uh, &mut err_h) };
         assert_eq!(err_h, 0);
         let body = with_store(|s| {
-            let v = s.get_str_ref(rh).unwrap_or("").to_string();
+            let v = s.get_str(rh).unwrap_or_default();
             s.release(rh);
             v
         });
@@ -5585,7 +5620,7 @@ mod tests {
         assert_eq!(denied_fs, 0);
         assert_ne!(err_h, 0);
         let msg = with_store(|s| {
-            let v = s.get_str_ref(err_h).unwrap_or("").to_string();
+            let v = s.get_str(err_h).unwrap_or_default();
             s.release(err_h);
             v
         });
@@ -5629,7 +5664,7 @@ mod tests {
         assert_eq!(a_f.to_bits(), b_f.to_bits());
         assert_eq!(a_b, b_b);
         with_store(|s| {
-            assert_eq!(s.get_str_ref(a_s), s.get_str_ref(b_s));
+            assert_eq!(s.get_str(a_s), s.get_str(b_s));
             s.release(a_s);
             s.release(b_s);
             s.release(a_arr);

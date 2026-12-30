@@ -137,13 +137,182 @@ impl ShardedStore {
         }
     }
 
-    /// Insert `obj` into the caller's thread-affine shard.
-    pub fn insert(&self, obj: HeapObj, active_contracts: Vec<SharedContract>) -> i64 {
+    #[inline]
+    pub fn insert(&self, obj: HeapObj) -> i64 {
+        let active = crate::THREAD_CONTRACTS.with(|cell| cell.borrow().clone());
+        self.insert_with_contracts(obj, active)
+    }
+
+    #[inline]
+    pub fn check_net_perm(&self, url: &str) -> Result<(), String> {
+        crate::THREAD_PERMS.with(|cell| {
+            let tperms = cell.borrow();
+            for frame in tperms.iter() {
+                if !frame.net {
+                    return Err(format!(
+                        "permission denied: net access to '{url}' is not allowed in '{}'",
+                        frame.func_name
+                    ));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[inline]
+    pub fn check_fs_perm(&self, path: &str, write: bool) -> Result<(), String> {
+        let kind = if write { "fs.write" } else { "fs.read" };
+        crate::THREAD_PERMS.with(|cell| {
+            let tperms = cell.borrow();
+            for frame in tperms.iter() {
+                let rule = if write {
+                    &frame.fs_write
+                } else {
+                    &frame.fs_read
+                };
+                let ok = match rule {
+                    crate::FsPermRule::Deny => false,
+                    crate::FsPermRule::AllowAll => true,
+                    crate::FsPermRule::Prefix(pre) => crate::path_allowed_by_prefix(path, pre),
+                };
+                if !ok {
+                    return Err(format!(
+                        "permission denied: {kind} on '{path}' is not allowed in '{}'",
+                        frame.func_name
+                    ));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[inline]
+    pub fn has_active_contracts(&self) -> bool {
+        crate::THREAD_CONTRACTS.with(|cell| !cell.borrow().is_empty())
+    }
+
+    pub fn make_map_key(&self, key_kind: ValKind, raw: i64) -> crate::MapKey {
+        match key_kind {
+            ValKind::Bool => crate::MapKey::Bool(raw != 0),
+            ValKind::Heap => crate::MapKey::Str(self.get_str(raw).unwrap_or_default()),
+            _ => crate::MapKey::Int(raw),
+        }
+    }
+
+    pub fn map_set_inner(&self, h: i64, key: i64, val: i64, key_is_heap: bool, val_is_heap: bool) {
+        let key_kind = self.with_entry(h, |e| match &e.obj {
+            HeapObj::Map { key_kind, .. } => Some(*key_kind),
+            _ => None,
+        });
+        let Some(Some(key_kind)) = key_kind else {
+            if key_is_heap {
+                self.release(key);
+            }
+            if val_is_heap {
+                self.release(val);
+            }
+            return;
+        };
+        let mk = self.make_map_key(key_kind, key);
+        let mut to_release_val = 0i64;
+        let mut to_release_key = 0i64;
+        self.with_entry_mut(h, |entry| {
+            if let HeapObj::Map {
+                entries,
+                index,
+                live,
+                ..
+            } = &mut entry.obj
+            {
+                if let Some(&pos) = index.get(&mk) {
+                    if let Some(pair) = entries[pos].as_mut() {
+                        to_release_val = pair.1;
+                        pair.1 = val;
+                    }
+                    to_release_key = key;
+                } else {
+                    let pos = entries.len();
+                    entries.push(Some((key, val)));
+                    index.insert(mk, pos);
+                    *live += 1;
+                }
+            }
+        });
+        if key_is_heap && to_release_key != 0 {
+            self.release(to_release_key);
+        }
+        if val_is_heap && to_release_val != 0 {
+            self.release(to_release_val);
+        }
+    }
+
+    pub fn charge_extra_for_entry(&self, id: i64, extra: u64) {
+        if extra == 0 {
+            return;
+        }
+        let contracts_opt = self.with_entry_mut(id, |entry| {
+            if entry.alloc_contracts.is_empty() {
+                None
+            } else {
+                entry.tracked_bytes = entry.tracked_bytes.saturating_add(extra);
+                Some(entry.alloc_contracts.clone())
+            }
+        });
+        if let Some(Some(contracts)) = contracts_opt {
+            if let Some(err) = Store::charge_contracts(&contracts, extra, "<runtime>", 0) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn charge_step(&self, file: &str, line: i64) -> Option<String> {
+        self.charge_step_n(1, file, line)
+    }
+
+    #[inline]
+    pub fn charge_step_n(&self, n: u64, file: &str, line: i64) -> Option<String> {
+        crate::THREAD_CONTRACTS.with(|cell| {
+            let tc = cell.borrow();
+            if tc.is_empty() {
+                return None;
+            }
+            for frame_arc in tc.iter() {
+                let mut frame = frame_arc.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(ref mut rem) = frame.steps_remaining {
+                    if *rem < n {
+                        return Some(format!(
+                            "runtime error at {file}:{line}\n  step limit exceeded in '{}' (limit: {} steps)",
+                            frame.func_name,
+                            frame.max_steps.unwrap_or(0)
+                        ));
+                    }
+                    *rem -= n;
+                    if *rem == 0 {
+                        return Some(format!(
+                            "runtime error at {file}:{line}\n  step limit exceeded in '{}' (limit: {} steps)",
+                            frame.func_name,
+                            frame.max_steps.unwrap_or(0)
+                        ));
+                    }
+                }
+            }
+            None
+        })
+    }
+
+    #[inline]
+    pub fn insert_with_contracts(
+        &self,
+        obj: HeapObj,
+        active_contracts: Vec<SharedContract>,
+    ) -> i64 {
         let shard_idx = current_thread_shard();
         self.insert_in_shard(shard_idx, obj, active_contracts)
     }
 
-    /// Insert `obj` into an explicit shard (used by cross-shard tests).
+    #[inline]
     pub fn insert_in_shard(
         &self,
         shard_idx: usize,
@@ -193,7 +362,76 @@ impl ShardedStore {
     }
 
     #[inline]
-    #[allow(dead_code)]
+    pub fn with_entry<R>(&self, id: i64, f: impl FnOnce(&Entry) -> R) -> Option<R> {
+        let (sidx, local_idx) = decode_handle(id)?;
+        let shard = self.lock_shard(sidx);
+        let entry = shard.objects.get(local_idx)?.as_ref()?;
+        Some(f(entry))
+    }
+
+    #[inline]
+    pub fn with_entry_mut<R>(&self, id: i64, f: impl FnOnce(&mut Entry) -> R) -> Option<R> {
+        let (sidx, local_idx) = decode_handle(id)?;
+        let mut shard = self.lock_shard(sidx);
+        let entry = shard.objects.get_mut(local_idx)?.as_mut()?;
+        Some(f(entry))
+    }
+
+    /// Lock the shards owning `a` and `b` in strict ascending index order
+    /// (deadlock-free) and pass their entries to `f`.
+    pub fn with_two_entries<R>(
+        &self,
+        a: i64,
+        b: i64,
+        f: impl FnOnce(Option<&Entry>, Option<&Entry>) -> R,
+    ) -> R {
+        let da = decode_handle(a);
+        let db = decode_handle(b);
+        match (da, db) {
+            (None, None) => f(None, None),
+            (Some((sa, la)), None) => {
+                let g = self.lock_shard(sa);
+                let ea = g.objects.get(la).and_then(|s| s.as_ref());
+                f(ea, None)
+            }
+            (None, Some((sb, lb))) => {
+                let g = self.lock_shard(sb);
+                let eb = g.objects.get(lb).and_then(|s| s.as_ref());
+                f(None, eb)
+            }
+            (Some((sa, la)), Some((sb, lb))) if sa == sb => {
+                let g = self.lock_shard(sa);
+                let ea = g.objects.get(la).and_then(|s| s.as_ref());
+                let eb = g.objects.get(lb).and_then(|s| s.as_ref());
+                f(ea, eb)
+            }
+            (Some((sa, la)), Some((sb, lb))) if sa < sb => {
+                let ga = self.lock_shard(sa);
+                let gb = self.lock_shard(sb);
+                let ea = ga.objects.get(la).and_then(|s| s.as_ref());
+                let eb = gb.objects.get(lb).and_then(|s| s.as_ref());
+                f(ea, eb)
+            }
+            (Some((sa, la)), Some((sb, lb))) => {
+                let gb = self.lock_shard(sb);
+                let ga = self.lock_shard(sa);
+                let ea = ga.objects.get(la).and_then(|s| s.as_ref());
+                let eb = gb.objects.get(lb).and_then(|s| s.as_ref());
+                f(ea, eb)
+            }
+        }
+    }
+
+    #[inline]
+    pub fn struct_meta(&self, struct_id: usize) -> Option<StructMeta> {
+        self.struct_metas
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(struct_id)
+            .cloned()
+    }
+
+    #[inline]
     pub fn get_str(&self, id: i64) -> Option<String> {
         let (sidx, local_idx) = decode_handle(id)?;
         let shard = self.lock_shard(sidx);
@@ -201,6 +439,214 @@ impl ShardedStore {
             HeapObj::Str(s) => Some(s.clone()),
             _ => None,
         }
+    }
+
+    /// Cycle-safe formatter matching `Store::format_heap`, locking one shard per node.
+    pub fn format_heap(&self, root_id: i64) -> String {
+        use std::collections::HashSet;
+        enum Frame {
+            Value(i64, bool),
+            Text(&'static str),
+            Owned(String),
+            Leave(i64),
+        }
+        let mut out = String::new();
+        let mut active: HashSet<i64> = HashSet::new();
+        let mut stack: Vec<Frame> = vec![Frame::Value(root_id, false)];
+        while let Some(frame) = stack.pop() {
+            match frame {
+                Frame::Text(t) => out.push_str(t),
+                Frame::Owned(t) => out.push_str(&t),
+                Frame::Leave(id) => {
+                    active.remove(&id);
+                }
+                Frame::Value(id, quote_str) => {
+                    if id == 0 {
+                        out.push_str("<empty>");
+                        continue;
+                    }
+                    let obj_snap = self.with_entry(id, |e| match &e.obj {
+                        HeapObj::Str(s) => Ok(if quote_str {
+                            format!("{s:?}")
+                        } else {
+                            s.clone()
+                        }),
+                        HeapObj::Json(v) => Ok(v.to_string()),
+                        HeapObj::Array { elem_kind, items } => Err((
+                            0u8,
+                            *elem_kind,
+                            items.clone(),
+                            0usize,
+                            Vec::<(i64, i64)>::new(),
+                        )),
+                        HeapObj::Struct { struct_id, fields } => Err((
+                            1u8,
+                            ValKind::Int,
+                            fields.clone(),
+                            *struct_id,
+                            Vec::<(i64, i64)>::new(),
+                        )),
+                        HeapObj::Map {
+                            key_kind,
+                            val_kind,
+                            entries,
+                            ..
+                        } => {
+                            let pairs: Vec<(i64, i64)> =
+                                entries.iter().flatten().copied().collect();
+                            Err((
+                                2u8,
+                                *key_kind,
+                                Vec::new(),
+                                if *val_kind == ValKind::Float {
+                                    1
+                                } else if *val_kind == ValKind::Bool {
+                                    2
+                                } else if *val_kind == ValKind::Heap {
+                                    3
+                                } else {
+                                    0
+                                },
+                                pairs,
+                            ))
+                        }
+                    });
+                    let Some(snap) = obj_snap else {
+                        out.push_str("<freed>");
+                        continue;
+                    };
+                    match snap {
+                        Ok(s) => out.push_str(&s),
+                        Err((kind, k1, items, extra, pairs)) => {
+                            if !active.insert(id) {
+                                out.push_str("<cycle>");
+                                continue;
+                            }
+                            stack.push(Frame::Leave(id));
+                            match kind {
+                                0 => {
+                                    out.push('[');
+                                    stack.push(Frame::Text("]"));
+                                    for i in (0..items.len()).rev() {
+                                        let raw = items[i];
+                                        match k1 {
+                                            ValKind::Heap => stack.push(Frame::Value(raw, true)),
+                                            ValKind::Float => stack.push(Frame::Owned(format!(
+                                                "{}",
+                                                f64::from_bits(raw as u64)
+                                            ))),
+                                            ValKind::Bool => stack.push(Frame::Text(if raw != 0 {
+                                                "true"
+                                            } else {
+                                                "false"
+                                            })),
+                                            ValKind::Int => {
+                                                stack.push(Frame::Owned(raw.to_string()))
+                                            }
+                                        }
+                                        if i > 0 {
+                                            stack.push(Frame::Text(", "));
+                                        }
+                                    }
+                                }
+                                1 => {
+                                    if let Some(meta) = self.struct_meta(extra) {
+                                        out.push_str(&meta.name);
+                                        out.push_str(" { ");
+                                        stack.push(Frame::Text(" }"));
+                                        for i in (0..items.len()).rev() {
+                                            let raw = items[i];
+                                            let fk = meta
+                                                .field_kinds
+                                                .get(i)
+                                                .copied()
+                                                .unwrap_or(ValKind::Int);
+                                            let fname = meta
+                                                .field_names
+                                                .get(i)
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            match fk {
+                                                ValKind::Heap => {
+                                                    stack.push(Frame::Value(raw, true))
+                                                }
+                                                ValKind::Float => stack.push(Frame::Owned(
+                                                    format!("{}", f64::from_bits(raw as u64)),
+                                                )),
+                                                ValKind::Bool => {
+                                                    stack.push(Frame::Text(if raw != 0 {
+                                                        "true"
+                                                    } else {
+                                                        "false"
+                                                    }))
+                                                }
+                                                ValKind::Int => {
+                                                    stack.push(Frame::Owned(raw.to_string()))
+                                                }
+                                            }
+                                            stack.push(Frame::Owned(format!("{fname}: ")));
+                                            if i > 0 {
+                                                stack.push(Frame::Text(", "));
+                                            }
+                                        }
+                                    } else {
+                                        out.push_str("<struct>");
+                                    }
+                                }
+                                _ => {
+                                    if pairs.is_empty() {
+                                        out.push_str("{}");
+                                        continue;
+                                    }
+                                    out.push('{');
+                                    stack.push(Frame::Text("}"));
+                                    let vk = match extra {
+                                        1 => ValKind::Float,
+                                        2 => ValKind::Bool,
+                                        3 => ValKind::Heap,
+                                        _ => ValKind::Int,
+                                    };
+                                    for i in (0..pairs.len()).rev() {
+                                        let (k, v) = pairs[i];
+                                        match vk {
+                                            ValKind::Heap => stack.push(Frame::Value(v, true)),
+                                            ValKind::Float => stack.push(Frame::Owned(format!(
+                                                "{}",
+                                                f64::from_bits(v as u64)
+                                            ))),
+                                            ValKind::Bool => stack.push(Frame::Text(if v != 0 {
+                                                "true"
+                                            } else {
+                                                "false"
+                                            })),
+                                            ValKind::Int => stack.push(Frame::Owned(v.to_string())),
+                                        }
+                                        stack.push(Frame::Text(": "));
+                                        match k1 {
+                                            ValKind::Heap => stack.push(Frame::Value(k, true)),
+                                            ValKind::Float => stack.push(Frame::Owned(format!(
+                                                "{}",
+                                                f64::from_bits(k as u64)
+                                            ))),
+                                            ValKind::Bool => stack.push(Frame::Text(if k != 0 {
+                                                "true"
+                                            } else {
+                                                "false"
+                                            })),
+                                            ValKind::Int => stack.push(Frame::Owned(k.to_string())),
+                                        }
+                                        if i > 0 {
+                                            stack.push(Frame::Text(", "));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Iteratively decrement refcounts and free dead objects across shards
@@ -562,7 +1008,7 @@ mod tests {
             let s = Arc::clone(&store);
             handles.push(std::thread::spawn(move || {
                 for i in 0..ops_per_thread {
-                    let h = s.insert(HeapObj::Str(format!("t{t}-{i}")), Vec::new());
+                    let h = s.insert_with_contracts(HeapObj::Str(format!("t{t}-{i}")), Vec::new());
                     s.retain(h);
                     s.release(h);
                     s.release(h);
