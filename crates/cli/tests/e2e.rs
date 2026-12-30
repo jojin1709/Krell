@@ -2314,3 +2314,22 @@ fun main() {
     assert_eq!(code, 0, "stderr: {err}");
     assert_eq!(out.replace("\r\n", "\n"), "15\ngo\nstop\n");
 }
+
+#[test]
+fn e2e_reduce_and_spawn_lambda() {
+    let src = r#"
+fun main() {
+    let nums = [1, 2, 3, 4, 5]
+    let sum = reduce(nums, 0, fun(acc: int, x: int) -> int { return acc + x })
+    say(sum)
+    let t = spawn(fun() {
+        say("from inline thread")
+    })
+    join(t)
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("15"), "stdout: {out}");
+    assert!(out.contains("from inline thread"), "stdout: {out}");
+}

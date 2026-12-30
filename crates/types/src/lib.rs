@@ -1696,6 +1696,187 @@ impl Checker {
                         ))
                     }
                 };
+                if name == "reduce" {
+                    if args.len() != 3 {
+                        return Err(diag(
+                            e.span,
+                            format!("'reduce' expects 3 arguments, found {}", args.len()),
+                            "Call it like `reduce(items, init, fun(acc: A, x: T) -> A { return ... })`.",
+                        ));
+                    }
+                    let arr_ty = self.check_expr(&args[0])?;
+                    let Type::Array(elem_ty) = arr_ty else {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'reduce' expects an array as the first argument, found {}",
+                                arr_ty.display_name()
+                            ),
+                            "Pass an array like `[1, 2, 3]`.",
+                        ));
+                    };
+                    let init_ty = self.check_expr(&args[1])?;
+                    let ret_ty = match &args[2].kind {
+                        ExprKind::Lambda { params, ret, body } => {
+                            if params.len() != 2 {
+                                return Err(diag(
+                                    args[2].span,
+                                    format!(
+                                        "callback for 'reduce' must take 2 parameters, found {}",
+                                        params.len()
+                                    ),
+                                    "Write `fun(acc: A, x: T) -> A { return ... }`.",
+                                ));
+                            }
+                            let acc_pt = self.resolve_type(&params[0].1, params[0].2)?;
+                            let elem_pt = self.resolve_type(&params[1].1, params[1].2)?;
+                            if acc_pt != init_ty {
+                                return Err(diag(
+                                    params[0].2,
+                                    format!(
+                                        "accumulator parameter has type {}, expected {}",
+                                        acc_pt.display_name(),
+                                        init_ty.display_name()
+                                    ),
+                                    "Match the initial value's type.",
+                                ));
+                            }
+                            if elem_pt != *elem_ty {
+                                return Err(diag(
+                                    params[1].2,
+                                    format!(
+                                        "element parameter has type {}, expected {}",
+                                        elem_pt.display_name(),
+                                        elem_ty.display_name()
+                                    ),
+                                    "Match the array element type.",
+                                ));
+                            }
+                            let declared_ret = match ret.as_ref() {
+                                Some(t) => self.resolve_type(t, args[2].span)?,
+                                None => {
+                                    return Err(diag(
+                                        args[2].span,
+                                        "callback for 'reduce' must declare a return type",
+                                        "Add `-> A` before `{`.",
+                                    ));
+                                }
+                            };
+                            if declared_ret != init_ty {
+                                return Err(diag(
+                                    args[2].span,
+                                    format!(
+                                        "'reduce' callback must return {}, found {}",
+                                        init_ty.display_name(),
+                                        declared_ret.display_name()
+                                    ),
+                                    "Return the same type as the initial accumulator.",
+                                ));
+                            }
+                            let saved_decl = self.cur_fn_declared.clone();
+                            let saved_fall = self.cur_fn_fallible;
+                            self.cur_fn_declared = Some(declared_ret.clone());
+                            self.cur_fn_fallible = false;
+                            self.push_scope();
+                            self.declare(
+                                params[0].0.clone(),
+                                Binding {
+                                    ty: acc_pt,
+                                    mutable: false,
+                                },
+                            );
+                            self.declare(
+                                params[1].0.clone(),
+                                Binding {
+                                    ty: elem_pt,
+                                    mutable: false,
+                                },
+                            );
+                            let mut lctx = FnCtx {
+                                declared: Some(declared_ret.clone()),
+                                inferred: None,
+                                is_fallible: false,
+                            };
+                            for st in body {
+                                if let Err(err) = self.check_stmt(st, &mut lctx) {
+                                    self.pop_scope();
+                                    self.cur_fn_declared = saved_decl;
+                                    self.cur_fn_fallible = saved_fall;
+                                    return Err(err);
+                                }
+                            }
+                            self.pop_scope();
+                            self.cur_fn_declared = saved_decl;
+                            self.cur_fn_fallible = saved_fall;
+                            if !self.block_always_returns(body) {
+                                return Err(diag(
+                                    args[2].span,
+                                    format!(
+                                        "callback for 'reduce' must return {} on all paths",
+                                        declared_ret.display_name()
+                                    ),
+                                    "Add a `return` statement on every branch.",
+                                ));
+                            }
+                            declared_ret
+                        }
+                        ExprKind::Var(fn_name) => {
+                            let f = self.funcs.get(fn_name).cloned().ok_or_else(|| {
+                                diag(
+                                    args[2].span,
+                                    format!("unknown function '{fn_name}' passed to 'reduce'"),
+                                    "Pass a defined 2-argument function or an inline `fun(acc: A, x: T) -> A { ... }`.",
+                                )
+                            })?;
+                            if f.is_fallible || f.params.len() != 2 {
+                                return Err(diag(
+                                    args[2].span,
+                                    format!("callback '{fn_name}' for 'reduce' must be non-fallible with 2 parameters"),
+                                    "Write `fun step(acc: A, x: T) -> A { ... }`.",
+                                ));
+                            }
+                            let acc_pt = self.resolve_type(&f.params[0].1, f.params[0].2)?;
+                            let elem_pt = self.resolve_type(&f.params[1].1, f.params[1].2)?;
+                            if acc_pt != init_ty || elem_pt != *elem_ty {
+                                return Err(diag(
+                                    args[2].span,
+                                    format!(
+                                        "callback '{fn_name}' expects ({}, {}), got ({}, {})",
+                                        acc_pt.display_name(),
+                                        elem_pt.display_name(),
+                                        init_ty.display_name(),
+                                        elem_ty.display_name()
+                                    ),
+                                    "Match the accumulator and array element types.",
+                                ));
+                            }
+                            let r = match f.ret.as_ref() {
+                                Some(t) => self.resolve_type(t, f.name_span)?,
+                                None => Type::None,
+                            };
+                            if r != init_ty {
+                                return Err(diag(
+                                    args[2].span,
+                                    format!(
+                                        "'reduce' callback '{fn_name}' must return {}, found {}",
+                                        init_ty.display_name(),
+                                        r.display_name()
+                                    ),
+                                    "Return the same type as the initial accumulator.",
+                                ));
+                            }
+                            r
+                        }
+                        _ => {
+                            return Err(diag(
+                                args[2].span,
+                                "'reduce' expects a function name or inline `fun(acc: A, x: T) -> A { ... }`",
+                                "Example: `reduce(xs, 0, fun(acc: int, x: int) -> int { return acc + x })`.",
+                            ));
+                        }
+                    };
+                    return Ok(ret_ty);
+                }
                 if name == "map" || name == "filter" {
                     if args.len() != 2 {
                         return Err(diag(
@@ -2257,31 +2438,69 @@ impl Checker {
                             "Call it like `let t = spawn(worker)`.",
                         ));
                     }
-                    let ExprKind::Var(fn_name) = &args[0].kind else {
-                        return Err(diag(
-                            args[0].span,
-                            "'spawn' expects a top-level function name",
-                            "Pass a zero-argument function name like `spawn(worker)`.",
-                        ));
-                    };
-                    let Some(target) = self.funcs.get(fn_name) else {
-                        return Err(diag(
-                            args[0].span,
-                            format!("unknown function '{}'", fn_name),
-                            "Define the worker function before calling `spawn`.",
-                        ));
-                    };
-                    if !target.params.is_empty() || target.is_fallible || target.ret.is_some() {
-                        return Err(diag(
-                            args[0].span,
-                            format!(
-                                "spawned function '{}' must take 0 parameters and return nothing",
-                                fn_name
-                            ),
-                            "Example: `fun worker() { say(\"hi\") }`.",
-                        ));
+                    match &args[0].kind {
+                        ExprKind::Lambda { params, ret, body } => {
+                            if !params.is_empty() || ret.is_some() {
+                                return Err(diag(
+                                    args[0].span,
+                                    "inline 'spawn' lambda must take 0 parameters and return void",
+                                    "Write `let t = spawn(fun() { ... })`.",
+                                ));
+                            }
+                            let saved_decl = self.cur_fn_declared.clone();
+                            let saved_fall = self.cur_fn_fallible;
+                            self.cur_fn_declared = None;
+                            self.cur_fn_fallible = false;
+                            self.push_scope();
+                            let mut lctx = FnCtx {
+                                declared: None,
+                                inferred: None,
+                                is_fallible: false,
+                            };
+                            for st in body {
+                                if let Err(err) = self.check_stmt(st, &mut lctx) {
+                                    self.pop_scope();
+                                    self.cur_fn_declared = saved_decl;
+                                    self.cur_fn_fallible = saved_fall;
+                                    return Err(err);
+                                }
+                            }
+                            self.pop_scope();
+                            self.cur_fn_declared = saved_decl;
+                            self.cur_fn_fallible = saved_fall;
+                            return Ok(Type::Int);
+                        }
+                        ExprKind::Var(fn_name) => {
+                            let Some(target) = self.funcs.get(fn_name) else {
+                                return Err(diag(
+                                    args[0].span,
+                                    format!("unknown function '{}'", fn_name),
+                                    "Define the worker function before calling `spawn`.",
+                                ));
+                            };
+                            if !target.params.is_empty()
+                                || target.is_fallible
+                                || target.ret.is_some()
+                            {
+                                return Err(diag(
+                                    args[0].span,
+                                    format!(
+                                        "spawned function '{}' must take 0 parameters and return nothing",
+                                        fn_name
+                                    ),
+                                    "Example: `fun worker() { say(\"hi\") }`.",
+                                ));
+                            }
+                            return Ok(Type::Int);
+                        }
+                        _ => {
+                            return Err(diag(
+                                args[0].span,
+                                "'spawn' expects a top-level function name or `fun() { ... }`",
+                                "Pass `spawn(worker)` or `spawn(fun() { ... })`.",
+                            ));
+                        }
                     }
-                    return Ok(Type::Int);
                 }
                 if name == "join" {
                     if args.len() != 1 {

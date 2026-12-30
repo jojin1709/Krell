@@ -1419,6 +1419,94 @@ impl Lowerer {
                     ExprKind::Var(n) => n.clone(),
                     _ => return Err("internal error: non-name call".to_string()),
                 };
+                if name == "reduce" && args.len() == 3 {
+                    let (_, arr_ty_opt) = self.lower_expr_expect(&args[0], None)?;
+                    let elem_ty = match &arr_ty_opt {
+                        Some(ValType::Array(inner)) => (**inner).clone(),
+                        _ => ValType::Int,
+                    };
+                    let elem_kind = elem_ty.val_kind();
+                    let arr_slot = self.fresh_slot(ValType::Array(Box::new(elem_ty.clone())));
+                    self.emit(Instr::SetVar(arr_slot));
+
+                    let (_, init_ty_opt) = self.lower_expr_expect(&args[1], None)?;
+                    let acc_ty = init_ty_opt.unwrap_or(ValType::Int);
+                    let acc_slot = self.fresh_slot(acc_ty.clone());
+                    self.emit(Instr::SetVar(acc_slot));
+
+                    let cb_name = match &args[2].kind {
+                        ExprKind::Lambda { params, ret, body } => {
+                            let id = self.lambda_counter;
+                            self.lambda_counter += 1;
+                            let lname = format!("__lambda_{id}");
+                            let rty = match ret.as_ref() {
+                                Some(t) => self.resolve_type(t)?,
+                                None => acc_ty.clone(),
+                            };
+                            self.func_ret.insert(lname.clone(), rty);
+                            self.func_fallible.insert(lname.clone(), false);
+                            self.func_param_types
+                                .insert(lname.clone(), vec![acc_ty.clone(), elem_ty.clone()]);
+                            self.pending_lambdas.push(parser::Function {
+                                name: lname.clone(),
+                                name_span: args[2].span,
+                                params: params.clone(),
+                                ret: ret.clone(),
+                                is_fallible: false,
+                                is_pub: false,
+                                annotations: Vec::new(),
+                                body: body.clone(),
+                            });
+                            lname
+                        }
+                        ExprKind::Var(fn_name) => fn_name.clone(),
+                        _ => return Err("internal error: invalid reduce callback".to_string()),
+                    };
+
+                    let len_slot = self.fresh_slot(ValType::Int);
+                    self.emit(Instr::GetVar(arr_slot));
+                    self.emit(Instr::ArrayLen);
+                    self.emit(Instr::SetVar(len_slot));
+
+                    let i_slot = self.fresh_slot(ValType::Int);
+                    self.emit(Instr::PushInt(0));
+                    self.emit(Instr::SetVar(i_slot));
+
+                    let loop_start = self.current();
+                    self.emit(Instr::GetVar(i_slot));
+                    self.emit(Instr::GetVar(len_slot));
+                    self.emit(Instr::BinOp(BinOp::Lt));
+                    let exit_jmp = self.current();
+                    self.emit(Instr::JumpIfFalse(usize::MAX));
+
+                    self.emit(Instr::GetVar(acc_slot));
+                    self.emit(Instr::GetVar(arr_slot));
+                    self.emit(Instr::GetVar(i_slot));
+                    self.emit(Instr::GetIndex { elem_kind });
+                    self.emit(Instr::Call {
+                        func: cb_name,
+                        nargs: 2,
+                    });
+                    self.emit(Instr::SetVar(acc_slot));
+
+                    self.emit(Instr::GetVar(i_slot));
+                    self.emit(Instr::PushInt(1));
+                    self.emit(Instr::BinOp(BinOp::Add));
+                    self.emit(Instr::SetVar(i_slot));
+                    if self.has_limits {
+                        self.emit(Instr::StepCheck);
+                    }
+                    self.emit(Instr::Jump(loop_start));
+                    let after_loop = self.current();
+                    self.patch(exit_jmp, after_loop);
+
+                    self.emit(Instr::ReleaseVar(arr_slot));
+                    self.emit(Instr::GetVar(acc_slot));
+                    if acc_ty.is_heap() {
+                        self.emit(Instr::ReleaseVar(acc_slot));
+                    }
+                    return Ok((None, Some(acc_ty)));
+                }
                 if (name == "map" || name == "filter") && args.len() == 2 {
                     let (_, arr_ty_opt) = self.lower_expr_expect(&args[0], None)?;
                     let elem_ty = match &arr_ty_opt {
@@ -1652,13 +1740,40 @@ impl Lowerer {
                     return Ok((None, Some(ValType::Float)));
                 }
                 if name == "spawn" && args.len() == 1 {
-                    if let ExprKind::Var(fn_name) = &args[0].kind {
-                        self.emit(Instr::Spawn {
-                            func: fn_name.clone(),
-                        });
-                        return Ok((None, Some(ValType::Int)));
+                    match &args[0].kind {
+                        ExprKind::Var(fn_name) => {
+                            self.emit(Instr::Spawn {
+                                func: fn_name.clone(),
+                            });
+                            return Ok((None, Some(ValType::Int)));
+                        }
+                        ExprKind::Lambda { params, ret, body } => {
+                            let id = self.lambda_counter;
+                            self.lambda_counter += 1;
+                            let lname = format!("__spawn_lambda_{id}");
+                            self.func_ret.insert(lname.clone(), ValType::Void);
+                            self.func_fallible.insert(lname.clone(), false);
+                            self.func_param_types.insert(lname.clone(), Vec::new());
+                            self.pending_lambdas.push(parser::Function {
+                                name: lname.clone(),
+                                name_span: args[0].span,
+                                params: params.clone(),
+                                ret: ret.clone(),
+                                is_fallible: false,
+                                is_pub: false,
+                                annotations: Vec::new(),
+                                body: body.clone(),
+                            });
+                            self.emit(Instr::Spawn { func: lname });
+                            return Ok((None, Some(ValType::Int)));
+                        }
+                        _ => {
+                            return Err(
+                                "internal error: spawn requires function identifier or lambda"
+                                    .to_string(),
+                            );
+                        }
                     }
-                    return Err("internal error: spawn requires function identifier".to_string());
                 }
                 if name == "join" && args.len() == 1 {
                     self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
