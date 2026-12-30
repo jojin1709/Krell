@@ -473,7 +473,7 @@ fn link_exe(obj_path: &Path, exe_path: &Path) -> Result<Option<PathBuf>, String>
         return Ok(Some(copied));
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(not(debug_assertions), windows))]
     {
         let root = std::env::current_exe()
             .ok()
@@ -484,15 +484,22 @@ fn link_exe(obj_path: &Path, exe_path: &Path) -> Result<Option<PathBuf>, String>
         ));
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, not(windows)))]
     {
-        let runtime = ensure_runtime_built()?;
+        let bundled_unix = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("lib").join("libkrell_runtime.a")))
+            .filter(|p| p.exists());
+        let runtime = match bundled_unix {
+            Some(p) => p,
+            None => ensure_runtime_built()?,
+        };
         link_with_rustc_dev(obj_path, exe_path, &runtime)?;
         Ok(None)
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, not(windows)))]
 fn link_with_rustc_dev(obj_path: &Path, exe_path: &Path, runtime: &Path) -> Result<(), String> {
     let _runtime_dir = runtime
         .parent()

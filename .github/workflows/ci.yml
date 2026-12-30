@@ -157,6 +157,62 @@ jobs:
             krell-windows-x86_64.zip
             krell-windows-x86_64.zip.sha256
 
+  package-unix:
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: krell-linux-x86_64
+          - os: macos-latest
+            artifact: krell-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release CLI and runtime
+        run: |
+          cargo build --release -p krell-runtime
+          cargo build --release -p krell-cli
+
+      - name: Assemble release tarball and SHA-256 checksum
+        run: |
+          mkdir -p dist/krell/lib
+          cp target/release/krell dist/krell/krell
+          chmod +x dist/krell/krell
+          cp target/release/libkrell_runtime.a dist/krell/lib/libkrell_runtime.a
+          cp -r LICENSES dist/krell/LICENSES
+          cp -r examples dist/krell/examples
+          find dist/krell/examples -type f \( -name "*.exe" -o -name "*.obj" -o -name "*.o" \) -delete
+          cp LICENSE LICENSE-MIT LICENSE-APACHE README.md CHANGELOG.md dist/krell/
+
+          tar -czf "${{ matrix.artifact }}.tar.gz" -C dist krell
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
+          else
+            shasum -a 256 "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
+          fi
+          cat "${{ matrix.artifact }}.tar.gz.sha256"
+
+          # Smoke-test the extracted tarball.
+          mkdir -p _unpack
+          tar -xzf "${{ matrix.artifact }}.tar.gz" -C _unpack
+          _unpack/krell/krell --version
+          KRELL_CHECK_LEAKS=1 _unpack/krell/krell run _unpack/krell/examples/hello.krl
+
+      - name: Upload Unix release tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.tar.gz
+            ${{ matrix.artifact }}.tar.gz.sha256
+
   test-release-zip:
     needs: package-windows
     runs-on: windows-latest
