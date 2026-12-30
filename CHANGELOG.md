@@ -8,6 +8,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.10.0] — 2026-12-30
+
+Systems interop, generics, and multi-threaded runtime scalability release adding **`extern "C"` FFI** with external library linking and opaque `ptr` handles, **monomorphized generic functions** (`fun name[T](...)`), and the production **16-shard `ShardedStore`** (**7.21× faster** under 8-thread contention).
+
+### Added
+- **Minimal C ABI FFI (`extern "C"`) (`4122a7a`):** top-level `extern "C" fun name(args...) -> T` declarations compiled via Cranelift `Linkage::Import` using the platform C calling convention (never passing Krell's hidden `err_out` pointer). Automatic temporary NUL-terminated UTF-8 C-string marshalling with immediate cleanup.
+- **External Library Linking & Opaque `ptr` Handles (`292de87`, `d45da0a`):** repeatable `--link <lib>` and `--link-path <dir>` flags on `krell build` / `krell run` / `krell test`, `[link]` (`libs` / `paths`) in `krell.toml`, clear missing-library errors across `lld-link`, GNU `ld`, MSVC `LNK1181`, and macOS `clang`/`ld`, and non-heap opaque `ptr` type disallowed in integer arithmetic.
+- **Monomorphized Generic Functions (`f7f9d39`):** `fun name[T, U](...) -> R` (including fallible `-> R !` and generic types inside `[T]` / `map[K, V]`) with call-site type inference, fixed-point nested instantiation, and conflict/arity/body diagnostics. Monomorphized in `krell-types` before IR/Cranelift codegen — zero boxing, exact `err_out` ABI, and exact RC refcounting.
+- **Production 16-Shard `ShardedStore` (`b24e072`, `5c6b93f`, `2573a15`):** replaced the single global `Mutex<Store>` with a 16-shard deadlock-free slab allocator (`h & 15`, lock-free `AtomicI64` `live_count`, iterative cross-shard `release`, ascending-order cross-shard `collect_cycles`, exact `@limit(memory)` refunds). Measured **7.21× faster** (`491.96 ms → 68.24 ms`) across 8 threads × 20k alloc/retain/release cycles.
+
+---
+
 ## [0.9.0] — 2026-12-30
 
 Reliability, concurrency, and testing release adding **`@derive(json)` for structs**, **scoped/structured concurrency** (`scope`, `race`, `join_timeout`), **test-scoped `fs`/`net` mocking** on top of `@allow`, and **deterministic property-based testing** with shrinking and `krell test --json --seed`.

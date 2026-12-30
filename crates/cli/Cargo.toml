@@ -1,6 +1,6 @@
 [package]
 name = "krell-cli"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "CLI, formatter, LSP server, and test runner for the Krell programming language."
@@ -15,9 +15,9 @@ name = "krell"
 path = "src/main.rs"
 
 [dependencies]
-lexer = { package = "krell-lexer", path = "../lexer", version = "0.9.0" }
-parser = { package = "krell-parser", path = "../parser", version = "0.9.0" }
-types = { package = "krell-types", path = "../types", version = "0.9.0" }
-ir = { package = "krell-ir", path = "../ir", version = "0.9.0" }
-codegen = { package = "krell-codegen", path = "../codegen", version = "0.9.0" }
+lexer = { package = "krell-lexer", path = "../lexer", version = "0.10.0" }
+parser = { package = "krell-parser", path = "../parser", version = "0.10.0" }
+types = { package = "krell-types", path = "../types", version = "0.10.0" }
+ir = { package = "krell-ir", path = "../ir", version = "0.10.0" }
+codegen = { package = "krell-codegen", path = "../codegen", version = "0.10.0" }
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
