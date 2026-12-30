@@ -79,6 +79,7 @@
             <option value="fib">Recursion (fib)</option>
           </select>
           <button id="run-btn" class="btn btn-primary" type="button">Run</button>
+          <button id="run-wasm-btn" class="btn btn-secondary" type="button">Run (WASM)</button>
           <button id="check-btn" class="btn btn-secondary" type="button">Check (WASM)</button>
           <button id="clear-btn" class="btn btn-secondary" type="button">Clear Output</button>
         </div>
@@ -622,6 +623,36 @@ fun main() {
       wasmCheck = instance.exports;
       return wasmCheck;
     }
+    document.getElementById('run-wasm-btn').addEventListener('click', async () => {
+      const t0 = performance.now();
+      output.classList.remove('pg-err');
+      try {
+        const exp = await loadWasm();
+        const enc = new TextEncoder().encode(editor.value);
+        const ptr = exp.krell_alloc(enc.length);
+        new Uint8Array(exp.memory.buffer, ptr, enc.length).set(enc);
+        const packed = exp.krell_run(ptr, enc.length);
+        exp.krell_dealloc(ptr, enc.length);
+        const outPtr = Number(packed >> 32n);
+        const outLen = Number(packed & 0xffffffffn);
+        const resBytes = new Uint8Array(exp.memory.buffer, outPtr, outLen);
+        const json = new TextDecoder().decode(resBytes);
+        exp.krell_dealloc(outPtr, outLen);
+        const res = JSON.parse(json);
+        if (res.ok) {
+          output.textContent = res.output || '(no output)';
+          status.textContent = `WASM ran in ${(performance.now() - t0).toFixed(1)} ms`;
+        } else {
+          output.classList.add('pg-err');
+          output.textContent = `Line ${res.line}:${res.col} — ${res.message}\nHint: ${res.hint}`;
+          status.textContent = 'Error';
+        }
+      } catch (err) {
+        output.classList.add('pg-err');
+        output.textContent = `WASM run unavailable: ${err.message}`;
+        status.textContent = 'Error';
+      }
+    });
     document.getElementById('check-btn').addEventListener('click', async () => {
       output.classList.remove('pg-err');
       try {
