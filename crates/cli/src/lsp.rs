@@ -93,7 +93,10 @@ const BUILTINS: &[(&str, &str)] = &[
         "regex_replace(pattern, text, replacement) -> string",
     ),
     ("spawn", "spawn(worker) -> int"),
-    ("join", "join(handle) -> !"),
+    ("join", "join(handle)"),
+    ("join_timeout", "join_timeout(handle, timeout_ms) -> bool !"),
+    ("scope", "scope(worker_or_lambda)"),
+    ("race", "race(worker_a, worker_b) -> int"),
     ("collect_cycles", "collect_cycles() -> int"),
 ];
 

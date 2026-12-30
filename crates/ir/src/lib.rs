@@ -219,6 +219,16 @@ pub enum Instr {
         func: String,
     },
     Join,
+    JoinTimeout {
+        err_slot: usize,
+    },
+    Scope {
+        func: String,
+    },
+    Race {
+        a: String,
+        b: String,
+    },
     Args,
     TimeMs,
     Sleep,
@@ -2210,6 +2220,76 @@ impl Lowerer {
                     self.emit(Instr::Join);
                     return Ok((None, Some(ValType::Void)));
                 }
+                if name == "scope" && args.len() == 1 {
+                    let func = match &args[0].kind {
+                        ExprKind::Var(fn_name) => fn_name.clone(),
+                        ExprKind::Lambda { params, ret, body } => {
+                            let id = self.lambda_counter;
+                            self.lambda_counter += 1;
+                            let lname = format!("__scope_lambda_{id}");
+                            self.func_ret.insert(lname.clone(), ValType::Void);
+                            self.func_fallible.insert(lname.clone(), false);
+                            self.func_param_types.insert(lname.clone(), Vec::new());
+                            self.pending_lambdas.push(parser::Function {
+                                name: lname.clone(),
+                                name_span: args[0].span,
+                                params: params.clone(),
+                                ret: ret.clone(),
+                                is_fallible: false,
+                                is_pub: false,
+                                annotations: Vec::new(),
+                                body: body.clone(),
+                            });
+                            lname
+                        }
+                        _ => {
+                            return Err(
+                                "internal error: scope requires function identifier or lambda"
+                                    .to_string(),
+                            );
+                        }
+                    };
+                    self.emit(Instr::Scope { func });
+                    return Ok((None, Some(ValType::Void)));
+                }
+                if name == "race" && args.len() == 2 {
+                    let mut names = Vec::with_capacity(2);
+                    for arg in args {
+                        let fname = match &arg.kind {
+                            ExprKind::Var(fn_name) => fn_name.clone(),
+                            ExprKind::Lambda { params, ret, body } => {
+                                let id = self.lambda_counter;
+                                self.lambda_counter += 1;
+                                let lname = format!("__race_lambda_{id}");
+                                self.func_ret.insert(lname.clone(), ValType::Void);
+                                self.func_fallible.insert(lname.clone(), false);
+                                self.func_param_types.insert(lname.clone(), Vec::new());
+                                self.pending_lambdas.push(parser::Function {
+                                    name: lname.clone(),
+                                    name_span: arg.span,
+                                    params: params.clone(),
+                                    ret: ret.clone(),
+                                    is_fallible: false,
+                                    is_pub: false,
+                                    annotations: Vec::new(),
+                                    body: body.clone(),
+                                });
+                                lname
+                            }
+                            _ => {
+                                return Err(
+                                    "internal error: race requires function identifiers or lambdas"
+                                        .to_string(),
+                                );
+                            }
+                        };
+                        names.push(fname);
+                    }
+                    let b = names.pop().unwrap_or_default();
+                    let a = names.pop().unwrap_or_default();
+                    self.emit(Instr::Race { a, b });
+                    return Ok((None, Some(ValType::Int)));
+                }
                 if name == "collect_cycles" && args.is_empty() {
                     self.emit(Instr::CollectCycles);
                     return Ok((None, Some(ValType::Int)));
@@ -2637,6 +2717,13 @@ impl Lowerer {
             let err_slot = self.fresh_slot(ValType::Int);
             self.emit(Instr::DeleteFile { err_slot });
             return Ok((err_slot, ValType::Void));
+        }
+        if name == "join_timeout" && args.len() == 2 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Int))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::JoinTimeout { err_slot });
+            return Ok((err_slot, ValType::Bool));
         }
         if name == "http_get" && args.len() == 1 {
             self.lower_expr_expect(&args[0], Some(&ValType::Str))?;

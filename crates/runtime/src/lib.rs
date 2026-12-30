@@ -1015,6 +1015,7 @@ thread_local! {
     static THREAD_PERM_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static THREAD_CONTRACTS: RefCell<Vec<SharedContract>> = const { RefCell::new(Vec::new()) };
     static THREAD_CONTRACT_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static THREAD_SCOPES: RefCell<Vec<Vec<i64>>> = const { RefCell::new(Vec::new()) };
 }
 
 static HAS_SPAWNED_THREAD: std::sync::atomic::AtomicBool =
@@ -1106,7 +1107,12 @@ fn set_active_contract_count(n: usize) {
     }
 }
 
-type ThreadTable = (i64, HashMap<i64, std::thread::JoinHandle<()>>);
+struct ThreadEntry {
+    handle: std::thread::JoinHandle<()>,
+    done: std::sync::Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+type ThreadTable = (i64, HashMap<i64, ThreadEntry>);
 
 static GLOBAL_STORE: OnceLock<Mutex<Store>> = OnceLock::new();
 static THREAD_TABLE: OnceLock<Mutex<ThreadTable>> = OnceLock::new();
@@ -1459,22 +1465,43 @@ fn with_store<T>(f: impl FnOnce(&mut Store) -> T) -> T {
     f(&mut guard)
 }
 
-/// Spawn a new OS thread running a zero-arg Krell function (`entry`).
-/// The child thread **inherits** the caller's active `@allow` permission frames
-/// (tighten-only, isolated stack so child pops never affect parent) and shares
-/// the caller's active `@limit` contracts.
-/// Returns a positive thread handle ID suitable for `krell_rt_join`.
-#[no_mangle]
-pub extern "C" fn krell_rt_spawn(entry: extern "C" fn()) -> i64 {
-    ensure_tls_call_state();
-    let addr = entry as usize;
-    let inherited_perms: Vec<PermFrame> = THREAD_PERMS.with(|cell| cell.borrow().clone());
-    let inherited_contracts: Vec<SharedContract> =
-        THREAD_CONTRACTS.with(|cell| cell.borrow().clone());
-    let handle = match std::thread::Builder::new()
+type DoneSignal = std::sync::Arc<(Mutex<bool>, std::sync::Condvar)>;
+type RaceState = std::sync::Arc<(Mutex<Option<i64>>, std::sync::Condvar)>;
+
+struct DoneGuard(DoneSignal);
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *finished = true;
+        cvar.notify_all();
+    }
+}
+
+struct ScopeGuard;
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        let ids = THREAD_SCOPES.with(|cell| cell.borrow_mut().pop().unwrap_or_default());
+        for id in ids {
+            krell_rt_join(id);
+        }
+    }
+}
+
+fn spawn_with_inherited_state(
+    addr: usize,
+    inherited_perms: Vec<PermFrame>,
+    inherited_contracts: Vec<SharedContract>,
+    done: DoneSignal,
+    race_winner: Option<(i64, RaceState)>,
+) -> std::thread::JoinHandle<()> {
+    match std::thread::Builder::new()
         .name("krell-worker".to_string())
         .stack_size(USER_STACK_SIZE)
         .spawn(move || {
+            let _done_guard = DoneGuard(done);
             let perm_floor = inherited_perms.len();
             THREAD_PERMS.with(|cell| {
                 *cell.borrow_mut() = inherited_perms;
@@ -1486,6 +1513,20 @@ pub extern "C" fn krell_rt_spawn(entry: extern "C" fn()) -> i64 {
             });
             THREAD_CONTRACT_FLOOR.with(|c| c.set(contract_floor));
             set_active_contract_count(contract_floor);
+            struct RaceGuard(Option<(i64, RaceState)>);
+            impl Drop for RaceGuard {
+                fn drop(&mut self) {
+                    if let Some((idx, state)) = self.0.take() {
+                        let (lock, cvar) = &*state;
+                        let mut winner = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if winner.is_none() {
+                            *winner = Some(idx);
+                            cvar.notify_all();
+                        }
+                    }
+                }
+            }
+            let _race_guard = RaceGuard(race_winner);
             let f: extern "C" fn() = unsafe { std::mem::transmute(addr) };
             f();
         }) {
@@ -1494,26 +1535,170 @@ pub extern "C" fn krell_rt_spawn(entry: extern "C" fn()) -> i64 {
             eprintln!("runtime error: failed to spawn thread: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+/// Spawn a new OS thread running a zero-arg Krell function (`entry`).
+/// The child thread **inherits** the caller's active `@allow` permission frames
+/// (tighten-only, isolated stack so child pops never affect parent) and shares
+/// the caller's active `@limit` contracts.
+/// Returns a positive thread handle ID suitable for `krell_rt_join` or
+/// `krell_rt_join_timeout`. When called inside `krell_rt_scope`, the handle is
+/// also registered so it cannot outlive the scope.
+#[no_mangle]
+pub extern "C" fn krell_rt_spawn(entry: extern "C" fn()) -> i64 {
+    ensure_tls_call_state();
+    let addr = entry as usize;
+    let inherited_perms: Vec<PermFrame> = THREAD_PERMS.with(|cell| cell.borrow().clone());
+    let inherited_contracts: Vec<SharedContract> =
+        THREAD_CONTRACTS.with(|cell| cell.borrow().clone());
+    let done = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let handle = spawn_with_inherited_state(
+        addr,
+        inherited_perms,
+        inherited_contracts,
+        std::sync::Arc::clone(&done),
+        None,
+    );
+    let id = {
+        let mut table = thread_table().lock().unwrap_or_else(|e| e.into_inner());
+        let id = table.0;
+        table.0 = table.0.saturating_add(1);
+        table.1.insert(id, ThreadEntry { handle, done });
+        id
     };
-    let mut table = thread_table().lock().unwrap_or_else(|e| e.into_inner());
-    let id = table.0;
-    table.0 = table.0.saturating_add(1);
-    table.1.insert(id, handle);
+    THREAD_SCOPES.with(|cell| {
+        if let Some(top) = cell.borrow_mut().last_mut() {
+            top.push(id);
+        }
+    });
     id
 }
 
 /// Wait for a spawned thread handle returned by `krell_rt_spawn` to finish.
 #[no_mangle]
 pub extern "C" fn krell_rt_join(id: i64) {
-    let handle = {
+    let entry = {
         let mut table = thread_table().lock().unwrap_or_else(|e| e.into_inner());
         table.1.remove(&id)
     };
-    if let Some(h) = handle {
-        if h.join().is_err() {
+    if let Some(e) = entry {
+        if e.handle.join().is_err() {
             eprintln!("runtime error: spawned thread panicked");
             std::process::exit(1);
         }
+    }
+}
+
+/// Run `entry` inside a structured concurrency scope.
+/// Every thread spawned via `krell_rt_spawn` directly inside `entry` is
+/// deterministically joined when `entry` returns (or unwinds), so child
+/// threads cannot outlive the scope.
+#[no_mangle]
+pub extern "C" fn krell_rt_scope(entry: extern "C" fn()) {
+    ensure_tls_call_state();
+    THREAD_SCOPES.with(|cell| cell.borrow_mut().push(Vec::new()));
+    let _guard = ScopeGuard;
+    entry();
+}
+
+/// Run `a` (index `0`) and `b` (index `1`) concurrently with inherited
+/// `@allow` and `@limit` budgets. Returns the index of whichever finishes
+/// first (`0` or `1`) after deterministically joining BOTH threads so neither
+/// can outlive the `race` call.
+#[no_mangle]
+pub extern "C" fn krell_rt_race(a: extern "C" fn(), b: extern "C" fn()) -> i64 {
+    ensure_tls_call_state();
+    let inherited_perms: Vec<PermFrame> = THREAD_PERMS.with(|cell| cell.borrow().clone());
+    let inherited_contracts: Vec<SharedContract> =
+        THREAD_CONTRACTS.with(|cell| cell.borrow().clone());
+    let state = std::sync::Arc::new((Mutex::new(None::<i64>), std::sync::Condvar::new()));
+    let done_a = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let done_b = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let ha = spawn_with_inherited_state(
+        a as usize,
+        inherited_perms.clone(),
+        inherited_contracts.clone(),
+        done_a,
+        Some((0, std::sync::Arc::clone(&state))),
+    );
+    let hb = spawn_with_inherited_state(
+        b as usize,
+        inherited_perms,
+        inherited_contracts,
+        done_b,
+        Some((1, std::sync::Arc::clone(&state))),
+    );
+    let winner = {
+        let (lock, cvar) = &*state;
+        let mut w = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while w.is_none() {
+            w = cvar.wait(w).unwrap_or_else(|e| e.into_inner());
+        }
+        w.unwrap_or(0)
+    };
+    let ra = ha.join();
+    let rb = hb.join();
+    if ra.is_err() || rb.is_err() {
+        eprintln!("runtime error: raced thread panicked");
+        std::process::exit(1);
+    }
+    winner
+}
+
+/// Wait up to `timeout_ms` milliseconds for thread `id` to finish.
+/// Returns `1` (`true`) if the thread completed (and was joined) or was
+/// already joined; returns `0` (`false`) if the timeout elapsed (the handle
+/// remains tracked for a later `join` or enclosing `scope` exit).
+/// Negative `timeout_ms` sets `*err_out` to an error string handle.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_join_timeout(id: i64, timeout_ms: i64, err_out: *mut i64) -> i64 {
+    if !err_out.is_null() {
+        *err_out = 0;
+    }
+    if timeout_ms < 0 {
+        if !err_out.is_null() {
+            let eh = with_store(|s| {
+                s.insert(HeapObj::Str(
+                    "join_timeout: timeout_ms must be >= 0".to_string(),
+                ))
+            });
+            *err_out = eh;
+        }
+        return 0;
+    }
+    let done = {
+        let table = thread_table().lock().unwrap_or_else(|e| e.into_inner());
+        table.1.get(&id).map(|e| std::sync::Arc::clone(&e.done))
+    };
+    let Some(done) = done else {
+        return 1;
+    };
+    let finished = {
+        let (lock, cvar) = &*done;
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64);
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !*guard {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let (g, _) = cvar
+                .wait_timeout(guard, deadline - now)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = g;
+        }
+        *guard
+    };
+    if finished {
+        krell_rt_join(id);
+        1
+    } else {
+        0
     }
 }
 
@@ -4878,5 +5063,82 @@ mod tests {
         });
         other.join().unwrap();
         krell_rt_limit_pop();
+    }
+
+    #[test]
+    fn scoped_concurrency_joins_races_timeouts_and_inherits_contracts() {
+        use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+
+        // 1. scope() deterministically joins all spawned children (including nested scopes).
+        static SCOPE_COUNT: AtomicI64 = AtomicI64::new(0);
+        extern "C" fn slow_inc() {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            SCOPE_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+        extern "C" fn inner_scope() {
+            let _ = krell_rt_spawn(slow_inc);
+        }
+        extern "C" fn outer_scope() {
+            let _ = krell_rt_spawn(slow_inc);
+            let _ = krell_rt_spawn(slow_inc);
+            krell_rt_scope(inner_scope);
+        }
+        SCOPE_COUNT.store(0, Ordering::SeqCst);
+        krell_rt_scope(outer_scope);
+        assert_eq!(SCOPE_COUNT.load(Ordering::SeqCst), 3);
+
+        // 2. race() returns index of the faster worker and joins both before returning.
+        static RACE_BOTH_DONE: AtomicI64 = AtomicI64::new(0);
+        extern "C" fn slow_a() {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            RACE_BOTH_DONE.fetch_add(1, Ordering::SeqCst);
+        }
+        extern "C" fn fast_b() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            RACE_BOTH_DONE.fetch_add(1, Ordering::SeqCst);
+        }
+        RACE_BOTH_DONE.store(0, Ordering::SeqCst);
+        let winner = krell_rt_race(slow_a, fast_b);
+        assert_eq!(winner, 1);
+        assert_eq!(
+            RACE_BOTH_DONE.load(Ordering::SeqCst),
+            2,
+            "race must join both workers before returning"
+        );
+
+        // 3. join_timeout() returns 0 on timeout, 1 once done, and errors on negative ms.
+        extern "C" fn sleeper() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let tid = krell_rt_spawn(sleeper);
+        let mut err_h: i64 = 0;
+        let bad = unsafe { krell_rt_join_timeout(tid, -5, &mut err_h) };
+        assert_eq!(bad, 0);
+        assert_ne!(err_h, 0);
+        krell_rt_release(err_h);
+
+        let early = unsafe { krell_rt_join_timeout(tid, 5, &mut err_h) };
+        assert_eq!(early, 0);
+        assert_eq!(err_h, 0);
+
+        let done = unsafe { krell_rt_join_timeout(tid, 500, &mut err_h) };
+        assert_eq!(done, 1);
+        assert_eq!(err_h, 0);
+
+        // 4. @allow and @limit are inherited inside scope() and race().
+        static RACE_DENIED: AtomicBool = AtomicBool::new(false);
+        extern "C" fn try_fs() {
+            if with_store(|s| s.check_fs_perm("secret.txt", false)).is_err() {
+                RACE_DENIED.store(true, Ordering::SeqCst);
+            }
+        }
+        extern "C" fn noop() {}
+        unsafe {
+            krell_rt_perm_push(b"scoped_parent".as_ptr() as i64, 13, 0, 0, 0, 0, 0, 0, 0);
+        }
+        RACE_DENIED.store(false, Ordering::SeqCst);
+        let _ = krell_rt_race(try_fs, noop);
+        krell_rt_perm_pop();
+        assert!(RACE_DENIED.load(Ordering::SeqCst));
     }
 }

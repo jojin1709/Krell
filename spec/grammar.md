@@ -794,6 +794,10 @@ fun load_report(name: string) -> string ! {
   - `regex_match(pattern, text) -> bool` and `regex_replace(pattern, text, replacement) -> string` match Unicode scalar values (`chars()`, including Malayalam), support `. ^ $ * + ? [...] \d \w \s`, collapse consecutive duplicate `*` atoms, cap compiled patterns at `512` tokens, use a memoized `(token, index)` table (capped at 2 MB), and charge `@limit(steps)` during matching and replacement.
 - **Project manifest (`krell.toml`)**: `[package]` (`name`, `version`, `entry`) and `[dependencies]` local path entries (`name = { path = "../dir" }` or `name = "../file.krl"`).
 - **`@derive(json)` on structs**: annotating a struct with `@derive(json)` generates `<Struct>__to_json(self: <Struct>) -> json !` (callable as `u.to_json()`) and `<Struct>_from_json(j: json) -> <Struct> !`. Supported field types: `int`, `float`, `bool`, `string`, `json`, and nested `@derive(json)` structs. Unsupported field types (arrays, maps, enums, or structs without `@derive(json)`) produce a compile error with a suggested fix.
+- **Scoped / structured concurrency**:
+  - `scope(worker_or_lambda)`: runs a zero-arg `fun` or inline `fun() { ... }` in a structured concurrency scope; every `spawn(...)` created directly inside the scope is deterministically joined when the scope exits (including on unwind/error).
+  - `race(a, b) -> int`: runs two zero-arg functions or inline lambdas concurrently with inherited `@allow` and `@limit` budgets, waits for the first to finish, joins both before returning so neither can outlive the call, and returns `0` or `1`.
+  - `join_timeout(handle: int, timeout_ms: int) -> bool !`: waits up to `timeout_ms` ms for a spawned thread handle; returns `true` if completed and joined, `false` if timed out (leaving the handle tracked for a later `join` or enclosing `scope` exit), and errors if `timeout_ms < 0`.
 - **Safety limits note**: `@limit` and `@allow` are runtime safety guardrails, **not** a secure sandbox against untrusted native code.
 
 

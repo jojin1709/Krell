@@ -81,6 +81,9 @@ struct RtFuncs {
     collect_cycles: FuncId,
     rt_spawn: FuncId,
     rt_join: FuncId,
+    rt_join_timeout: FuncId,
+    rt_scope: FuncId,
+    rt_race: FuncId,
     rt_args: FuncId,
     rt_time_ms: FuncId,
     rt_sleep: FuncId,
@@ -540,6 +543,14 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         collect_cycles: mk(module, "krell_rt_collect_cycles", &[], Some(i64t))?,
         rt_spawn: mk(module, "krell_rt_spawn", &[ptr], Some(i64t))?,
         rt_join: mk(module, "krell_rt_join", &[i64t], None)?,
+        rt_join_timeout: mk(
+            module,
+            "krell_rt_join_timeout",
+            &[i64t, i64t, ptr],
+            Some(i64t),
+        )?,
+        rt_scope: mk(module, "krell_rt_scope", &[ptr], None)?,
+        rt_race: mk(module, "krell_rt_race", &[ptr, ptr], Some(i64t))?,
         rt_args: mk(module, "krell_rt_args", &[], Some(i64t))?,
         rt_time_ms: mk(module, "krell_rt_time_ms", &[], Some(i64t))?,
         rt_sleep: mk(module, "krell_rt_sleep", &[i64t], None)?,
@@ -2032,6 +2043,50 @@ fn define_function(
                 let (tid, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
                 let jn = module.declare_func_in_func(rt.rt_join, builder.func);
                 builder.ins().call(jn, &[tid]);
+            }
+            Instr::JoinTimeout { err_slot } => {
+                let (timeout_ms, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (tid, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_addr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.rt_join_timeout, builder.func);
+                let call = builder.ins().call(f, &[tid, timeout_ms, err_addr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Int);
+            }
+            Instr::Scope { func } => {
+                let target_id = *func_ids
+                    .get(func)
+                    .ok_or_else(|| format!("unknown scope target function '{func}'"))?;
+                let target_fn = module.declare_func_in_func(target_id, builder.func);
+                let fn_ptr = builder.ins().func_addr(ptr_type, target_fn);
+                let sc = module.declare_func_in_func(rt.rt_scope, builder.func);
+                builder.ins().call(sc, &[fn_ptr]);
+            }
+            Instr::Race { a, b } => {
+                let a_id = *func_ids
+                    .get(a)
+                    .ok_or_else(|| format!("unknown race target function '{a}'"))?;
+                let b_id = *func_ids
+                    .get(b)
+                    .ok_or_else(|| format!("unknown race target function '{b}'"))?;
+                let a_fn = module.declare_func_in_func(a_id, builder.func);
+                let b_fn = module.declare_func_in_func(b_id, builder.func);
+                let a_ptr = builder.ins().func_addr(ptr_type, a_fn);
+                let b_ptr = builder.ins().func_addr(ptr_type, b_fn);
+                let rc = module.declare_func_in_func(rt.rt_race, builder.func);
+                let call = builder.ins().call(rc, &[a_ptr, b_ptr]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
             }
             Instr::CollectCycles => {
                 let f = module.declare_func_in_func(rt.collect_cycles, builder.func);

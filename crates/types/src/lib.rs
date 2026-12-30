@@ -2614,6 +2614,183 @@ impl Checker {
                     }
                     return Ok(Type::None);
                 }
+                if name == "join_timeout" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'join_timeout' expects 2 arguments, found {}", args.len()),
+                            "Call it like `let done = try join_timeout(t, 500)`.",
+                        ));
+                    }
+                    let th = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if th != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'join_timeout' expects a thread handle (int), found {}",
+                                th.display_name()
+                            ),
+                            "Pass the handle returned by `spawn(worker)`.",
+                        ));
+                    }
+                    let ms = self.check_expr_expect(&args[1], Some(&Type::Int))?;
+                    if ms != Type::Int {
+                        return Err(diag(
+                            args[1].span,
+                            format!(
+                                "'join_timeout' expects timeout in milliseconds (int), found {}",
+                                ms.display_name()
+                            ),
+                            "Pass a non-negative integer like `500`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Bool)));
+                }
+                if name == "scope" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'scope' expects 1 argument, found {}", args.len()),
+                            "Call it like `scope(fun() { let t = spawn(worker) })`.",
+                        ));
+                    }
+                    match &args[0].kind {
+                        ExprKind::Lambda { params, ret, body } => {
+                            if !params.is_empty() || ret.is_some() {
+                                return Err(diag(
+                                    args[0].span,
+                                    "inline 'scope' lambda must take 0 parameters and return void",
+                                    "Write `scope(fun() { ... })`.",
+                                ));
+                            }
+                            let saved_decl = self.cur_fn_declared.clone();
+                            let saved_fall = self.cur_fn_fallible;
+                            self.cur_fn_declared = None;
+                            self.cur_fn_fallible = false;
+                            self.push_scope();
+                            let mut lctx = FnCtx {
+                                declared: None,
+                                inferred: None,
+                                is_fallible: false,
+                            };
+                            for st in body {
+                                if let Err(err) = self.check_stmt(st, &mut lctx) {
+                                    self.pop_scope();
+                                    self.cur_fn_declared = saved_decl;
+                                    self.cur_fn_fallible = saved_fall;
+                                    return Err(err);
+                                }
+                            }
+                            self.pop_scope();
+                            self.cur_fn_declared = saved_decl;
+                            self.cur_fn_fallible = saved_fall;
+                            return Ok(Type::None);
+                        }
+                        ExprKind::Var(fn_name) => {
+                            let Some(target) = self.funcs.get(fn_name) else {
+                                return Err(diag(
+                                    args[0].span,
+                                    format!("unknown function '{}'", fn_name),
+                                    "Define the scope function before calling `scope`.",
+                                ));
+                            };
+                            if !target.params.is_empty()
+                                || target.is_fallible
+                                || target.ret.is_some()
+                            {
+                                return Err(diag(
+                                    args[0].span,
+                                    format!(
+                                        "scope function '{}' must take 0 parameters and return nothing",
+                                        fn_name
+                                    ),
+                                    "Example: `fun work() { let t = spawn(worker) }`.",
+                                ));
+                            }
+                            return Ok(Type::None);
+                        }
+                        _ => {
+                            return Err(diag(
+                                args[0].span,
+                                "'scope' expects a top-level function name or `fun() { ... }`",
+                                "Pass `scope(work)` or `scope(fun() { ... })`.",
+                            ));
+                        }
+                    }
+                }
+                if name == "race" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'race' expects 2 arguments, found {}", args.len()),
+                            "Call it like `let winner = race(worker_a, worker_b)`.",
+                        ));
+                    }
+                    for arg in args {
+                        match &arg.kind {
+                            ExprKind::Lambda { params, ret, body } => {
+                                if !params.is_empty() || ret.is_some() {
+                                    return Err(diag(
+                                        arg.span,
+                                        "inline 'race' lambda must take 0 parameters and return void",
+                                        "Write `race(fun() { ... }, fun() { ... })`.",
+                                    ));
+                                }
+                                let saved_decl = self.cur_fn_declared.clone();
+                                let saved_fall = self.cur_fn_fallible;
+                                self.cur_fn_declared = None;
+                                self.cur_fn_fallible = false;
+                                self.push_scope();
+                                let mut lctx = FnCtx {
+                                    declared: None,
+                                    inferred: None,
+                                    is_fallible: false,
+                                };
+                                for st in body {
+                                    if let Err(err) = self.check_stmt(st, &mut lctx) {
+                                        self.pop_scope();
+                                        self.cur_fn_declared = saved_decl;
+                                        self.cur_fn_fallible = saved_fall;
+                                        return Err(err);
+                                    }
+                                }
+                                self.pop_scope();
+                                self.cur_fn_declared = saved_decl;
+                                self.cur_fn_fallible = saved_fall;
+                            }
+                            ExprKind::Var(fn_name) => {
+                                let Some(target) = self.funcs.get(fn_name) else {
+                                    return Err(diag(
+                                        arg.span,
+                                        format!("unknown function '{}'", fn_name),
+                                        "Define the worker function before calling `race`.",
+                                    ));
+                                };
+                                if !target.params.is_empty()
+                                    || target.is_fallible
+                                    || target.ret.is_some()
+                                {
+                                    return Err(diag(
+                                        arg.span,
+                                        format!(
+                                            "raced function '{}' must take 0 parameters and return nothing",
+                                            fn_name
+                                        ),
+                                        "Example: `fun fast() { sleep(5) }`.",
+                                    ));
+                                }
+                            }
+                            _ => {
+                                return Err(diag(
+                                    arg.span,
+                                    "'race' expects top-level function names or `fun() { ... }`",
+                                    "Pass `race(worker_a, worker_b)` or inline lambdas.",
+                                ));
+                            }
+                        }
+                    }
+                    return Ok(Type::Int);
+                }
                 if name == "collect_cycles" {
                     if !args.is_empty() {
                         return Err(diag(

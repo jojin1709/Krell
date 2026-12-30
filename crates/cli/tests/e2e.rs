@@ -2399,3 +2399,54 @@ fun main() -> ! {
     assert!(out.contains("Ada:30:true:Kochi:682001"), "stdout: {out}");
     assert!(out.contains("missing_err="), "stdout: {out}");
 }
+
+#[test]
+fn e2e_scoped_concurrency_scope_race_timeout_and_contracts() {
+    let src = r#"
+fun slow_worker() {
+    sleep(40)
+    say("slow_done")
+}
+
+fun fast_worker() {
+    sleep(5)
+    say("fast_done")
+}
+
+@allow(fs.read: false)
+fun restricted_scope() {
+    scope(fun() {
+        let _r = race(fun() {
+            let _x = read_file("nope.txt") catch err {
+                say(f"denied={err}")
+                return
+            }
+        }, fun() {
+            say("ok_branch")
+        })
+    })
+}
+
+fun main() -> ! {
+    scope(fun() {
+        let t = spawn(slow_worker)
+        let early = join_timeout(t, 5) or false
+        say(f"early={early}")
+        let _bad = join_timeout(t, -1) catch err {
+            say(f"neg_err={err}")
+            return
+        }
+    })
+    let winner = race(slow_worker, fast_worker)
+    say(f"winner={winner}")
+    restricted_scope()
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("early=false"), "stdout: {out}");
+    assert!(out.contains("slow_done"), "stdout: {out}");
+    assert!(out.contains("fast_done"), "stdout: {out}");
+    assert!(out.contains("winner=1"), "stdout: {out}");
+    assert!(out.contains("denied=permission denied"), "stdout: {out}");
+}

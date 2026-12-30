@@ -25,6 +25,9 @@ const BUILTINS: &[&str] = &[
     "http_post",
     "spawn",
     "join",
+    "join_timeout",
+    "scope",
+    "race",
 ];
 
 struct LoadedMod {
