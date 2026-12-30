@@ -79,6 +79,7 @@
             <option value="fib">Recursion (fib)</option>
           </select>
           <button id="run-btn" class="btn btn-primary" type="button">Run</button>
+          <button id="check-btn" class="btn btn-secondary" type="button">Check (WASM)</button>
           <button id="clear-btn" class="btn btn-secondary" type="button">Clear Output</button>
         </div>
       </div>
@@ -611,6 +612,45 @@ fun main() {
       execute();
     });
     document.getElementById('run-btn').addEventListener('click', execute);
+    let wasmCheck = null;
+    async function loadWasm() {
+      if (wasmCheck) return wasmCheck;
+      const resp = await fetch('./krell_check.wasm');
+      if (!resp.ok) throw new Error('WASM module not available');
+      const bytes = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(bytes, {});
+      wasmCheck = instance.exports;
+      return wasmCheck;
+    }
+    document.getElementById('check-btn').addEventListener('click', async () => {
+      output.classList.remove('pg-err');
+      try {
+        const exp = await loadWasm();
+        const enc = new TextEncoder().encode(editor.value);
+        const ptr = exp.krell_alloc(enc.length);
+        new Uint8Array(exp.memory.buffer, ptr, enc.length).set(enc);
+        const packed = exp.krell_check(ptr, enc.length);
+        exp.krell_dealloc(ptr, enc.length);
+        const outPtr = Number(packed >> 32n);
+        const outLen = Number(packed & 0xffffffffn);
+        const resBytes = new Uint8Array(exp.memory.buffer, outPtr, outLen);
+        const json = new TextDecoder().decode(resBytes);
+        exp.krell_dealloc(outPtr, outLen);
+        const diag = JSON.parse(json);
+        if (diag.ok) {
+          output.textContent = 'No syntax or type errors (checked by real Krell WASM).';
+          status.textContent = 'Check OK';
+        } else {
+          output.classList.add('pg-err');
+          output.textContent = `Line ${diag.line}:${diag.col} — ${diag.message}\nHint: ${diag.hint}`;
+          status.textContent = 'Type/Syntax Error';
+        }
+      } catch (err) {
+        output.classList.add('pg-err');
+        output.textContent = `WASM check unavailable: ${err.message}`;
+        status.textContent = 'Error';
+      }
+    });
     document.getElementById('clear-btn').addEventListener('click', () => { output.textContent = ''; status.textContent = 'Cleared'; });
     editor.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); execute(); }

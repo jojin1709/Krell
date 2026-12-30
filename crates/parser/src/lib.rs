@@ -1402,9 +1402,21 @@ impl<'a> Parser<'a> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const PARSER_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut p = Parser {
+            tokens,
+            pos: 0,
+            depth: 0,
+            allow_struct_lit: true,
+        };
+        return p.parse_program();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
             .name("krell-parser".to_string())
