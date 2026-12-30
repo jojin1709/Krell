@@ -28,6 +28,9 @@ const BUILTINS: &[&str] = &[
     "join_timeout",
     "scope",
     "race",
+    "mock_fs",
+    "mock_http",
+    "mock_reset",
 ];
 
 struct LoadedMod {

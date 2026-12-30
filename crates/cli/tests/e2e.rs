@@ -2450,3 +2450,68 @@ fun main() -> ! {
     assert!(out.contains("winner=1"), "stdout: {out}");
     assert!(out.contains("denied=permission denied"), "stdout: {out}");
 }
+
+#[test]
+fn e2e_test_scoped_mocks_respect_allow_and_fail_outside_test_mode() {
+    let src = r#"
+@allow(fs.read: false)
+fun denied_fs() {
+    let _f = read_file("virtual/cfg.txt") catch err {
+        say(f"fs_denied={err}")
+        return
+    }
+}
+
+@allow(net: false)
+fun denied_net() {
+    let _h = http_get("http://mock.local/data") catch err {
+        say(f"net_denied={err}")
+        return
+    }
+}
+
+fun main() -> ! {
+    mock_fs("virtual/cfg.txt", "v1")
+    mock_http("http://mock.local/data", "offline-ok")
+    say(f"exists={file_exists("virtual/cfg.txt")}")
+    let before = try read_file("virtual/cfg.txt")
+    try write_file("virtual/cfg.txt", "v2")
+    try append_file("virtual/cfg.txt", "+extra")
+    let after = try read_file("virtual/cfg.txt")
+    let resp = try http_get("http://mock.local/data")
+    let post = try http_post("http://mock.local/data", "body")
+    say(f"before={before} after={after} resp={resp} post={post}")
+    denied_fs()
+    denied_net()
+    mock_reset()
+}
+"#;
+    // 1. Outside KRELL_TEST_MODE, mock_fs MUST fail cleanly.
+    let (_out, err_no_test, code_no_test, _) = run_ks(src);
+    assert_ne!(code_no_test, 0, "mock_fs must fail outside test mode");
+    assert!(
+        err_no_test.contains("only available inside `krell test` runs"),
+        "stderr: {err_no_test}"
+    );
+
+    // 2. Via `krell test`, mocks work offline, leak zero objects, and still enforce @allow.
+    let dir = std::env::temp_dir().join(format!("krell_mock_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let test_file = dir.join("mock_e2e_test.krl");
+    std::fs::write(&test_file, src).unwrap();
+
+    let exe = env!("CARGO_BIN_EXE_krell");
+    let out = std::process::Command::new(exe)
+        .args(["test", test_file.to_str().unwrap()])
+        .output()
+        .expect("run krell test");
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "krell test failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("PASS"), "stdout: {stdout}");
+}

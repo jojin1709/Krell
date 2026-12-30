@@ -97,6 +97,9 @@ const BUILTINS: &[(&str, &str)] = &[
     ("join_timeout", "join_timeout(handle, timeout_ms) -> bool !"),
     ("scope", "scope(worker_or_lambda)"),
     ("race", "race(worker_a, worker_b) -> int"),
+    ("mock_fs", "mock_fs(path, content)  // krell test only"),
+    ("mock_http", "mock_http(url, response)  // krell test only"),
+    ("mock_reset", "mock_reset()  // krell test only"),
     ("collect_cycles", "collect_cycles() -> int"),
 ];
 

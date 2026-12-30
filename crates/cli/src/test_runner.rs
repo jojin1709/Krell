@@ -93,7 +93,10 @@ pub fn cmd_test(target: Option<&str>) -> ExitCode {
                 continue;
             }
         };
-        let out = Command::new(&exe).env("KRELL_CHECK_LEAKS", "1").output();
+        let out = Command::new(&exe)
+            .env("KRELL_CHECK_LEAKS", "1")
+            .env("KRELL_TEST_MODE", "1")
+            .output();
         let _ = fs::remove_file(&exe);
         let elapsed = start.elapsed().as_millis();
 

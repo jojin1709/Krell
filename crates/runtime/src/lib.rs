@@ -2722,6 +2722,20 @@ pub unsafe extern "C" fn krell_rt_http_get(url_h: i64, err_out: *mut i64) -> i64
         }
         return 0;
     }
+    if is_test_mode() {
+        let mocked = test_mocks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .http
+            .get(&url)
+            .cloned();
+        if let Some(resp) = mocked {
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+            return with_store(|s| s.insert(HeapObj::Str(resp)));
+        }
+    }
     match http_request("GET", &url, None) {
         Ok(resp) => {
             if !err_out.is_null() {
@@ -2737,6 +2751,71 @@ pub unsafe extern "C" fn krell_rt_http_get(url_h: i64, err_out: *mut i64) -> i64
             0
         }
     }
+}
+
+#[derive(Default)]
+struct TestMocks {
+    fs: HashMap<String, String>,
+    http: HashMap<String, String>,
+}
+
+static TEST_MOCKS: OnceLock<Mutex<TestMocks>> = OnceLock::new();
+
+#[inline]
+fn is_test_mode() -> bool {
+    std::env::var_os("KRELL_TEST_MODE").is_some_and(|v| v == "1")
+}
+
+fn test_mocks() -> &'static Mutex<TestMocks> {
+    TEST_MOCKS.get_or_init(|| Mutex::new(TestMocks::default()))
+}
+
+fn require_test_mode(name: &str) {
+    if !is_test_mode() {
+        eprintln!(
+            "runtime error: '{name}' is only available inside `krell test` runs (KRELL_TEST_MODE=1)"
+        );
+        std::process::exit(1);
+    }
+}
+
+/// Register an in-memory mock file for `krell test` runs.
+#[no_mangle]
+pub extern "C" fn krell_rt_mock_fs(path_h: i64, content_h: i64) {
+    let (path, content) = with_store(|s| {
+        let p = s.get_str_ref(path_h).unwrap_or("").to_string();
+        let c = s.get_str_ref(content_h).unwrap_or("").to_string();
+        s.release(path_h);
+        s.release(content_h);
+        (p, c)
+    });
+    require_test_mode("mock_fs");
+    let mut mocks = test_mocks().lock().unwrap_or_else(|e| e.into_inner());
+    mocks.fs.insert(path, content);
+}
+
+/// Register an in-memory mock HTTP response for `krell test` runs.
+#[no_mangle]
+pub extern "C" fn krell_rt_mock_http(url_h: i64, resp_h: i64) {
+    let (url, resp) = with_store(|s| {
+        let u = s.get_str_ref(url_h).unwrap_or("").to_string();
+        let r = s.get_str_ref(resp_h).unwrap_or("").to_string();
+        s.release(url_h);
+        s.release(resp_h);
+        (u, r)
+    });
+    require_test_mode("mock_http");
+    let mut mocks = test_mocks().lock().unwrap_or_else(|e| e.into_inner());
+    mocks.http.insert(url, resp);
+}
+
+/// Clear all registered in-memory `fs` and `http` test mocks.
+#[no_mangle]
+pub extern "C" fn krell_rt_mock_reset() {
+    require_test_mode("mock_reset");
+    let mut mocks = test_mocks().lock().unwrap_or_else(|e| e.into_inner());
+    mocks.fs.clear();
+    mocks.http.clear();
 }
 
 /// Performs an HTTP/1.1 POST request (`http://` only), enforcing `@allow(net: ...)`.
@@ -2759,6 +2838,20 @@ pub unsafe extern "C" fn krell_rt_http_post(url_h: i64, body_h: i64, err_out: *m
             unsafe { *err_out = eh };
         }
         return 0;
+    }
+    if is_test_mode() {
+        let mocked = test_mocks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .http
+            .get(&url)
+            .cloned();
+        if let Some(resp) = mocked {
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+            return with_store(|s| s.insert(HeapObj::Str(resp)));
+        }
     }
     match http_request("POST", &url, Some(&body)) {
         Ok(resp) => {
@@ -3932,6 +4025,16 @@ pub extern "C" fn krell_rt_file_exists(path_h: i64) -> i64 {
         eprintln!("runtime error: {msg}");
         std::process::exit(1);
     }
+    if is_test_mode() {
+        let exists = test_mocks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fs
+            .contains_key(&path);
+        if exists {
+            return 1;
+        }
+    }
     if std::path::Path::new(&path).exists() {
         1
     } else {
@@ -3955,6 +4058,20 @@ pub unsafe extern "C" fn krell_rt_read_file(path_h: i64, err_out: *mut i64) -> i
             unsafe { *err_out = eh };
         }
         return 0;
+    }
+    if is_test_mode() {
+        let mocked = test_mocks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fs
+            .get(&path)
+            .cloned();
+        if let Some(content) = mocked {
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+            return with_store(|s| s.insert(HeapObj::Str(content)));
+        }
     }
     match std::fs::read_to_string(&path) {
         Ok(content) => {
@@ -3994,6 +4111,16 @@ pub unsafe extern "C" fn krell_rt_write_file(path_h: i64, content_h: i64, err_ou
         }
         return;
     }
+    if is_test_mode() {
+        let mut mocks = test_mocks().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = mocks.fs.get_mut(&path) {
+            *entry = content;
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+            return;
+        }
+    }
     match std::fs::write(&path, content.as_bytes()) {
         Ok(()) => {
             if !err_out.is_null() {
@@ -4030,6 +4157,16 @@ pub unsafe extern "C" fn krell_rt_append_file(path_h: i64, content_h: i64, err_o
             unsafe { *err_out = eh };
         }
         return;
+    }
+    if is_test_mode() {
+        let mut mocks = test_mocks().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = mocks.fs.get_mut(&path) {
+            entry.push_str(&content);
+            if !err_out.is_null() {
+                unsafe { *err_out = 0 };
+            }
+            return;
+        }
     }
     let res = std::fs::OpenOptions::new()
         .create(true)
@@ -5140,5 +5277,101 @@ mod tests {
         let _ = krell_rt_race(try_fs, noop);
         krell_rt_perm_pop();
         assert!(RACE_DENIED.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn test_scoped_mocks_respect_allow_and_test_mode() {
+        // Test-mode gated unit check using a fresh in-memory mock map.
+        let path = "virtual/hello.txt";
+        let url = "http://mock.local/ping";
+        {
+            let mut mocks = test_mocks().lock().unwrap_or_else(|e| e.into_inner());
+            mocks.fs.insert(path.to_string(), "hello".to_string());
+            mocks.http.insert(url.to_string(), "pong".to_string());
+        }
+        std::env::set_var("KRELL_TEST_MODE", "1");
+
+        // 1. file_exists / read_file / write_file / append_file hit in-memory mocks.
+        let ph = with_store(|s| s.insert(HeapObj::Str(path.to_string())));
+        assert_eq!(krell_rt_file_exists(ph), 1);
+
+        let ph = with_store(|s| s.insert(HeapObj::Str(path.to_string())));
+        let mut err_h: i64 = 0;
+        let ch = unsafe { krell_rt_read_file(ph, &mut err_h) };
+        assert_eq!(err_h, 0);
+        let got = with_store(|s| {
+            let v = s.get_str_ref(ch).unwrap_or("").to_string();
+            s.release(ch);
+            v
+        });
+        assert_eq!(got, "hello");
+
+        let ph = with_store(|s| s.insert(HeapObj::Str(path.to_string())));
+        let wh = with_store(|s| s.insert(HeapObj::Str("hi".to_string())));
+        unsafe { krell_rt_write_file(ph, wh, &mut err_h) };
+        assert_eq!(err_h, 0);
+
+        let ph = with_store(|s| s.insert(HeapObj::Str(path.to_string())));
+        let ah = with_store(|s| s.insert(HeapObj::Str("!".to_string())));
+        unsafe { krell_rt_append_file(ph, ah, &mut err_h) };
+        assert_eq!(err_h, 0);
+
+        let ph = with_store(|s| s.insert(HeapObj::Str(path.to_string())));
+        let ch2 = unsafe { krell_rt_read_file(ph, &mut err_h) };
+        assert_eq!(err_h, 0);
+        let got2 = with_store(|s| {
+            let v = s.get_str_ref(ch2).unwrap_or("").to_string();
+            s.release(ch2);
+            v
+        });
+        assert_eq!(got2, "hi!");
+
+        // 2. http_get / http_post hit in-memory mocks.
+        let uh = with_store(|s| s.insert(HeapObj::Str(url.to_string())));
+        let rh = unsafe { krell_rt_http_get(uh, &mut err_h) };
+        assert_eq!(err_h, 0);
+        let body = with_store(|s| {
+            let v = s.get_str_ref(rh).unwrap_or("").to_string();
+            s.release(rh);
+            v
+        });
+        assert_eq!(body, "pong");
+
+        let uh = with_store(|s| s.insert(HeapObj::Str(url.to_string())));
+        let bh = with_store(|s| s.insert(HeapObj::Str("{\"ok\":true}".to_string())));
+        let rh2 = unsafe { krell_rt_http_post(uh, bh, &mut err_h) };
+        assert_eq!(err_h, 0);
+        with_store(|s| s.release(rh2));
+
+        // 3. Denied @allow STILL fails even when mocked!
+        unsafe {
+            krell_rt_perm_push(b"deny_all".as_ptr() as i64, 8, 0, 0, 0, 0, 0, 0, 0);
+        }
+        let ph = with_store(|s| s.insert(HeapObj::Str(path.to_string())));
+        let denied_fs = unsafe { krell_rt_read_file(ph, &mut err_h) };
+        assert_eq!(denied_fs, 0);
+        assert_ne!(err_h, 0);
+        let msg = with_store(|s| {
+            let v = s.get_str_ref(err_h).unwrap_or("").to_string();
+            s.release(err_h);
+            v
+        });
+        assert!(msg.contains("permission denied"), "got: {msg}");
+
+        let uh = with_store(|s| s.insert(HeapObj::Str(url.to_string())));
+        let denied_net = unsafe { krell_rt_http_get(uh, &mut err_h) };
+        assert_eq!(denied_net, 0);
+        assert_ne!(err_h, 0);
+        with_store(|s| s.release(err_h));
+        krell_rt_perm_pop();
+
+        // 4. mock_reset clears all mocks cleanly.
+        krell_rt_mock_reset();
+        {
+            let mocks = test_mocks().lock().unwrap_or_else(|e| e.into_inner());
+            assert!(mocks.fs.is_empty());
+            assert!(mocks.http.is_empty());
+        }
+        std::env::remove_var("KRELL_TEST_MODE");
     }
 }

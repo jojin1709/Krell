@@ -229,6 +229,9 @@ pub enum Instr {
         a: String,
         b: String,
     },
+    MockFs,
+    MockHttp,
+    MockReset,
     Args,
     TimeMs,
     Sleep,
@@ -2293,6 +2296,22 @@ impl Lowerer {
                 if name == "collect_cycles" && args.is_empty() {
                     self.emit(Instr::CollectCycles);
                     return Ok((None, Some(ValType::Int)));
+                }
+                if name == "mock_fs" && args.len() == 2 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+                    self.emit(Instr::MockFs);
+                    return Ok((None, Some(ValType::Void)));
+                }
+                if name == "mock_http" && args.len() == 2 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+                    self.emit(Instr::MockHttp);
+                    return Ok((None, Some(ValType::Void)));
+                }
+                if name == "mock_reset" && args.is_empty() {
+                    self.emit(Instr::MockReset);
+                    return Ok((None, Some(ValType::Void)));
                 }
                 if name == "args" && args.is_empty() {
                     self.emit(Instr::Args);

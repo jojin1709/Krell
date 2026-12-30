@@ -2801,6 +2801,52 @@ impl Checker {
                     }
                     return Ok(Type::Int);
                 }
+                if name == "mock_fs" || name == "mock_http" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 2 arguments, found {}", args.len()),
+                            if name == "mock_fs" {
+                                "Call it like `mock_fs(\"data/a.txt\", \"hello\")`."
+                            } else {
+                                "Call it like `mock_http(\"http://example.com\", \"ok\")`."
+                            },
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    if t0 != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'{name}' expects string as first argument, found {}",
+                                t0.display_name()
+                            ),
+                            "Pass a string path or URL.",
+                        ));
+                    }
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    if t1 != Type::String {
+                        return Err(diag(
+                            args[1].span,
+                            format!(
+                                "'{name}' expects string as second argument, found {}",
+                                t1.display_name()
+                            ),
+                            "Pass the mocked string content or response body.",
+                        ));
+                    }
+                    return Ok(Type::None);
+                }
+                if name == "mock_reset" {
+                    if !args.is_empty() {
+                        return Err(diag(
+                            e.span,
+                            format!("'mock_reset' expects 0 arguments, found {}", args.len()),
+                            "Call it like `mock_reset()`.",
+                        ));
+                    }
+                    return Ok(Type::None);
+                }
                 if name == "args" {
                     if !args.is_empty() {
                         return Err(diag(

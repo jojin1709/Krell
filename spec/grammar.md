@@ -798,6 +798,10 @@ fun load_report(name: string) -> string ! {
   - `scope(worker_or_lambda)`: runs a zero-arg `fun` or inline `fun() { ... }` in a structured concurrency scope; every `spawn(...)` created directly inside the scope is deterministically joined when the scope exits (including on unwind/error).
   - `race(a, b) -> int`: runs two zero-arg functions or inline lambdas concurrently with inherited `@allow` and `@limit` budgets, waits for the first to finish, joins both before returning so neither can outlive the call, and returns `0` or `1`.
   - `join_timeout(handle: int, timeout_ms: int) -> bool !`: waits up to `timeout_ms` ms for a spawned thread handle; returns `true` if completed and joined, `false` if timed out (leaving the handle tracked for a later `join` or enclosing `scope` exit), and errors if `timeout_ms < 0`.
+- **Test-scoped `fs`/`net` mocking (`krell test` only)**:
+  - `mock_fs(path: string, content: string)`, `mock_http(url: string, response: string)`, and `mock_reset()` register/clear in-memory mocks for `file_exists`, `read_file`, `write_file`, `append_file`, `http_get`, and `http_post`.
+  - Mocks are **only** active when `krell test` runs (`KRELL_TEST_MODE=1`). Calling `mock_*` in normal `krell run`/`krell build` binaries fails immediately with a runtime error.
+  - `@allow` permission checks always run **before** mock lookup, so mocks can never bypass a denied capability or path restriction.
 - **Safety limits note**: `@limit` and `@allow` are runtime safety guardrails, **not** a secure sandbox against untrusted native code.
 
 
