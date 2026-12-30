@@ -388,7 +388,7 @@ fn find_runtime_lib() -> Result<PathBuf, String> {
     Err("could not find the Krell runtime library (krell_runtime.lib). Try building the project with `cargo build -p runtime` first.".to_string())
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, not(windows)))]
 fn ensure_runtime_built() -> Result<PathBuf, String> {
     if let Ok(p) = find_runtime_lib() {
         return Ok(p);
@@ -404,7 +404,7 @@ fn ensure_runtime_built() -> Result<PathBuf, String> {
     find_runtime_lib()
 }
 
-#[cfg(any(debug_assertions, test))]
+#[cfg(any(debug_assertions, not(windows), test))]
 fn linker_extra_args(is_gnu: bool) -> &'static [&'static str] {
     if is_gnu {
         &[
