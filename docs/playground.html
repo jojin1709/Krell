@@ -86,8 +86,7 @@
             <option value="fib">Recursion (fib)</option>
           </select>
           <button id="run-btn" class="btn btn-primary" type="button">Run</button>
-          <button id="run-wasm-btn" class="btn btn-secondary" type="button">Run (WASM)</button>
-          <button id="check-btn" class="btn btn-secondary" type="button">Check (WASM)</button>
+          <button id="check-btn" class="btn btn-secondary" type="button">Check</button>
           <button id="clear-btn" class="btn btn-secondary" type="button">Clear Output</button>
         </div>
       </div>
@@ -632,9 +631,8 @@ fun main() {
     preset.addEventListener('change', () => {
       editor.value = PRESETS[preset.value];
       updateGutter();
-      execute();
+      runWasm();
     });
-    document.getElementById('run-btn').addEventListener('click', execute);
     let wasmCheck = null;
     async function loadWasm() {
       if (wasmCheck) return wasmCheck;
@@ -645,7 +643,8 @@ fun main() {
       wasmCheck = instance.exports;
       return wasmCheck;
     }
-    document.getElementById('run-wasm-btn').addEventListener('click', async () => {
+
+    async function runWasm() {
       const t0 = performance.now();
       output.classList.remove('pg-err');
       try {
@@ -663,18 +662,18 @@ fun main() {
         const res = JSON.parse(json);
         if (res.ok) {
           output.textContent = res.output || '(no output)';
-          status.textContent = `WASM ran in ${(performance.now() - t0).toFixed(1)} ms`;
+          status.textContent = `Ran in ${(performance.now() - t0).toFixed(1)} ms`;
         } else {
           output.classList.add('pg-err');
           output.textContent = `Line ${res.line}:${res.col} — ${res.message}\nHint: ${res.hint}`;
           status.textContent = 'Error';
         }
-      } catch (err) {
-        output.classList.add('pg-err');
-        output.textContent = `WASM run unavailable: ${err.message}`;
-        status.textContent = 'Error';
+      } catch (_wasmErr) {
+        execute();
       }
-    });
+    }
+
+    document.getElementById('run-btn').addEventListener('click', runWasm);
     document.getElementById('check-btn').addEventListener('click', async () => {
       output.classList.remove('pg-err');
       try {
@@ -706,7 +705,7 @@ fun main() {
     });
     document.getElementById('clear-btn').addEventListener('click', () => { output.textContent = ''; status.textContent = 'Cleared'; });
     editor.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); execute(); }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runWasm(); }
     });
 
     const params = new URLSearchParams(window.location.search);
@@ -717,7 +716,7 @@ fun main() {
       editor.value = PRESETS.hello;
     }
     updateGutter();
-    execute();
+    runWasm();
   </script>
 </body>
 </html>
