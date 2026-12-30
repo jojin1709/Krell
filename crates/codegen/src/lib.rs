@@ -22,6 +22,9 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use ir::{Instr, Program, ValKind, ValType};
 use parser::BinOp;
+pub mod wasm32;
+pub use wasm32::generate_wasm32;
+
 use std::collections::HashMap;
 
 struct RtFuncs {

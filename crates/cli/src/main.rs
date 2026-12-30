@@ -38,13 +38,16 @@ enum Commands {
         #[arg(long = "no-cache")]
         no_cache: bool,
     },
-    /// Compile a Krell source file to a native executable.
+    /// Compile a Krell source file to a native executable (or a `.wasm` module with `--target wasm32`).
     Build {
         /// Path to a .krl source file (defaults to krell.toml entry)
         file: Option<String>,
-        /// Optional output executable path
+        /// Optional output executable / module path
         #[arg(short = 'o', long = "output")]
         output: Option<String>,
+        /// Compilation target: "native" (default) or "wasm32" (pure compute MVP)
+        #[arg(long = "target", default_value = "native")]
+        target: String,
         /// Native library name to link (repeatable, e.g. --link sqlite3)
         #[arg(long = "link")]
         link: Vec<String>,
@@ -112,12 +115,20 @@ fn main() -> ExitCode {
         Commands::Build {
             file,
             output,
+            target,
             link,
             link_path,
         } => match manifest::resolve_entry(file.as_deref()) {
-            Ok(path) => cmd_build(&path, output.as_deref(), &link, &link_path)
-                .map(|_| ())
-                .into_exit(),
+            Ok(path) => match target.as_str() {
+                "native" => cmd_build(&path, output.as_deref(), &link, &link_path)
+                    .map(|_| ())
+                    .into_exit(),
+                "wasm32" => cmd_build_wasm32(&path, output.as_deref()).into_exit(),
+                other => {
+                    eprintln!("unknown target '{other}' (expected 'native' or 'wasm32')");
+                    ExitCode::from(1)
+                }
+            },
             Err(e) => {
                 eprintln!("{e}");
                 ExitCode::from(1)
@@ -420,6 +431,61 @@ fn cmd_check(path: &str, json: bool, no_cache: bool) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn cmd_build_wasm32(path: &str, output: Option<&str>) -> Result<(), String> {
+    let source = match read_source(path) {
+        Ok(s) => s,
+        Err(d) => {
+            report(&d, None, false);
+            return Err("build failed".to_string());
+        }
+    };
+    let program = match modules::load_program(path, &source) {
+        Ok(p) => p,
+        Err(d) => {
+            report(&d, Some(&source), false);
+            return Err("build failed".to_string());
+        }
+    };
+    if let Err(d) = check_phase(path, &program) {
+        report(&d, Some(&source), false);
+        return Err("build failed".to_string());
+    }
+    let program = types::monomorphize(&program).map_err(|d| {
+        report(
+            &Diag {
+                file: path.to_string(),
+                line: d.line,
+                col: d.col,
+                message: d.message,
+                help: d.help,
+            },
+            Some(&source),
+            false,
+        );
+        "build failed".to_string()
+    })?;
+    let ir_program = ir::lower_with_file(&program, path)
+        .map_err(|msg| format!("IR lowering failed for '{path}': {msg}"))?;
+    let wasm_bytes = codegen::generate_wasm32(&ir_program)
+        .map_err(|msg| format!("wasm32 build error in '{path}': {msg}"))?;
+    let out_path = match output {
+        Some(o) => PathBuf::from(o),
+        None => Path::new(path).with_extension("wasm"),
+    };
+    if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("could not create '{}': {e}", parent.display()))?;
+    }
+    fs::write(&out_path, &wasm_bytes)
+        .map_err(|e| format!("could not write '{}': {e}", out_path.display()))?;
+    println!(
+        "Built {} ({} bytes, wasm32)",
+        out_path.display(),
+        wasm_bytes.len()
+    );
+    Ok(())
 }
 
 fn find_runtime_lib() -> Result<PathBuf, String> {

@@ -820,6 +820,10 @@ fun load_report(name: string) -> string ! {
   - `http_stream_open(method: string, url: string, body: string) -> int !`: opens a streaming HTTP/HTTPS connection (`"GET"` or `"POST"`, sending `Accept: text/event-stream, */*`), enforcing `@allow(net: ...)` and `@limit(steps: ...)`. Supports in-memory line-by-line streaming mocks via `mock_http(url, response)` when `KRELL_TEST_MODE=1`.
   - `http_stream_next(handle: int) -> string !`: reads the next line/chunk (up to 1 MiB safety cap). Preserves trailing `"\n"` (normalizing `"\r\n"` to `"\n"`) so blank SSE event separators (`"\n"`) remain distinguishable from true EOF (`""`). Re-checks `@allow(net: ...)` and charges `@limit(steps/memory: ...)` on every chunk.
   - `http_stream_close(handle: int)`: closes and releases the stream handle (idempotent; safe on already-closed handles).
+- **Minimal `wasm32` build target (`krell build --target wasm32`)**:
+  - Emits a standalone WebAssembly 1.0 MVP binary (`.wasm`, magic `\0asm\x01\x00\x00\x00`) with zero external dependencies, exporting compiled functions by name.
+  - Supported pure/compute subset: `int` (`i64`), `float` (`f64`), `bool` (`i64` 0/1), `void`, local variables, arithmetic/comparisons, function calls (including monomorphized generics), and structured control flow (`if`/`else`/`while`).
+  - Rejected with explicit compile errors on `wasm32`: host-bound builtins (`fs`, `net`, threads, `env`/`args`/`input`/`time_ms`/`sleep`, `mock_*`, `prop_*`), `extern "C"` FFI, fallible (`-> T !`) functions, and heap-allocated types (`string`, `struct`, arrays, maps, `json`, `ptr`).
 - **Safety limits note**: `@limit` and `@allow` are runtime safety guardrails, **not** a secure sandbox against untrusted native code.
 
 

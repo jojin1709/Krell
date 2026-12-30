@@ -3142,3 +3142,130 @@ pub unsafe extern "C" fn krell_sqlite_errmsg(db: *mut c_void) -> *const c_char {
     );
     assert!(stdout.contains("hello krell"), "stdout: {stdout}");
 }
+
+#[test]
+fn e2e_build_wasm32_pure_compute_and_host_rejection() {
+    let dir = std::env::temp_dir().join(format!(
+        "krell_wasm32_e2e_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let src_path = dir.join("compute.krl");
+    let out_wasm = dir.join("compute.wasm");
+    std::fs::write(
+        &src_path,
+        r#"
+pub fun add(a: int, b: int) -> int {
+    return a + b
+}
+
+pub fun fact(n: int) -> int {
+    var acc = 1
+    var i = 1
+    while i <= n {
+        acc = acc * i
+        i = i + 1
+    }
+    return acc
+}
+
+pub fun hyp_sq(a: float, b: float) -> float {
+    return a * a + b * b
+}
+
+fun main() -> int {
+    return add(2, 3)
+}
+"#,
+    )
+    .unwrap();
+
+    let build = std::process::Command::new(krell_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--target",
+            "wasm32",
+            "-o",
+            out_wasm.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run krell build --target wasm32");
+    assert!(
+        build.status.success(),
+        "wasm32 build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let wasm = std::fs::read(&out_wasm).expect("read emitted wasm");
+    assert_eq!(
+        &wasm[..8],
+        &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
+    );
+
+    // If Node.js is available, instantiate and execute the real .wasm binary.
+    if let Ok(node) = std::process::Command::new("node")
+        .args([
+            "-e",
+            &format!(
+                "const fs = require('fs'); const b = fs.readFileSync({}); WebAssembly.instantiate(b).then(m => {{ const e = m.instance.exports; if (e.main() !== 5n) process.exit(2); if (e.add(20n, 22n) !== 42n) process.exit(3); if (e.fact(5n) !== 120n) process.exit(4); if (e.hyp_sq(3, 4) !== 25) process.exit(5); console.log('WASM_OK'); }});",
+                serde_json_quote(&out_wasm.to_string_lossy())
+            ),
+        ])
+        .output()
+    {
+        if node.status.success() {
+            assert!(
+                String::from_utf8_lossy(&node.stdout).contains("WASM_OK"),
+                "node stdout: {}",
+                String::from_utf8_lossy(&node.stdout)
+            );
+        } else {
+            panic!(
+                "node failed validating emitted wasm (exit {:?}):\nstdout: {}\nstderr: {}",
+                node.status.code(),
+                String::from_utf8_lossy(&node.stdout),
+                String::from_utf8_lossy(&node.stderr)
+            );
+        }
+    }
+
+    // Reject host-bound fs/net/thread builtins with clear errors.
+    let bad_path = dir.join("bad_host.krl");
+    std::fs::write(
+        &bad_path,
+        "fun main() -> ! {\n    let _s = try read_file(\"secret.txt\")\n}\n",
+    )
+    .unwrap();
+    let bad = std::process::Command::new(krell_bin())
+        .args(["build", bad_path.to_str().unwrap(), "--target", "wasm32"])
+        .output()
+        .expect("run wasm32 bad host");
+    assert!(
+        !bad.status.success(),
+        "expected wasm32 failure for read_file"
+    );
+    let bad_err = String::from_utf8_lossy(&bad.stderr);
+    assert!(bad_err.contains("wasm32"), "stderr: {bad_err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn serde_json_quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
