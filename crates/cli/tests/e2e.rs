@@ -2779,3 +2779,97 @@ fun main() -> ! {
     );
     assert!(out.contains("caught=guarded error"), "stdout: {out}");
 }
+
+#[test]
+fn e2e_http_stream_live_sse_and_leaks() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind sse test server");
+    let addr = listener.local_addr().expect("sse addr");
+    let server = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut req = [0u8; 2048];
+            let _ = stream.read(&mut req);
+            let req_text = String::from_utf8_lossy(&req);
+            assert!(
+                req_text.starts_with("POST /sse "),
+                "unexpected request: {req_text}"
+            );
+            let body = "data: alpha\n\ndata: beta\n\ndata: [DONE]\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let src = format!(
+        r#"
+fun main() -> ! {{
+    let h = try http_stream_open("POST", "http://{addr}/sse", "{{\"stream\":true}}")
+    var events = 0
+    var blanks = 0
+    while true {{
+        let line = try http_stream_next(h)
+        if line == "" {{
+            break
+        }}
+        if line == "\n" {{
+            blanks = blanks + 1
+        }} else {{
+            events = events + 1
+            say(line)
+        }}
+    }}
+    http_stream_close(h)
+    say(f"events={{events}},blanks={{blanks}}")
+}}
+"#
+    );
+    let (out, err, code, _) = run_ks(&src);
+    let _ = server.join();
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("data: alpha"), "stdout: {out}");
+    assert!(out.contains("data: beta"), "stdout: {out}");
+    assert!(out.contains("data: [DONE]"), "stdout: {out}");
+    assert!(out.contains("events=3,blanks=2"), "stdout: {out}");
+}
+
+#[test]
+fn e2e_http_stream_denied_and_error_cleanup() {
+    let src = r#"
+@allow(net: false)
+fun try_denied() -> ! {
+    let _h = http_stream_open("GET", "http://127.0.0.1:9/sse", "") catch err {
+        say(f"denied={err}")
+        return
+    }
+    fail "expected permission denial"
+}
+
+fun main() -> ! {
+    try try_denied()
+
+    let _bad = http_stream_open("DELETE", "http://127.0.0.1:9/sse", "") catch err {
+        say(f"bad_method={err}")
+        let _closed = http_stream_next(99999) catch cerr {
+            say(f"closed={cerr}")
+            http_stream_close(99999)
+            return
+        }
+        return
+    }
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("denied="), "stdout: {out}");
+    assert!(out.contains("permission denied"), "stdout: {out}");
+    assert!(out.contains("bad_method="), "stdout: {out}");
+    assert!(out.contains("unsupported method"), "stdout: {out}");
+    assert!(out.contains("closed="), "stdout: {out}");
+    assert!(out.contains("invalid or closed"), "stdout: {out}");
+}

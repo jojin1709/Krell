@@ -268,6 +268,13 @@ pub enum Instr {
     HttpPost {
         err_slot: usize,
     },
+    HttpStreamOpen {
+        err_slot: usize,
+    },
+    HttpStreamNext {
+        err_slot: usize,
+    },
+    HttpStreamClose,
     HttpServe {
         err_slot: usize,
     },
@@ -2496,6 +2503,11 @@ impl Lowerer {
                     self.emit(Instr::IntToFloat);
                     return Ok((None, Some(ValType::Float)));
                 }
+                if name == "http_stream_close" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+                    self.emit(Instr::HttpStreamClose);
+                    return Ok((None, Some(ValType::Void)));
+                }
                 if name == "tcp_close" && args.len() == 1 {
                     self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
                     self.emit(Instr::TcpClose);
@@ -2890,6 +2902,20 @@ impl Lowerer {
             self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
             let err_slot = self.fresh_slot(ValType::Int);
             self.emit(Instr::HttpPost { err_slot });
+            return Ok((err_slot, ValType::Str));
+        }
+        if name == "http_stream_open" && args.len() == 3 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+            self.lower_expr_expect(&args[2], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::HttpStreamOpen { err_slot });
+            return Ok((err_slot, ValType::Int));
+        }
+        if name == "http_stream_next" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::HttpStreamNext { err_slot });
             return Ok((err_slot, ValType::Str));
         }
         if name == "http_serve" && args.len() == 3 {

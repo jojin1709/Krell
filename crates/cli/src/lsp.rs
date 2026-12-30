@@ -80,6 +80,12 @@ const BUILTINS: &[(&str, &str)] = &[
     ("delete_file", "delete_file(path) -> !"),
     ("http_get", "http_get(url) -> string !"),
     ("http_post", "http_post(url, body) -> string !"),
+    (
+        "http_stream_open",
+        "http_stream_open(method, url, body) -> int !",
+    ),
+    ("http_stream_next", "http_stream_next(handle) -> string !"),
+    ("http_stream_close", "http_stream_close(handle)"),
     ("http_serve", "http_serve(addr, body, max_requests) -> !"),
     ("tcp_listen", "tcp_listen(addr) -> int !"),
     ("tcp_accept", "tcp_accept(listener) -> int !"),

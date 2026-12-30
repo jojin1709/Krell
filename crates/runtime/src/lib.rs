@@ -3104,6 +3104,420 @@ pub unsafe extern "C" fn krell_rt_http_post(url_h: i64, body_h: i64, err_out: *m
     }
 }
 
+// ---------- Streaming HTTP / SSE client ----------
+
+const HTTP_STREAM_MAX_LINE: usize = 1024 * 1024; // 1 MiB safety cap per chunk/line
+
+struct HttpStreamState {
+    url: String,
+    reader: Box<dyn std::io::BufRead + Send>,
+    chunked: bool,
+    remaining_chunk: usize,
+    eof: bool,
+}
+
+struct HttpStreamTable {
+    next_id: i64,
+    handles: HashMap<i64, std::sync::Arc<Mutex<HttpStreamState>>>,
+}
+
+fn with_http_streams<R>(f: impl FnOnce(&mut HttpStreamTable) -> R) -> R {
+    static TABLE: OnceLock<Mutex<HttpStreamTable>> = OnceLock::new();
+    let lock = TABLE.get_or_init(|| {
+        Mutex::new(HttpStreamTable {
+            next_id: 1,
+            handles: HashMap::new(),
+        })
+    });
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard)
+}
+
+fn read_bounded_line(reader: &mut dyn std::io::BufRead, max_len: usize) -> std::io::Result<String> {
+    let mut buf = Vec::new();
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            break;
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            let take = (pos + 1).min(max_len.saturating_sub(buf.len()));
+            buf.extend_from_slice(&avail[..take]);
+            reader.consume(take);
+            break;
+        }
+        let take = avail.len().min(max_len.saturating_sub(buf.len()));
+        buf.extend_from_slice(&avail[..take]);
+        reader.consume(take);
+        if buf.len() >= max_len {
+            break;
+        }
+    }
+    if buf.ends_with(b"\r\n") {
+        let len = buf.len();
+        buf[len - 2] = b'\n';
+        buf.pop();
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[cfg(all(windows, target_env = "gnu"))]
+fn read_next_chunk_size(reader: &mut dyn std::io::BufRead) -> std::io::Result<usize> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 {
+            return Ok(0);
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let hex = trimmed.split(';').next().unwrap_or(trimmed).trim();
+        return usize::from_str_radix(hex, 16).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("invalid HTTP chunk size '{trimmed}'"),
+            )
+        });
+    }
+}
+
+fn read_stream_line(state: &mut HttpStreamState) -> Result<String, String> {
+    if state.eof {
+        return Ok(String::new());
+    }
+    if !state.chunked {
+        let line = read_bounded_line(&mut *state.reader, HTTP_STREAM_MAX_LINE)
+            .map_err(|e| format!("http_stream_next read failed: {e}"))?;
+        if line.is_empty() {
+            state.eof = true;
+        }
+        return Ok(line);
+    }
+    #[cfg(all(windows, target_env = "gnu"))]
+    {
+        let mut buf = Vec::new();
+        while buf.len() < HTTP_STREAM_MAX_LINE {
+            if state.remaining_chunk == 0 {
+                let sz = read_next_chunk_size(&mut *state.reader)
+                    .map_err(|e| format!("http_stream_next chunk header failed: {e}"))?;
+                if sz == 0 {
+                    state.eof = true;
+                    break;
+                }
+                state.remaining_chunk = sz;
+            }
+            let avail = state
+                .reader
+                .fill_buf()
+                .map_err(|e| format!("http_stream_next read failed: {e}"))?;
+            if avail.is_empty() {
+                state.eof = true;
+                break;
+            }
+            let max_take = avail
+                .len()
+                .min(state.remaining_chunk)
+                .min(HTTP_STREAM_MAX_LINE - buf.len());
+            let slice = &avail[..max_take];
+            if let Some(pos) = slice.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                buf.extend_from_slice(&slice[..take]);
+                state.reader.consume(take);
+                state.remaining_chunk -= take;
+                break;
+            }
+            buf.extend_from_slice(slice);
+            state.reader.consume(max_take);
+            state.remaining_chunk -= max_take;
+        }
+        if buf.ends_with(b"\r\n") {
+            let len = buf.len();
+            buf[len - 2] = b'\n';
+            buf.pop();
+        }
+        if buf.is_empty() {
+            state.eof = true;
+            return Ok(String::new());
+        }
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+    #[cfg(not(all(windows, target_env = "gnu")))]
+    {
+        let _ = state.remaining_chunk;
+        unreachable!("ureq decodes chunked transfer-encoding automatically")
+    }
+}
+
+#[cfg(not(all(windows, target_env = "gnu")))]
+fn http_stream_connect(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+) -> Result<HttpStreamState, String> {
+    use std::io::BufReader;
+    use std::time::Duration;
+
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(format!(
+            "unsupported URL '{url}' (expected http:// or https://)"
+        ));
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout_read(Duration::from_secs(30))
+        .timeout_write(Duration::from_secs(10))
+        .timeout_connect(Duration::from_secs(10))
+        .build();
+    let resp = match method {
+        "POST" => agent
+            .post(url)
+            .set("Accept", "text/event-stream, */*")
+            .set("Content-Type", "application/json; charset=utf-8")
+            .send_string(body.unwrap_or("")),
+        _ => agent
+            .get(url)
+            .set("Accept", "text/event-stream, */*")
+            .call(),
+    };
+    match resp {
+        Ok(r) => Ok(HttpStreamState {
+            url: url.to_string(),
+            reader: Box::new(BufReader::new(r.into_reader())),
+            chunked: false,
+            remaining_chunk: 0,
+            eof: false,
+        }),
+        Err(ureq::Error::Status(code, r)) => {
+            let text = r.into_string().unwrap_or_default();
+            if text.is_empty() {
+                Err(format!("HTTP stream error {code}"))
+            } else {
+                Err(format!("HTTP stream error {code}: {text}"))
+            }
+        }
+        Err(ureq::Error::Transport(t)) => Err(format!("HTTP stream request failed: {t}")),
+    }
+}
+
+#[cfg(all(windows, target_env = "gnu"))]
+fn http_stream_connect(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+) -> Result<HttpStreamState, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let Some(rest) = url.strip_prefix("http://") else {
+        return Err(format!(
+            "unsupported URL '{url}' (HTTPS requires the windows-msvc build with native-tls)"
+        ));
+    };
+    let (host_port, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if host_port.is_empty() {
+        return Err(format!("invalid URL '{url}': missing host"));
+    }
+    let (host, addr) = if host_port.contains(':') {
+        (host_port, host_port.to_string())
+    } else {
+        (host_port, format!("{host_port}:80"))
+    };
+
+    let mut stream =
+        TcpStream::connect(&addr).map_err(|e| format!("cannot connect to '{addr}': {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+    let req = if let Some(b) = body {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nAccept: text/event-stream, */*\r\nConnection: close\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n\r\n{b}",
+            b.len()
+        )
+    } else {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nAccept: text/event-stream, */*\r\nConnection: close\r\n\r\n"
+        )
+    };
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("HTTP stream write failed: {e}"))?;
+    let _ = stream.flush();
+
+    let mut reader = BufReader::new(stream);
+    let mut header_line = String::new();
+    let status_n = reader
+        .read_line(&mut header_line)
+        .map_err(|e| format!("HTTP stream read status failed: {e}"))?;
+    if status_n == 0 {
+        return Err("HTTP stream closed before response headers".to_string());
+    }
+    let status_code = header_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(200);
+    let mut chunked = false;
+    loop {
+        header_line.clear();
+        let n = reader
+            .read_line(&mut header_line)
+            .map_err(|e| format!("HTTP stream read header failed: {e}"))?;
+        if n == 0 || header_line == "\r\n" || header_line == "\n" {
+            break;
+        }
+        let lower = header_line.to_ascii_lowercase();
+        if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+            chunked = true;
+        }
+    }
+    if status_code >= 400 {
+        return Err(format!("HTTP stream error {status_code}"));
+    }
+    Ok(HttpStreamState {
+        url: url.to_string(),
+        reader: Box::new(reader),
+        chunked,
+        remaining_chunk: 0,
+        eof: false,
+    })
+}
+
+/// Opens a streaming HTTP/SSE connection (`GET` or `POST`), enforcing `@allow(net: ...)`
+/// and `@limit(steps: ...)`. Supports `mock_http` when `KRELL_TEST_MODE=1`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_http_stream_open(
+    method_h: i64,
+    url_h: i64,
+    body_h: i64,
+    err_out: *mut i64,
+) -> i64 {
+    let (method, url, body, denied) = with_store(|s| {
+        let m = s.get_str(method_h).unwrap_or_default();
+        let u = s.get_str(url_h).unwrap_or_default();
+        let b = s.get_str(body_h).unwrap_or_default();
+        let d = s.check_net_perm(&u).err();
+        s.release(method_h);
+        s.release(url_h);
+        s.release(body_h);
+        (m, u, b, d)
+    });
+    charge_builtin_step();
+    if let Some(msg) = denied {
+        set_err(err_out, msg);
+        return 0;
+    }
+    let upper = method.to_ascii_uppercase();
+    if upper != "GET" && upper != "POST" {
+        set_err(
+            err_out,
+            format!(
+                "http_stream_open: unsupported method '{method}' (expected \"GET\" or \"POST\")"
+            ),
+        );
+        return 0;
+    }
+    if is_test_mode() {
+        let mocked = test_mocks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .http
+            .get(&url)
+            .cloned();
+        if let Some(resp) = mocked {
+            clear_err(err_out);
+            let state = HttpStreamState {
+                url,
+                reader: Box::new(std::io::BufReader::new(std::io::Cursor::new(
+                    resp.into_bytes(),
+                ))),
+                chunked: false,
+                remaining_chunk: 0,
+                eof: false,
+            };
+            return with_http_streams(|t| {
+                let id = t.next_id;
+                t.next_id += 1;
+                t.handles.insert(id, std::sync::Arc::new(Mutex::new(state)));
+                id
+            });
+        }
+    }
+    let req_body = if upper == "POST" {
+        Some(body.as_str())
+    } else {
+        None
+    };
+    match http_stream_connect(&upper, &url, req_body) {
+        Ok(state) => {
+            clear_err(err_out);
+            with_http_streams(|t| {
+                let id = t.next_id;
+                t.next_id += 1;
+                t.handles.insert(id, std::sync::Arc::new(Mutex::new(state)));
+                id
+            })
+        }
+        Err(msg) => {
+            set_err(err_out, msg);
+            0
+        }
+    }
+}
+
+/// Reads the next line/chunk from a streaming HTTP/SSE handle.
+/// Returns `""` on EOF, keeps trailing `"\n"` on non-EOF lines so blank SSE
+/// separators (`"\n"`) remain distinguishable from EOF. Enforces `@allow(net: ...)`
+/// and `@limit(steps/memory: ...)` on every chunk.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_http_stream_next(handle_id: i64, err_out: *mut i64) -> i64 {
+    charge_builtin_step();
+    let entry = with_http_streams(|t| t.handles.get(&handle_id).cloned());
+    let Some(arc) = entry else {
+        set_err(
+            err_out,
+            format!("http_stream_next: invalid or closed stream handle {handle_id}"),
+        );
+        return 0;
+    };
+    let mut state = arc.lock().unwrap_or_else(|e| e.into_inner());
+    let denied = with_store(|s| s.check_net_perm(&state.url).err());
+    if let Some(msg) = denied {
+        set_err(err_out, msg);
+        return 0;
+    }
+    match read_stream_line(&mut state) {
+        Ok(line) => {
+            clear_err(err_out);
+            with_store(|s| s.insert(HeapObj::Str(line)))
+        }
+        Err(msg) => {
+            set_err(err_out, msg);
+            0
+        }
+    }
+}
+
+/// Closes a streaming HTTP/SSE handle and releases its underlying reader/socket.
+/// Closing an invalid or already-closed handle is a safe no-op.
+#[no_mangle]
+pub extern "C" fn krell_rt_http_stream_close(handle_id: i64) {
+    with_http_streams(|t| {
+        t.handles.remove(&handle_id);
+    });
+}
+
 #[cfg(windows)]
 #[repr(C)]
 struct ProcessMemoryCounters {
@@ -5692,5 +6106,86 @@ mod tests {
         let n2 = with_store(|s| s.insert(HeapObj::Str("lt_ten".to_string())));
         krell_rt_prop_seed(42);
         assert_eq!(krell_rt_prop_check_int(n2, 200, 0, 100, lt_ten), 0);
+    }
+
+    #[test]
+    fn http_stream_mock_chunks_perms_and_close() {
+        let _guard = test_store_guard();
+        std::env::set_var("KRELL_TEST_MODE", "1");
+        let url = "http://mock.krell.test/sse";
+        let sse = "data: one\r\n\r\ndata: two\n\ndata: [DONE]";
+
+        // Register mock via krell_rt_mock_http.
+        let uh = with_store(|s| s.insert(HeapObj::Str(url.to_string())));
+        let rh = with_store(|s| s.insert(HeapObj::Str(sse.to_string())));
+        krell_rt_mock_http(uh, rh);
+
+        // Invalid method fails cleanly with explicit error.
+        let mut err_h = 0i64;
+        let mh = with_store(|s| s.insert(HeapObj::Str("DELETE".to_string())));
+        let uh = with_store(|s| s.insert(HeapObj::Str(url.to_string())));
+        let bh = with_store(|s| s.insert(HeapObj::Str(String::new())));
+        let bad_h = unsafe { krell_rt_http_stream_open(mh, uh, bh, &mut err_h) };
+        assert_eq!(bad_h, 0);
+        assert_ne!(err_h, 0);
+        let bad_msg = with_store(|s| {
+            let m = s.get_str(err_h).unwrap_or_default();
+            s.release(err_h);
+            m
+        });
+        assert!(bad_msg.contains("unsupported method"), "got: {bad_msg}");
+
+        // Valid open streams line-by-line, preserving blank SSE separator lines.
+        let mh = with_store(|s| s.insert(HeapObj::Str("POST".to_string())));
+        let uh = with_store(|s| s.insert(HeapObj::Str(url.to_string())));
+        let bh = with_store(|s| s.insert(HeapObj::Str("{\"prompt\":\"hi\"}".to_string())));
+        let h = unsafe { krell_rt_http_stream_open(mh, uh, bh, &mut err_h) };
+        assert!(h > 0 && err_h == 0);
+
+        let expected = ["data: one\n", "\n", "data: two\n", "\n", "data: [DONE]", ""];
+        for exp in expected {
+            let ch = unsafe { krell_rt_http_stream_next(h, &mut err_h) };
+            assert_eq!(err_h, 0);
+            let got = with_store(|s| {
+                let v = s.get_str(ch).unwrap_or_default();
+                s.release(ch);
+                v
+            });
+            assert_eq!(got, exp);
+        }
+
+        // Mid-stream @allow(net: false) denies next read on an open handle.
+        unsafe {
+            krell_rt_perm_push(b"deny_net".as_ptr() as i64, 8, 0, 0, 0, 0, 0, 1, 0);
+        }
+        let ch = unsafe { krell_rt_http_stream_next(h, &mut err_h) };
+        assert_eq!(ch, 0);
+        assert_ne!(err_h, 0);
+        let perm_msg = with_store(|s| {
+            let m = s.get_str(err_h).unwrap_or_default();
+            s.release(err_h);
+            m
+        });
+        assert!(perm_msg.contains("permission denied"), "got: {perm_msg}");
+
+        // Opening with @allow(net: false) also fails before mock lookup.
+        let mh = with_store(|s| s.insert(HeapObj::Str("GET".to_string())));
+        let uh = with_store(|s| s.insert(HeapObj::Str(url.to_string())));
+        let bh = with_store(|s| s.insert(HeapObj::Str(String::new())));
+        let denied_h = unsafe { krell_rt_http_stream_open(mh, uh, bh, &mut err_h) };
+        assert_eq!(denied_h, 0);
+        assert_ne!(err_h, 0);
+        with_store(|s| s.release(err_h));
+        krell_rt_perm_pop();
+
+        // Close is idempotent; reading after close returns an explicit error.
+        krell_rt_http_stream_close(h);
+        krell_rt_http_stream_close(h);
+        let after_close = unsafe { krell_rt_http_stream_next(h, &mut err_h) };
+        assert_eq!(after_close, 0);
+        assert_ne!(err_h, 0);
+        with_store(|s| s.release(err_h));
+
+        krell_rt_mock_reset();
     }
 }

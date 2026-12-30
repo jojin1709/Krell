@@ -3418,6 +3418,82 @@ impl Checker {
                     }
                     return Ok(Type::None);
                 }
+                if name == "http_stream_open" {
+                    if args.len() != 3 {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_stream_open' expects 3 arguments, found {}",
+                                args.len()
+                            ),
+                            "Call it like `http_stream_open(\"GET\", \"http://example.com/events\", \"\")`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    let t2 = self.check_expr_expect(&args[2], Some(&Type::String))?;
+                    if t0 != Type::String || t1 != Type::String || t2 != Type::String {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_stream_open' expects (string, string, string), found ({}, {}, {})",
+                                t0.display_name(),
+                                t1.display_name(),
+                                t2.display_name()
+                            ),
+                            "Pass (method, url, body) strings.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Int)));
+                }
+                if name == "http_stream_next" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_stream_next' expects 1 argument, found {}",
+                                args.len()
+                            ),
+                            "Call it like `http_stream_next(handle)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'http_stream_next' expects an int handle, found {}",
+                                t.display_name()
+                            ),
+                            "Pass the handle returned by `http_stream_open`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "http_stream_close" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_stream_close' expects 1 argument, found {}",
+                                args.len()
+                            ),
+                            "Call it like `http_stream_close(handle)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'http_stream_close' expects an int handle, found {}",
+                                t.display_name()
+                            ),
+                            "Pass the handle returned by `http_stream_open`.",
+                        ));
+                    }
+                    return Ok(Type::None);
+                }
                 if name == "http_get" {
                     if args.len() != 1 {
                         return Err(diag(
@@ -3626,6 +3702,82 @@ impl Checker {
                             args[0].span,
                             "'tcp_close' expects an int handle",
                             "Pass a listener or stream handle.",
+                        ));
+                    }
+                    return Ok(Type::None);
+                }
+                if name == "http_stream_open" {
+                    if args.len() != 3 {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_stream_open' expects 3 arguments, found {}",
+                                args.len()
+                            ),
+                            "Call it like `http_stream_open(\"GET\", \"http://example.com/events\", \"\")`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    let t2 = self.check_expr_expect(&args[2], Some(&Type::String))?;
+                    if t0 != Type::String || t1 != Type::String || t2 != Type::String {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_stream_open' expects (string, string, string), found ({}, {}, {})",
+                                t0.display_name(),
+                                t1.display_name(),
+                                t2.display_name()
+                            ),
+                            "Pass (method, url, body) strings.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::Int)));
+                }
+                if name == "http_stream_next" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_stream_next' expects 1 argument, found {}",
+                                args.len()
+                            ),
+                            "Call it like `http_stream_next(handle)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'http_stream_next' expects an int handle, found {}",
+                                t.display_name()
+                            ),
+                            "Pass the handle returned by `http_stream_open`.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "http_stream_close" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_stream_close' expects 1 argument, found {}",
+                                args.len()
+                            ),
+                            "Call it like `http_stream_close(handle)`.",
+                        ));
+                    }
+                    let t = self.check_expr_expect(&args[0], Some(&Type::Int))?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'http_stream_close' expects an int handle, found {}",
+                                t.display_name()
+                            ),
+                            "Pass the handle returned by `http_stream_open`.",
                         ));
                     }
                     return Ok(Type::None);

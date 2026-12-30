@@ -799,7 +799,7 @@ fun load_report(name: string) -> string ! {
   - `race(a, b) -> int`: runs two zero-arg functions or inline lambdas concurrently with inherited `@allow` and `@limit` budgets, waits for the first to finish, joins both before returning so neither can outlive the call, and returns `0` or `1`.
   - `join_timeout(handle: int, timeout_ms: int) -> bool !`: waits up to `timeout_ms` ms for a spawned thread handle; returns `true` if completed and joined, `false` if timed out (leaving the handle tracked for a later `join` or enclosing `scope` exit), and errors if `timeout_ms < 0`.
 - **Test-scoped `fs`/`net` mocking (`krell test` only)**:
-  - `mock_fs(path: string, content: string)`, `mock_http(url: string, response: string)`, and `mock_reset()` register/clear in-memory mocks for `file_exists`, `read_file`, `write_file`, `append_file`, `http_get`, and `http_post`.
+  - `mock_fs(path: string, content: string)`, `mock_http(url: string, response: string)`, and `mock_reset()` register/clear in-memory mocks for `file_exists`, `read_file`, `write_file`, `append_file`, `http_get`, `http_post`, and `http_stream_open`.
   - Mocks are **only** active when `krell test` runs (`KRELL_TEST_MODE=1`). Calling `mock_*` in normal `krell run`/`krell build` binaries fails immediately with a runtime error.
   - `@allow` permission checks always run **before** mock lookup, so mocks can never bypass a denied capability or path restriction.
 - **Property-based testing (`krell test`)**:
@@ -816,6 +816,10 @@ fun load_report(name: string) -> string ! {
   - Syntax: `fun name[T, U](a: T, b: U) -> R` (including fallible `-> R !` and generic types inside `[T]` / `map[K, V]`).
   - Type arguments are inferred at each call site and monomorphized before IR lowering and Cranelift codegen — zero runtime boxing, exact `err_out` ABI, and exact RC refcounting.
   - Conflicting type bindings, wrong arity, uninferred type parameters, and invalid operations on instantiated bodies are rejected at compile time with clear diagnostics.
+- **Streaming HTTP / SSE client**:
+  - `http_stream_open(method: string, url: string, body: string) -> int !`: opens a streaming HTTP/HTTPS connection (`"GET"` or `"POST"`, sending `Accept: text/event-stream, */*`), enforcing `@allow(net: ...)` and `@limit(steps: ...)`. Supports in-memory line-by-line streaming mocks via `mock_http(url, response)` when `KRELL_TEST_MODE=1`.
+  - `http_stream_next(handle: int) -> string !`: reads the next line/chunk (up to 1 MiB safety cap). Preserves trailing `"\n"` (normalizing `"\r\n"` to `"\n"`) so blank SSE event separators (`"\n"`) remain distinguishable from true EOF (`""`). Re-checks `@allow(net: ...)` and charges `@limit(steps/memory: ...)` on every chunk.
+  - `http_stream_close(handle: int)`: closes and releases the stream handle (idempotent; safe on already-closed handles).
 - **Safety limits note**: `@limit` and `@allow` are runtime safety guardrails, **not** a secure sandbox against untrusted native code.
 
 
