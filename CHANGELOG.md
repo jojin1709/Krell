@@ -8,6 +8,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.11.0] — 2026-12-30
+
+AI-agent streaming, incremental tooling, FFI module ergonomics, and pure-compute WebAssembly build release adding **streaming HTTP/SSE** (`http_stream_open/next/close`), **per-module caching & incremental `krell check` / LSP**, **imported `extern "C"` merging + SQLite FFI & retry/backoff examples**, and **`krell build --target wasm32`**.
+
+### Added
+- **Streaming HTTP / SSE Client (`483b7cb`):** `http_stream_open(method, url, body) -> int !`, `http_stream_next(handle) -> string !`, and `http_stream_close(handle)` with per-stream locking, `Transfer-Encoding: chunked` decoding on `windows-gnu` (and native `ureq` streaming + HTTPS on other targets), preserved trailing `\n` so blank SSE separators stay distinct from EOF (`""`), 1 MiB line cap, `mock_http` support under `KRELL_TEST_MODE=1`, and per-chunk `@allow(net: ...)` + `@limit(steps/memory: ...)` enforcement.
+- **Per-Module Caching & Incremental `krell check` / LSP (`0f04c40`):** zero-dep FNV-1a cache keys over compiler version, canonical module path, source bytes, `krell.toml`/`krell.lock` state, and sorted transitive import hashes. Adds `--no-cache` and `"cached":true|false` in `krell check --json`, plus in-memory `MemCheckCache` in `krell lsp` v2 with safe invalidation on edits, missing imports, and `didClose`.
+- **Imported `extern "C"` Merging, SQLite FFI Example & Retry Helper (`0003cd6`):** `modules.rs` now preserves and deduplicates `extern "C"` declarations from imported modules. Added `examples/sqlite_ffi/` (`[link]` + `ptr` handle wrapper with leak-free cleanup) and `examples/retry/` (`backoff_delay_ms`, `http_get_with_retry` respecting `@limit` and never retrying `@allow` denials).
+- **Minimal True `wasm32` Build Target (`68eef1a`):** `krell build --target wasm32` emits standalone WebAssembly 1.0 MVP binaries (`.wasm`, zero external deps) exporting pure/compute functions (`int`, `float`, `bool`, `void`, arithmetic, calls, `if`/`else`/`while`) and rejecting host-bound builtins (`fs`, `net`, threads, `extern "C"`, fallible functions, heap types) with clear compile errors.
+
+---
+
 ## [0.10.0] — 2026-12-30
 
 Systems interop, generics, and multi-threaded runtime scalability release adding **`extern "C"` FFI** with external library linking and opaque `ptr` handles, **monomorphized generic functions** (`fun name[T](...)`), and the production **16-shard `ShardedStore`** (**7.21× faster** under 8-thread contention).
