@@ -2071,7 +2071,85 @@ fn e2e_int_add_sub_mul_overflow() {
             err.to_ascii_lowercase().contains("overflow"),
             "expected overflow error for {expr}, got: {err}"
         );
+        assert!(
+            !err.to_ascii_lowercase().contains("division"),
+            "overflow error for {expr} should not say 'division', got: {err}"
+        );
+        assert!(
+            err.contains(":2"),
+            "expected line 2 in overflow error for {expr}, got: {err}"
+        );
+        assert!(
+            err.contains(".krl"),
+            "expected filename in overflow error for {expr}, got: {err}"
+        );
     }
+}
+
+#[test]
+fn e2e_regex_attacks_malayalam_and_step_limit() {
+    // 1. Catastrophic/many-star patterns, long input, and Malayalam must not hang or crash.
+    let src = r#"
+fun main() {
+    let long_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    say(regex_match("(a*)*b", long_a))
+    say(regex_match("a*a*a*a*a*a*a*a*b", long_a))
+    say(regex_match("നമ.+ം", "പറയൂ നമസ്കാരം കൂട്ടുകാരാ"))
+    say(regex_replace("നമസ്കാരം", "നമസ്കാരം ലോകം", "Hello"))
+    let many_stars = "a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b"
+    say(regex_replace(many_stars, long_a, "X"))
+}
+"#;
+    let (out, err, code, dur) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(dur.as_secs() < 15, "regex took too long: {dur:?}");
+    assert!(out.contains("false"), "stdout: {out}");
+    assert!(out.contains("true"), "stdout: {out}");
+    assert!(out.contains("Hello ലോകം"), "stdout: {out}");
+
+    // 2. @limit(steps) MUST count regex work and terminate cleanly.
+    let limited = r#"
+@limit(steps: 50)
+fun main() {
+    let long_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    say(regex_match("a*a*a*a*a*a*b", long_a))
+}
+"#;
+    let (_out, err, code, _) = run_ks(limited);
+    assert_eq!(code, 1, "expected step limit exit 1, stderr: {err}");
+    assert!(
+        err.to_ascii_lowercase().contains("step limit"),
+        "expected step limit error from regex, got: {err}"
+    );
+}
+
+#[test]
+fn e2e_csv_parse_attacks() {
+    let src = r#"
+fun main() {
+    // Broken / unclosed quotes must not crash or hang.
+    let r1 = csv_parse("\"unclosed")
+    say(len(r1))
+    let r2 = csv_parse("a,\"b\nc")
+    say(len(r2))
+    let r3 = csv_parse("\"\"\"onlyquotes")
+    say(len(r3))
+    let r4 = csv_parse("")
+    say(len(r4))
+    // Huge input (5000 rows) must complete cleanly with zero leaks.
+    var big = ""
+    var i = 0
+    while (i < 5000) {
+        big = big + "row,val\n"
+        i = i + 1
+    }
+    let rows = csv_parse(big)
+    say(len(rows))
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("5000"), "stdout: {out}");
 }
 
 #[test]

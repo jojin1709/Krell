@@ -783,5 +783,18 @@ fun load_report(name: string) -> string ! {
 6. **`codegen`**: push/pop contract frame around `@limit` functions; emit step checks on call entries & loop back-edges when `program.has_limits`.
 7. **`cli` & E2E tests**: step limit exceeded, memory limit exceeded, nested tighten-only limits, unannotated helper inheriting caller's budget, zero-overhead check when unused, and `KRELL_CHECK_LEAKS=1` verification.
 
+## 11. Implemented v0.6.0–v0.7.0 Additions
+
+- **Checked signed integer arithmetic**: `+`, `-`, `*` emit Cranelift `sadd_overflow` / `ssub_overflow` / `smul_overflow`. Division and modulo guard `rhs == 0` and `i64::MIN / -1` (`i64::MIN % -1`). Any overflow prints `runtime error at <file>:<line>` / `integer overflow` with a stack trace and exits with code `1`.
+- **Enums & exhaustive `match`**: `enum` declarations (including `pub enum`), `Enum.Variant` tags (zero-heap `i64`), and `match` statements on enums, `int`, `string`, and `bool` with wildcard `_` and exhaustiveness checking.
+- **f-strings**: `f"... {expr} ..."` interpolation strings with `{{` / `}}` literal braces.
+- **Networking & server builtins**: `http_serve(addr, body, max_requests) -> !`, `tcp_listen`, `tcp_accept`, `tcp_read`, `tcp_write`, and `tcp_close`, enforcing `@allow(net: ...)`.
+- **CSV & Regex builtins**:
+  - `csv_parse(text: string) -> [[string]]` parses RFC-4180-style CSV incrementally into `Store` (unclosed quotes do not crash or hang), charging `@limit(memory)` per row and `@limit(steps)` per row and every 64 characters.
+  - `regex_match(pattern, text) -> bool` and `regex_replace(pattern, text, replacement) -> string` match Unicode scalar values (`chars()`, including Malayalam), support `. ^ $ * + ? [...] \d \w \s`, collapse consecutive duplicate `*` atoms, cap compiled patterns at `512` tokens, use a memoized `(token, index)` table (capped at 2 MB), and charge `@limit(steps)` during matching and replacement.
+- **Project manifest (`krell.toml`)**: `[package]` (`name`, `version`, `entry`) and `[dependencies]` local path entries (`name = { path = "../dir" }` or `name = "../file.krl"`).
+- **Safety limits note**: `@limit` and `@allow` are runtime safety guardrails, **not** a secure sandbox against untrusted native code.
+
+
 
 

@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D6?style=flat-square" alt="Windows, Linux, macOS">
-  <img src="https://img.shields.io/badge/Status-v0.6.0%20Latest-238636?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-v0.7.0%20Latest-238636?style=flat-square" alt="Status">
   <a href="https://github.com/jojin1709/krell/actions/workflows/ci.yml"><img src="https://github.com/jojin1709/krell/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
   <br>
@@ -48,11 +48,11 @@
 - **Explicit Error Handling (No Hidden Exceptions)** — Fallible functions (`-> T !` / `-> !`) use a hidden `err_out` pointer with **zero heap allocation on the success path**. Callers handle errors with `try`, short-circuiting `or`, or `catch err { ... }` (void `-> !` calls may fall through after `catch`). `main() -> !` prints the error and exits `1`.
 - **Native Speed via Cranelift** — Compiles straight to native `x86_64` COFF object code and links with bundled `lld-link.exe` against `krell_runtime.dll` (no interpreter, VM, or external C toolchain required in release builds).
 - **No Garbage Collector** — `int`, `float`, and `bool` are native Cranelift values (`i64`/`f64`/`i64`). Heap values (`string`, `struct`, `[T]`, `map[K, V]`, `json`) live in a thread-safe reference-counted slab `Store` (`OnceLock<Mutex<Store>>`) with **iterative** release (verified at 100,000+ depth) and on-demand `collect_cycles()`.
-- **Checked Runtime Errors & Stack Traces** — Array out-of-bounds, `pop()` on empty array, `remove_at()` out-of-bounds, `substr()` out-of-range, integer/float divide by zero, integer modulo by zero, `i64::MIN / -1`, and excessive recursion (`MAX_CALL_DEPTH = 100,000` on a 128 MB user stack) print a friendly message with file, line, and zero-allocation runtime stack trace, and exit with code `1`.
+- **Checked Runtime Errors & Stack Traces** — Array out-of-bounds, `pop()` on empty array, `remove_at()` out-of-bounds, `substr()` out-of-range, integer/float divide by zero, integer modulo by zero, checked signed integer overflow (`+`, `-`, `*`, and `i64::MIN / -1`), and excessive recursion (`MAX_CALL_DEPTH = 100,000` on a 128 MB user stack) print a friendly message with file, line, and zero-allocation runtime stack trace, and exit with code `1`.
 - **Friendly Compile Diagnostics** — Invalid syntax and type errors report file, line, column, caret, plain-English explanation, and a suggested fix, with `MAX_DEPTH = 128` on an 8 MB parser thread. Supports `NO_COLOR` and `--json` for tooling.
 - **Milestone 4 Standard Builtins** — Unicode-aware string functions (`len`, `substr`, `trim`, `to_upper`, `to_lower`, `contains`, `starts_with`, `ends_with`, `replace`, fallible `split`, `parse_int`, `parse_float`), math & conversions (`abs`, `min`, `max`, `floor`, `ceil`, `round`, `pow`, `sqrt`, `to_float`, fallible `to_int`), file I/O (`read_file`, `write_file`, `append_file`, `file_exists`), keyboard `input()`, and `serde_json` JSON (`json` type).
 - **Safety Limits (`@limit` & `@allow`) — not a secure sandbox** — `@limit(memory: 64MB, steps: 1_000_000)` enforces live heap-byte and call/loop step budgets **per thread tree** (spawned threads share the parent's remaining `Arc<Mutex<ContractFrame>>` budget; zero extra loop instructions when unused; tighten-only nesting). `@allow(fs.read: "data/", fs.write: false, net: false)` enforces tighten-only, thread-inherited file and network permissions with path normalization and UNC/device rejection. These are guardrails against accidental bugs, not a secure sandbox against untrusted code.
-- **Networking, Threads & Tooling (v0.5.0)** — `spawn(worker)` / `join(t)` multi-threading, HTTPS/TLS via Windows SChannel (`native-tls` on MSVC/release builds), `krell fmt [--check]`, and minimal stdio `krell lsp`.
+- **Networking, CSV, Regex, Threads & Tooling (v0.7.0)** — `spawn(worker)` / `join(t)` multi-threading, HTTPS/TLS via Windows SChannel (`native-tls` on MSVC/release builds), `http_serve` & TCP sockets, `csv_parse(text)` (incremental with `@limit` accounting), `regex_match`/`regex_replace` (Unicode/Malayalam-safe, memoized, max 512 tokens, `@limit(steps)` counted), `krell.toml` local path `[dependencies]`, `krell test`, `krell fmt [--check]`, and stdio `krell lsp` v2.
 - **Simple, Modular Workspace** — Seven focused Rust crates (`lexer` → `parser` → `types` → `ir` → `codegen` → `runtime` → `cli`).
 
 ---
@@ -125,7 +125,7 @@ Nested `@limit` and `@allow` scopes are **tighten-only** (inner functions cannot
 
 ### Use Krell (no Rust, MinGW, or Visual Studio needed)
 
-Download **`krell-windows-x86_64.zip`** (and optional `.sha256` checksum) from the **[`v0.6.0` release](https://github.com/jojin1709/Krell/releases/tag/v0.6.0)** and unzip it — nothing else to install:
+Download **`krell-windows-x86_64.zip`** (and optional `.sha256` checksum) from the **[`v0.7.0` release](https://github.com/jojin1709/Krell/releases/tag/v0.7.0)** and unzip it — nothing else to install:
 
 ```powershell
 .\krell.exe --version
@@ -175,7 +175,7 @@ cargo run -p cli -- run examples/config.krl
 | `krell test [path]` | Discover and run `*_test.krl` files with `KRELL_CHECK_LEAKS=1`, reporting pass/fail timings. |
 | `krell fmt [--check] <file>` | Format a `.krl` source file in place (4-space indent, LF newlines, idempotent) or check formatting in CI. |
 | `krell lsp` | Run the stdio Language Server Protocol server (diagnostics, hover, definition, completion, formatting). |
-| `krell version` / `--version` | Print the Krell version (`krell 0.6.0`). |
+| `krell version` / `--version` | Print the Krell version (`krell 0.7.0`). |
 
 ### VS Code Extension
 

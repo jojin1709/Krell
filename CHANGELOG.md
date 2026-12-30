@@ -8,6 +8,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.7.0] — 2026-12-30
+
+Hardening release: accurate checked overflow errors, bounded/memoized regex matching with `@limit(steps)` accounting, incremental CSV parsing, plus `csv_parse`, `regex_match`/`regex_replace`, and `krell.toml` local path `[dependencies]`.
+
+### Added
+- **CSV & Regex Builtins:** `csv_parse(text: string) -> [[string]]`, `regex_match(pattern, text) -> bool`, and `regex_replace(pattern, text, replacement) -> string`.
+- **Manifest Path Dependencies:** `krell.toml` now supports `[dependencies]` with local paths (`name = { path = "../dir" }` or `name = "../file.krl"`).
+
+### Fixed & Hardened
+- **Checked Integer Overflow Error Message:** `+`, `-`, `*`, and `i64::MIN / -1` all exit with code `1` and file:line reporting `integer overflow` (no longer falsely claiming `integer division overflow (i64::MIN / -1)` for `+`, `-`, and `*`).
+- **Regex Safety & `@limit(steps)`:** capped patterns at `512` tokens, collapsed consecutive duplicate `*` atoms (e.g. `a*a*a*` → `a*`), added a 2 MB memoized `(token, index)` table to prevent pathological backtracking hangs, verified Unicode/Malayalam (`നമസ്കാരം`) handling, and wired `charge_builtin_step()` into `rx_match_from` and `rx_replace_all` so `@limit(steps)` counts regex work.
+- **CSV Parsing Safety:** `krell_rt_csv_parse` now parses and inserts rows incrementally into `Store` (so `@limit(memory)` stops huge inputs while parsing) and charges `@limit(steps)` on every row and every 64 characters.
+- **`krell run` bare entry filename:** fixed `cmd_run` to prepend `./` when launching a bare executable name in the current directory.
+
+---
+
 ## [0.6.0] — 2026-12-29
 
 ### Added

@@ -964,10 +964,7 @@ fn format_div_zero_error(file: &str, line: i64) -> String {
 }
 
 fn format_overflow_error(file: &str, line: i64) -> String {
-    format!(
-        "runtime error at {}:{}\n  integer division overflow (i64::MIN / -1)",
-        file, line
-    )
+    format!("runtime error at {}:{}\n  integer overflow", file, line)
 }
 
 fn format_oob_error(file: &str, line: i64, idx: i64, len: i64) -> String {
@@ -1016,6 +1013,34 @@ fn global_store() -> &'static Mutex<Store> {
 
 fn thread_table() -> &'static Mutex<ThreadTable> {
     THREAD_TABLE.get_or_init(|| Mutex::new((1, HashMap::new())))
+}
+
+fn current_call_loc() -> (String, i64) {
+    CALL_STACK.with(|st| {
+        if let Some(f) = st.borrow().last() {
+            let file = unsafe { read_utf8(f.file_ptr, f.file_len) };
+            (file, f.line)
+        } else {
+            ("<runtime>".to_string(), 0)
+        }
+    })
+}
+
+#[inline]
+fn charge_builtin_step() {
+    let err = with_store(|s| {
+        if !s.has_active_contracts() {
+            None
+        } else {
+            let (file, line) = current_call_loc();
+            s.charge_step(&file, line)
+        }
+    });
+    if let Some(msg) = err {
+        eprintln!("{msg}");
+        print_stack_trace();
+        std::process::exit(1);
+    }
 }
 
 fn print_stack_trace() {
@@ -1354,15 +1379,37 @@ pub extern "C" fn krell_rt_args() -> i64 {
     })
 }
 
-fn csv_parse_rows(text: &str) -> Vec<Vec<String>> {
-    let mut rows: Vec<Vec<String>> = Vec::new();
+fn push_csv_row(s: &mut Store, row: Vec<String>, row_handles: &mut Vec<i64>) {
+    let col_handles: Vec<i64> = row.into_iter().map(|c| s.insert(HeapObj::Str(c))).collect();
+    let rh = s.insert(HeapObj::Array {
+        elem_kind: ValKind::Heap,
+        items: col_handles,
+    });
+    row_handles.push(rh);
+}
+
+/// Parse RFC-4180-style CSV text into `[[string]]`, inserting rows incrementally
+/// so `@limit(memory)` and `@limit(steps)` apply while parsing.
+#[no_mangle]
+pub extern "C" fn krell_rt_csv_parse(text_h: i64) -> i64 {
+    let text = with_store(|s| {
+        let t = s.get_str_ref(text_h).unwrap_or("").to_string();
+        s.release(text_h);
+        t
+    });
+    let mut row_handles: Vec<i64> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut field = String::new();
     let mut chars = text.chars().peekable();
     let mut in_quotes = false;
     let mut saw_any = false;
+    let mut char_steps: usize = 0;
 
     while let Some(ch) = chars.next() {
+        char_steps += 1;
+        if char_steps.is_multiple_of(64) {
+            charge_builtin_step();
+        }
         if in_quotes {
             if ch == '"' {
                 if chars.peek() == Some(&'"') {
@@ -1389,12 +1436,16 @@ fn csv_parse_rows(text: &str) -> Vec<Vec<String>> {
                         chars.next();
                     }
                     row.push(std::mem::take(&mut field));
-                    rows.push(std::mem::take(&mut row));
+                    charge_builtin_step();
+                    let finished = std::mem::take(&mut row);
+                    with_store(|s| push_csv_row(s, finished, &mut row_handles));
                     saw_any = false;
                 }
                 '\n' => {
                     row.push(std::mem::take(&mut field));
-                    rows.push(std::mem::take(&mut row));
+                    charge_builtin_step();
+                    let finished = std::mem::take(&mut row);
+                    with_store(|s| push_csv_row(s, finished, &mut row_handles));
                     saw_any = false;
                 }
                 other => {
@@ -1406,32 +1457,10 @@ fn csv_parse_rows(text: &str) -> Vec<Vec<String>> {
     }
     if saw_any || !field.is_empty() || !row.is_empty() {
         row.push(field);
-        rows.push(row);
+        charge_builtin_step();
+        with_store(|s| push_csv_row(s, row, &mut row_handles));
     }
-    rows
-}
-
-/// Parse RFC-4180-style CSV text into `[[string]]`.
-#[no_mangle]
-pub extern "C" fn krell_rt_csv_parse(text_h: i64) -> i64 {
-    let text = with_store(|s| {
-        let t = s.get_str_ref(text_h).unwrap_or("").to_string();
-        s.release(text_h);
-        t
-    });
-    let rows = csv_parse_rows(&text);
     with_store(|s| {
-        let row_handles: Vec<i64> = rows
-            .into_iter()
-            .map(|row| {
-                let col_handles: Vec<i64> =
-                    row.into_iter().map(|c| s.insert(HeapObj::Str(c))).collect();
-                s.insert(HeapObj::Array {
-                    elem_kind: ValKind::Heap,
-                    items: col_handles,
-                })
-            })
-            .collect();
         s.insert(HeapObj::Array {
             elem_kind: ValKind::Heap,
             items: row_handles,
@@ -1439,7 +1468,9 @@ pub extern "C" fn krell_rt_csv_parse(text_h: i64) -> i64 {
     })
 }
 
-#[derive(Clone)]
+const MAX_REGEX_TOKENS: usize = 512;
+
+#[derive(Clone, PartialEq)]
 enum RxAtom {
     Any,
     Lit(char),
@@ -1452,7 +1483,7 @@ enum RxAtom {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum RxQuant {
     One,
     ZeroOrMore,
@@ -1490,7 +1521,7 @@ fn rx_compile(pat: &str) -> (bool, bool, Vec<RxToken>) {
             end -= 1;
         }
     }
-    let mut tokens = Vec::new();
+    let mut tokens: Vec<RxToken> = Vec::new();
     while i < end {
         let atom = match chars[i] {
             '.' => {
@@ -1568,7 +1599,22 @@ fn rx_compile(pat: &str) -> (bool, bool, Vec<RxToken>) {
         } else {
             RxQuant::One
         };
-        tokens.push(RxToken { atom, quant });
+        // Collapse adjacent duplicate `*` atoms (e.g. `a*a*a*` -> `a*`).
+        let is_dup_star = quant == RxQuant::ZeroOrMore
+            && tokens
+                .last()
+                .is_some_and(|prev| prev.quant == RxQuant::ZeroOrMore && prev.atom == atom);
+        if !is_dup_star {
+            if tokens.len() >= MAX_REGEX_TOKENS {
+                let (file, line) = current_call_loc();
+                eprintln!(
+                    "runtime error at {file}:{line}\n  regex pattern too complex (max {MAX_REGEX_TOKENS} tokens)"
+                );
+                print_stack_trace();
+                std::process::exit(1);
+            }
+            tokens.push(RxToken { atom, quant });
+        }
     }
     (anchored_start, anchored_end, tokens)
 }
@@ -1591,78 +1637,118 @@ fn rx_atom_matches(atom: &RxAtom, ch: char) -> bool {
     }
 }
 
-fn rx_match_from(
-    tokens: &[RxToken],
-    text: &[char],
-    ti: usize,
+const MAX_REGEX_MEMO: usize = 2_000_000;
+
+struct RxCtx<'a> {
+    tokens: &'a [RxToken],
+    text: &'a [char],
     anchored_end: bool,
-    budget: &mut usize,
-) -> Option<usize> {
-    if *budget == 0 {
+    budget: usize,
+    seen: Option<Vec<bool>>,
+    stride: usize,
+}
+
+fn rx_match_from(ctx: &mut RxCtx<'_>, tok_idx: usize, ti: usize) -> Option<usize> {
+    let key = tok_idx * ctx.stride + ti;
+    if let Some(ref s) = ctx.seen {
+        if s[key] {
+            return None;
+        }
+    }
+    if ctx.budget == 0 {
         return None;
     }
-    *budget -= 1;
-    let Some(tok) = tokens.first() else {
-        return if !anchored_end || ti == text.len() {
+    ctx.budget -= 1;
+    charge_builtin_step();
+    let Some(tok) = ctx.tokens.get(tok_idx) else {
+        return if !ctx.anchored_end || ti == ctx.text.len() {
             Some(ti)
         } else {
+            if let Some(ref mut s) = ctx.seen {
+                s[key] = true;
+            }
             None
         };
     };
-    let rest = &tokens[1..];
-    match tok.quant {
+    let next_idx = tok_idx + 1;
+    let res = match tok.quant {
         RxQuant::One => {
-            if ti < text.len() && rx_atom_matches(&tok.atom, text[ti]) {
-                rx_match_from(rest, text, ti + 1, anchored_end, budget)
+            if ti < ctx.text.len() && rx_atom_matches(&tok.atom, ctx.text[ti]) {
+                rx_match_from(ctx, next_idx, ti + 1)
             } else {
                 None
             }
         }
         RxQuant::Optional => {
-            if ti < text.len() && rx_atom_matches(&tok.atom, text[ti]) {
-                if let Some(end) = rx_match_from(rest, text, ti + 1, anchored_end, budget) {
+            if ti < ctx.text.len() && rx_atom_matches(&tok.atom, ctx.text[ti]) {
+                if let Some(end) = rx_match_from(ctx, next_idx, ti + 1) {
                     return Some(end);
                 }
             }
-            rx_match_from(rest, text, ti, anchored_end, budget)
+            rx_match_from(ctx, next_idx, ti)
         }
         RxQuant::ZeroOrMore => {
             let mut max = ti;
-            while max < text.len() && rx_atom_matches(&tok.atom, text[max]) {
+            while max < ctx.text.len() && rx_atom_matches(&tok.atom, ctx.text[max]) {
                 max += 1;
             }
+            let mut found = None;
             for k in (ti..=max).rev() {
-                if let Some(end) = rx_match_from(rest, text, k, anchored_end, budget) {
-                    return Some(end);
+                if let Some(end) = rx_match_from(ctx, next_idx, k) {
+                    found = Some(end);
+                    break;
                 }
             }
-            None
+            found
         }
         RxQuant::OneOrMore => {
             let mut max = ti;
-            while max < text.len() && rx_atom_matches(&tok.atom, text[max]) {
+            while max < ctx.text.len() && rx_atom_matches(&tok.atom, ctx.text[max]) {
                 max += 1;
             }
             if max == ti {
-                return None;
-            }
-            for k in (ti + 1..=max).rev() {
-                if let Some(end) = rx_match_from(rest, text, k, anchored_end, budget) {
-                    return Some(end);
+                None
+            } else {
+                let mut found = None;
+                for k in (ti + 1..=max).rev() {
+                    if let Some(end) = rx_match_from(ctx, next_idx, k) {
+                        found = Some(end);
+                        break;
+                    }
                 }
+                found
             }
-            None
+        }
+    };
+    if res.is_none() {
+        if let Some(ref mut s) = ctx.seen {
+            s[key] = true;
         }
     }
+    res
 }
 
 fn rx_is_match(pattern: &str, text: &str) -> bool {
     let (anc_s, anc_e, tokens) = rx_compile(pattern);
     let chars: Vec<char> = text.chars().collect();
+    let stride = chars.len() + 1;
+    let memo_len = (tokens.len() + 1).saturating_mul(stride);
+    let seen = if memo_len <= MAX_REGEX_MEMO {
+        Some(vec![false; memo_len])
+    } else {
+        None
+    };
     let max_start = if anc_s { 0 } else { chars.len() };
-    let mut budget = 100_000usize;
+    let mut ctx = RxCtx {
+        tokens: &tokens,
+        text: &chars,
+        anchored_end: anc_e,
+        budget: 100_000,
+        seen,
+        stride,
+    };
     for start in 0..=max_start {
-        if rx_match_from(&tokens, &chars, start, anc_e, &mut budget).is_some() {
+        if rx_match_from(&mut ctx, 0, start).is_some() {
             return true;
         }
     }
@@ -1672,17 +1758,32 @@ fn rx_is_match(pattern: &str, text: &str) -> bool {
 fn rx_replace_all(pattern: &str, text: &str, replacement: &str) -> String {
     let (anc_s, anc_e, tokens) = rx_compile(pattern);
     let chars: Vec<char> = text.chars().collect();
+    let stride = chars.len() + 1;
+    let memo_len = (tokens.len() + 1).saturating_mul(stride);
+    let seen = if memo_len <= MAX_REGEX_MEMO {
+        Some(vec![false; memo_len])
+    } else {
+        None
+    };
     let mut out = String::new();
     let mut i = 0usize;
-    let mut budget = 100_000usize;
+    let mut ctx = RxCtx {
+        tokens: &tokens,
+        text: &chars,
+        anchored_end: anc_e,
+        budget: 100_000,
+        seen,
+        stride,
+    };
     while i <= chars.len() {
+        charge_builtin_step();
         if i > 0 && anc_s {
             for &c in &chars[i..] {
                 out.push(c);
             }
             break;
         }
-        if let Some(end) = rx_match_from(&tokens, &chars, i, anc_e, &mut budget) {
+        if let Some(end) = rx_match_from(&mut ctx, 0, i) {
             out.push_str(replacement);
             if end == i {
                 if i < chars.len() {
