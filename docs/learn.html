@@ -372,7 +372,7 @@ hi Grace
         <div class="lesson-code-card">
           <div class="lesson-code-bar">
             <span>examples/learn/06_maps.krl</span>
-            <span class="local-note">Run locally with <code>krell run examples/learn/06_maps.krl</code></span>
+            <a class="btn-pg" href="playground.html?code=fun%20main()%20%7B%0A%20%20%20%20let%20scores%20%3D%20%7B%20%22alice%22%3A%2010%2C%20%22bob%22%3A%2020%20%7D%0A%20%20%20%20scores%5B%22carol%22%5D%20%3D%2030%0A%20%20%20%20say(f%22players%20%3D%20%7Blen(scores)%7D%22)%0A%20%20%20%20say(scores%5B%22bob%22%5D%20or%200)%0A%20%20%20%20say(scores%5B%22missing%22%5D%20or%20-1)%0A%7D">Open in playground &rarr;</a>
           </div>
           <pre><code>fun main() {
     let scores = { &quot;alice&quot;: 10, &quot;bob&quot;: 20 }
@@ -421,7 +421,7 @@ hi Grace
         <div class="lesson-code-card">
           <div class="lesson-code-bar">
             <span>examples/learn/07_structs.krl</span>
-            <span class="local-note">Run locally with <code>krell run examples/learn/07_structs.krl</code></span>
+            <a class="btn-pg" href="playground.html?code=struct%20Point%20%7B%0A%20%20%20%20x%3A%20int%2C%0A%20%20%20%20y%3A%20int%0A%7D%0A%0Afun%20main()%20%7B%0A%20%20%20%20let%20p%20%3D%20Point%20%7B%20x%3A%203%2C%20y%3A%204%20%7D%0A%20%20%20%20p.x%20%3D%2010%0A%20%20%20%20say(f%22(%7Bp.x%7D%2C%20%7Bp.y%7D)%22)%0A%7D">Open in playground &rarr;</a>
           </div>
           <pre><code>struct Point {
     x: int,
@@ -543,7 +543,7 @@ rest</code></pre>
         <div class="lesson-code-card">
           <div class="lesson-code-bar">
             <span>examples/learn/09_errors.krl</span>
-            <span class="local-note">Run locally with <code>krell run examples/learn/09_errors.krl</code></span>
+            <a class="btn-pg" href="playground.html?code=fun%20divide(a%3A%20int%2C%20b%3A%20int)%20-%3E%20int%20!%20%7B%0A%20%20%20%20if%20(b%20%3D%3D%200)%20%7B%0A%20%20%20%20%20%20%20%20fail%20%22cannot%20divide%20by%20zero%22%0A%20%20%20%20%7D%0A%20%20%20%20return%20a%20%2F%20b%0A%7D%0A%0Afun%20main()%20%7B%0A%20%20%20%20let%20ok%20%3D%20divide(20%2C%204)%20or%200%0A%20%20%20%20let%20bad%20%3D%20divide(20%2C%200)%20or%20-1%0A%20%20%20%20say(ok)%0A%20%20%20%20say(bad)%0A%7D">Open in playground &rarr;</a>
           </div>
           <pre><code>fun divide(a: int, b: int) -&gt; int ! {
     if (b == 0) {

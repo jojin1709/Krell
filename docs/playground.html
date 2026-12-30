@@ -40,6 +40,8 @@
       color: #a09588; background: #faf5ed; border-right: 1px solid #ebe3d6;
       user-select: none; overflow: hidden; white-space: pre;
     }
+    .pg-gutter-line { display: block; padding: 0 0.2rem; border-radius: 3px; }
+    .pg-gutter-line.err { background: #ffe4de; color: #b42318; font-weight: 600; }
     .pg-editor {
       flex: 1; width: 100%; min-height: 360px; border: 0; resize: vertical; padding: 1.1rem 1.25rem;
       font-family: "JetBrains Mono", monospace; font-size: 0.9rem; line-height: 1.65;
@@ -113,10 +115,12 @@
       </div>
 
       <p class="pg-meta">
-        Supports <code>fun</code>, <code>let</code>/<code>var</code>, <code>if</code>/<code>else if</code>/<code>else</code>,
-        <code>while</code>, <code>for-in</code>, <code>enum</code>/<code>match</code>, <code>f"..."</code>,
-        arrays, maps, <code>say()</code>, <code>len()</code>, <code>push()</code>, and <code>str()</code>.
-        For file I/O, JSON, HTTPS, threads, and <code>@limit</code>/<code>@allow</code>, run natively on your machine.
+        Powered by real Krell compiled to WebAssembly: supports <code>fun</code>, <code>let</code>/<code>var</code>,
+        <code>if</code>/<code>else if</code>/<code>else</code>, <code>while</code>, <code>for-in</code>,
+        <code>struct</code>, <code>enum</code>/<code>match</code>, <code>impl</code> methods,
+        <code>!</code>/<code>try</code>/<code>or</code>/<code>catch</code>, <code>f"..."</code>,
+        arrays, maps, <code>map</code>/<code>filter</code>/<code>reduce</code>, and <code>say()</code>.
+        For file I/O, JSON, HTTP/HTTPS, threads, and <code>@limit</code>/<code>@allow</code>, run natively on your machine.
       </p>
     </div>
   </main>
@@ -192,14 +196,19 @@ fun main() {
     const preset = document.getElementById('preset');
     const status = document.getElementById('status');
 
+    let errorLine = 0;
     function updateGutter() {
       const count = editor.value.split('\n').length;
-      let nums = '';
-      for (let i = 1; i <= count; i++) nums += (i > 1 ? '\n' : '') + i;
-      gutter.textContent = nums || '1';
+      gutter.innerHTML = '';
+      for (let i = 1; i <= count; i++) {
+        const span = document.createElement('span');
+        span.className = 'pg-gutter-line' + (i === errorLine ? ' err' : '');
+        span.textContent = String(i);
+        gutter.appendChild(span);
+      }
       gutter.scrollTop = editor.scrollTop;
     }
-    editor.addEventListener('input', updateGutter);
+    editor.addEventListener('input', () => { errorLine = 0; updateGutter(); });
     editor.addEventListener('scroll', () => { gutter.scrollTop = editor.scrollTop; });
 
     function formatVal(v) {
@@ -661,9 +670,13 @@ fun main() {
         exp.krell_dealloc(outPtr, outLen);
         const res = JSON.parse(json);
         if (res.ok) {
+          errorLine = 0;
+          updateGutter();
           output.textContent = res.output || '(no output)';
           status.textContent = `Ran in ${(performance.now() - t0).toFixed(1)} ms`;
         } else {
+          errorLine = res.line || 0;
+          updateGutter();
           output.classList.add('pg-err');
           output.textContent = `Line ${res.line}:${res.col} — ${res.message}\nHint: ${res.hint}`;
           status.textContent = 'Error';
@@ -690,9 +703,13 @@ fun main() {
         exp.krell_dealloc(outPtr, outLen);
         const diag = JSON.parse(json);
         if (diag.ok) {
+          errorLine = 0;
+          updateGutter();
           output.textContent = 'No syntax or type errors (checked by real Krell WASM).';
           status.textContent = 'Check OK';
         } else {
+          errorLine = diag.line || 0;
+          updateGutter();
           output.classList.add('pg-err');
           output.textContent = `Line ${diag.line}:${diag.col} — ${diag.message}\nHint: ${diag.hint}`;
           status.textContent = 'Type/Syntax Error';
@@ -705,7 +722,18 @@ fun main() {
     });
     document.getElementById('clear-btn').addEventListener('click', () => { output.textContent = ''; status.textContent = 'Cleared'; });
     editor.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runWasm(); }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        runWasm();
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        const start = editor.selectionStart;
+        const end = editor.selectionEnd;
+        editor.value = editor.value.slice(0, start) + '    ' + editor.value.slice(end);
+        editor.selectionStart = editor.selectionEnd = start + 4;
+        errorLine = 0;
+        updateGutter();
+      }
     });
 
     const params = new URLSearchParams(window.location.search);

@@ -753,6 +753,192 @@ impl Lowerer {
         })
     }
 
+    fn collect_expr_vars(
+        e: &Expr,
+        bound: &std::collections::HashSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        match &e.kind {
+            ExprKind::Var(n) => {
+                if !bound.contains(n) && !out.contains(n) {
+                    out.push(n.clone());
+                }
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for (_, fe, _) in fields {
+                    Self::collect_expr_vars(fe, bound, out);
+                }
+            }
+            ExprKind::ArrayLit { elements } => {
+                for el in elements {
+                    Self::collect_expr_vars(el, bound, out);
+                }
+            }
+            ExprKind::MapLit { entries } => {
+                for (k, v) in entries {
+                    Self::collect_expr_vars(k, bound, out);
+                    Self::collect_expr_vars(v, bound, out);
+                }
+            }
+            ExprKind::Field { object, .. } => Self::collect_expr_vars(object, bound, out),
+            ExprKind::Index { object, index } => {
+                Self::collect_expr_vars(object, bound, out);
+                Self::collect_expr_vars(index, bound, out);
+            }
+            ExprKind::Unary { operand, .. } => Self::collect_expr_vars(operand, bound, out),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                Self::collect_expr_vars(lhs, bound, out);
+                Self::collect_expr_vars(rhs, bound, out);
+            }
+            ExprKind::Call { callee, args } => {
+                Self::collect_expr_vars(callee, bound, out);
+                for a in args {
+                    Self::collect_expr_vars(a, bound, out);
+                }
+            }
+            ExprKind::Try { expr } => Self::collect_expr_vars(expr, bound, out),
+            ExprKind::Or { expr, fallback } => {
+                Self::collect_expr_vars(expr, bound, out);
+                Self::collect_expr_vars(fallback, bound, out);
+            }
+            ExprKind::Catch {
+                expr,
+                err_name,
+                body,
+                ..
+            } => {
+                Self::collect_expr_vars(expr, bound, out);
+                let mut inner = bound.clone();
+                inner.insert(err_name.clone());
+                Self::collect_stmt_vars_list(body, &mut inner, out);
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                let mut inner = bound.clone();
+                for (p, _, _) in params {
+                    inner.insert(p.clone());
+                }
+                Self::collect_stmt_vars_list(body, &mut inner, out);
+            }
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) => {}
+        }
+    }
+
+    fn collect_stmt_vars_list(
+        stmts: &[Stmt],
+        bound: &mut std::collections::HashSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Let { name, expr, .. } | StmtKind::VarDecl { name, expr, .. } => {
+                    Self::collect_expr_vars(expr, bound, out);
+                    bound.insert(name.clone());
+                }
+                StmtKind::Assign { name, expr } => {
+                    if !bound.contains(name) && !out.contains(name) {
+                        out.push(name.clone());
+                    }
+                    Self::collect_expr_vars(expr, bound, out);
+                }
+                StmtKind::AssignPath { target, expr } => {
+                    Self::collect_expr_vars(target, bound, out);
+                    Self::collect_expr_vars(expr, bound, out);
+                }
+                StmtKind::ExprStmt { expr } | StmtKind::Fail { expr } => {
+                    Self::collect_expr_vars(expr, bound, out);
+                }
+                StmtKind::Return { expr } => {
+                    if let Some(e) = expr {
+                        Self::collect_expr_vars(e, bound, out);
+                    }
+                }
+                StmtKind::If {
+                    cond,
+                    then,
+                    else_branch,
+                } => {
+                    Self::collect_expr_vars(cond, bound, out);
+                    let mut tb = bound.clone();
+                    Self::collect_stmt_vars_list(then, &mut tb, out);
+                    if let Some(eb) = else_branch {
+                        let mut b = bound.clone();
+                        Self::collect_stmt_vars_list(eb, &mut b, out);
+                    }
+                }
+                StmtKind::While { cond, body } => {
+                    Self::collect_expr_vars(cond, bound, out);
+                    let mut b = bound.clone();
+                    Self::collect_stmt_vars_list(body, &mut b, out);
+                }
+                StmtKind::ForIn {
+                    var_name,
+                    iterable,
+                    body,
+                    ..
+                } => {
+                    Self::collect_expr_vars(iterable, bound, out);
+                    let mut b = bound.clone();
+                    b.insert(var_name.clone());
+                    Self::collect_stmt_vars_list(body, &mut b, out);
+                }
+                StmtKind::Match { expr, arms } => {
+                    Self::collect_expr_vars(expr, bound, out);
+                    for a in arms {
+                        let mut b = bound.clone();
+                        Self::collect_stmt_vars_list(&a.body, &mut b, out);
+                    }
+                }
+                StmtKind::Break | StmtKind::Continue => {}
+            }
+        }
+    }
+
+    fn val_type_to_type_name(&self, vt: &ValType) -> parser::TypeName {
+        match vt {
+            ValType::Int => parser::TypeName::Int,
+            ValType::Float => parser::TypeName::Float,
+            ValType::Bool => parser::TypeName::Bool,
+            ValType::Str => parser::TypeName::String,
+            ValType::Json => parser::TypeName::Named("json".to_string()),
+            ValType::Struct(id) => parser::TypeName::Named(
+                self.structs
+                    .get(*id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default(),
+            ),
+            ValType::Array(inner) => {
+                parser::TypeName::Array(Box::new(self.val_type_to_type_name(inner)))
+            }
+            ValType::Map(k, v) => parser::TypeName::Map(
+                Box::new(self.val_type_to_type_name(k)),
+                Box::new(self.val_type_to_type_name(v)),
+            ),
+            ValType::Void => parser::TypeName::Int,
+        }
+    }
+
+    fn capture_lambda_vars(
+        &self,
+        params: &[(String, parser::TypeName, parser::Span)],
+        body: &[Stmt],
+    ) -> Vec<(String, usize, ValType)> {
+        let mut bound = std::collections::HashSet::new();
+        for (p, _, _) in params {
+            bound.insert(p.clone());
+        }
+        let mut free = Vec::new();
+        Self::collect_stmt_vars_list(body, &mut bound, &mut free);
+        let mut caps = Vec::new();
+        for name in free {
+            if let Some(slot) = self.lookup_name(&name) {
+                if let Some(vt) = self.types.get(&slot).cloned() {
+                    caps.push((name, slot, vt));
+                }
+            }
+        }
+        caps
+    }
+
     fn lower_stmt(&mut self, s: &Stmt) -> Result<(), String> {
         let prev_line = self.cur_line;
         if s.span.line > 0 {
@@ -1434,8 +1620,9 @@ impl Lowerer {
                     let acc_slot = self.fresh_slot(acc_ty.clone());
                     self.emit(Instr::SetVar(acc_slot));
 
-                    let cb_name = match &args[2].kind {
+                    let (cb_name, cap_slots) = match &args[2].kind {
                         ExprKind::Lambda { params, ret, body } => {
+                            let caps = self.capture_lambda_vars(params, body);
                             let id = self.lambda_counter;
                             self.lambda_counter += 1;
                             let lname = format!("__lambda_{id}");
@@ -1443,23 +1630,34 @@ impl Lowerer {
                                 Some(t) => self.resolve_type(t)?,
                                 None => acc_ty.clone(),
                             };
+                            let mut all_params = params.clone();
+                            let mut all_param_tys = vec![acc_ty.clone(), elem_ty.clone()];
+                            let mut slots = Vec::with_capacity(caps.len());
+                            for (cname, cslot, cvt) in caps {
+                                all_params.push((
+                                    cname,
+                                    self.val_type_to_type_name(&cvt),
+                                    args[2].span,
+                                ));
+                                all_param_tys.push(cvt);
+                                slots.push(cslot);
+                            }
                             self.func_ret.insert(lname.clone(), rty);
                             self.func_fallible.insert(lname.clone(), false);
-                            self.func_param_types
-                                .insert(lname.clone(), vec![acc_ty.clone(), elem_ty.clone()]);
+                            self.func_param_types.insert(lname.clone(), all_param_tys);
                             self.pending_lambdas.push(parser::Function {
                                 name: lname.clone(),
                                 name_span: args[2].span,
-                                params: params.clone(),
+                                params: all_params,
                                 ret: ret.clone(),
                                 is_fallible: false,
                                 is_pub: false,
                                 annotations: Vec::new(),
                                 body: body.clone(),
                             });
-                            lname
+                            (lname, slots)
                         }
-                        ExprKind::Var(fn_name) => fn_name.clone(),
+                        ExprKind::Var(fn_name) => (fn_name.clone(), Vec::new()),
                         _ => return Err("internal error: invalid reduce callback".to_string()),
                     };
 
@@ -1483,9 +1681,12 @@ impl Lowerer {
                     self.emit(Instr::GetVar(arr_slot));
                     self.emit(Instr::GetVar(i_slot));
                     self.emit(Instr::GetIndex { elem_kind });
+                    for &cs in &cap_slots {
+                        self.emit(Instr::GetVar(cs));
+                    }
                     self.emit(Instr::Call {
                         func: cb_name,
-                        nargs: 2,
+                        nargs: 2 + cap_slots.len(),
                     });
                     self.emit(Instr::SetVar(acc_slot));
 
@@ -1517,8 +1718,9 @@ impl Lowerer {
                     let arr_slot = self.fresh_slot(ValType::Array(Box::new(elem_ty.clone())));
                     self.emit(Instr::SetVar(arr_slot));
 
-                    let cb_name = match &args[1].kind {
+                    let (cb_name, cap_slots) = match &args[1].kind {
                         ExprKind::Lambda { params, ret, body } => {
+                            let caps = self.capture_lambda_vars(params, body);
                             let id = self.lambda_counter;
                             self.lambda_counter += 1;
                             let lname = format!("__lambda_{id}");
@@ -1526,23 +1728,34 @@ impl Lowerer {
                                 Some(t) => self.resolve_type(t)?,
                                 None => ValType::Void,
                             };
+                            let mut all_params = params.clone();
+                            let mut all_param_tys = vec![elem_ty.clone()];
+                            let mut slots = Vec::with_capacity(caps.len());
+                            for (cname, cslot, cvt) in caps {
+                                all_params.push((
+                                    cname,
+                                    self.val_type_to_type_name(&cvt),
+                                    args[1].span,
+                                ));
+                                all_param_tys.push(cvt);
+                                slots.push(cslot);
+                            }
                             self.func_ret.insert(lname.clone(), rty);
                             self.func_fallible.insert(lname.clone(), false);
-                            self.func_param_types
-                                .insert(lname.clone(), vec![elem_ty.clone()]);
+                            self.func_param_types.insert(lname.clone(), all_param_tys);
                             self.pending_lambdas.push(parser::Function {
                                 name: lname.clone(),
                                 name_span: args[1].span,
-                                params: params.clone(),
+                                params: all_params,
                                 ret: ret.clone(),
                                 is_fallible: false,
                                 is_pub: false,
                                 annotations: Vec::new(),
                                 body: body.clone(),
                             });
-                            lname
+                            (lname, slots)
                         }
-                        ExprKind::Var(fn_name) => fn_name.clone(),
+                        ExprKind::Var(fn_name) => (fn_name.clone(), Vec::new()),
                         _ => return Err("internal error: invalid map/filter callback".to_string()),
                     };
 
@@ -1582,18 +1795,24 @@ impl Lowerer {
                         self.emit(Instr::GetVar(arr_slot));
                         self.emit(Instr::GetVar(i_slot));
                         self.emit(Instr::GetIndex { elem_kind });
+                        for &cs in &cap_slots {
+                            self.emit(Instr::GetVar(cs));
+                        }
                         self.emit(Instr::Call {
                             func: cb_name,
-                            nargs: 1,
+                            nargs: 1 + cap_slots.len(),
                         });
                         self.emit(Instr::ArrayPush);
                     } else {
                         self.emit(Instr::GetVar(arr_slot));
                         self.emit(Instr::GetVar(i_slot));
                         self.emit(Instr::GetIndex { elem_kind });
+                        for &cs in &cap_slots {
+                            self.emit(Instr::GetVar(cs));
+                        }
                         self.emit(Instr::Call {
                             func: cb_name,
-                            nargs: 1,
+                            nargs: 1 + cap_slots.len(),
                         });
                         let skip_jmp = self.current();
                         self.emit(Instr::JumpIfFalse(usize::MAX));

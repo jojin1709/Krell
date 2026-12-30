@@ -218,7 +218,10 @@ impl<'a> Vm<'a> {
     ) -> Result<Result<Val, String>, EvalError> {
         match &cb.kind {
             ExprKind::Lambda { params, body, .. } => {
-                let mut lenv = Env::new();
+                let mut lenv = Env {
+                    scopes: env.scopes.clone(),
+                };
+                lenv.push();
                 for ((pname, _, _), v) in params.iter().zip(args) {
                     lenv.def(pname.clone(), v);
                 }

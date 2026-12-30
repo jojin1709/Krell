@@ -2333,3 +2333,24 @@ fun main() {
     assert!(out.contains("15"), "stdout: {out}");
     assert!(out.contains("from inline thread"), "stdout: {out}");
 }
+
+#[test]
+fn e2e_closure_capture_map_filter_reduce() {
+    let src = r#"
+fun main() {
+    let factor = 3
+    let min_val = 6
+    let nums = [1, 2, 3, 4]
+    let scaled = map(nums, fun(x: int) -> int { return x * factor })
+    let big = filter(scaled, fun(x: int) -> bool { return x >= min_val })
+    let bonus = 10
+    let total = reduce(big, 0, fun(acc: int, x: int) -> int { return acc + x + bonus })
+    say(scaled)
+    say(big)
+    say(total)
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.replace("\r\n", "\n"), "[3, 6, 9, 12]\n[6, 9, 12]\n57\n");
+}
