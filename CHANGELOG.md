@@ -8,6 +8,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.8.0] — 2026-12-30
+
+Major language, performance, and cross-platform release with **26.9× faster `fib(35)`**, `impl` methods on structs and enums, inline lambdas with closure capture (`map`/`filter`/`reduce`, `spawn(fun() { ... })`), git dependencies with `krell.lock`, Linux/macOS release tarballs, a **full WebAssembly playground**, and the **"Learn Krell in 30 minutes"** guide.
+
+### Added
+- **Structs & Enums with Methods (`impl`):** `impl Point { fun dist(self) -> ... }` and `impl Light { fun label(self) -> string { ... } }` with bare `self` shorthand.
+- **Inline Lambdas & Higher-Order Helpers:** `map(xs, cb)`, `filter(xs, cb)`, `reduce(xs, init, cb)` with outer-variable closure capture (free-variable parameter lifting, zero `codegen`/`runtime` bloat), plus `spawn(fun() { ... })`.
+- **Exhaustive `match` Return Checking:** `types` now treats exhaustive enum and `bool` `match` statements as returning on all paths without requiring a dummy trailing `return`.
+- **Git Dependencies & `krell.lock`:** `krell.toml` `[dependencies]` now supports `git = "..."` with `branch`, `tag`, and `rev` (cached under `.krell/deps/<name>`), pinned deterministically in `krell.lock`.
+- **WebAssembly Playground v3 (`crates/wasm`):** zero-dependency `krell_check.wasm` running real `lexer`, `parser`, `types`, and an AST evaluator (`krell_check` + `krell_run`), with line-number gutter, red error-line highlighting, and `Tab` → 4 spaces.
+- **Learn in 30 min & Benchmarks Pages:** live tutorial (`docs/learn.html`, 11 lessons + 11 CI-verified answers, 9 running in WASM) and honest reproducible benchmarks (`docs/benchmarks.html`, `benchmarks/`).
+- **Linux & macOS Release Tarballs:** CI now builds, checksums, smoke-tests, and packages `krell-linux-x86_64.tar.gz` and `krell-macos-arm64.tar.gz` alongside Windows `x86_64`.
+
+### Performance
+- **26.9× faster `fib(35)` (23,755 ms → 883.6 ms):** replaced per-call global `Mutex` lock and Windows MinGW `emutls` lookups with a zero-TLS single-thread fast path (`HAS_SPAWNED_THREAD`), migrating seamlessly into TLS before the first `spawn()` while preserving `MAX_CALL_DEPTH`, stack traces, and `@limit(steps)`.
+
+---
+
 ## [0.7.0] — 2026-12-30
 
 Hardening release: accurate checked overflow errors, bounded/memoized regex matching with `@limit(steps)` accounting, incremental CSV parsing, plus `csv_parse`, `regex_match`/`regex_replace`, and `krell.toml` local path `[dependencies]`.

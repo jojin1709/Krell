@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D6?style=flat-square" alt="Windows, Linux, macOS">
-  <img src="https://img.shields.io/badge/Status-v0.7.0%20Latest-238636?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-v0.8.0%20Latest-238636?style=flat-square" alt="Status">
   <a href="https://github.com/jojin1709/krell/actions/workflows/ci.yml"><img src="https://github.com/jojin1709/krell/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
   <br>
@@ -54,7 +54,7 @@
 - **Friendly Compile Diagnostics** — Invalid syntax and type errors report file, line, column, caret, plain-English explanation, and a suggested fix, with `MAX_DEPTH = 128` on an 8 MB parser thread. Supports `NO_COLOR` and `--json` for tooling.
 - **Milestone 4 Standard Builtins** — Unicode-aware string functions (`len`, `substr`, `trim`, `to_upper`, `to_lower`, `contains`, `starts_with`, `ends_with`, `replace`, fallible `split`, `parse_int`, `parse_float`), math & conversions (`abs`, `min`, `max`, `floor`, `ceil`, `round`, `pow`, `sqrt`, `to_float`, fallible `to_int`), file I/O (`read_file`, `write_file`, `append_file`, `file_exists`), keyboard `input()`, and `serde_json` JSON (`json` type).
 - **Safety Limits (`@limit` & `@allow`) — not a secure sandbox** — `@limit(memory: 64MB, steps: 1_000_000)` enforces live heap-byte and call/loop step budgets **per thread tree** (spawned threads share the parent's remaining `Arc<Mutex<ContractFrame>>` budget; zero extra loop instructions when unused; tighten-only nesting). `@allow(fs.read: "data/", fs.write: false, net: false)` enforces tighten-only, thread-inherited file and network permissions with path normalization and UNC/device rejection. These are guardrails against accidental bugs, not a secure sandbox against untrusted code.
-- **Networking, CSV, Regex, Threads & Tooling (v0.7.0+)** — `spawn(fun() { ... })` / `join(t)` multi-threading, HTTPS/TLS via Windows SChannel (`native-tls` on MSVC/release builds), `http_serve` & TCP sockets, `csv_parse(text)` (incremental with `@limit` accounting), `regex_match`/`regex_replace` (Unicode/Malayalam-safe, memoized, max 512 tokens, `@limit(steps)` counted), `krell.toml` local path & git `[dependencies]` with `krell.lock`, `krell test`, `krell fmt [--check]`, stdio `krell lsp` v2, and a real **WebAssembly browser playground** (`krell-wasm`).
+- **Networking, CSV, Regex, Threads & Tooling (v0.8.0)** — `spawn(fun() { ... })` / `join(t)` multi-threading, HTTPS/TLS via Windows SChannel (`native-tls` on MSVC/release builds), `http_serve` & TCP sockets, `csv_parse(text)` (incremental with `@limit` accounting), `regex_match`/`regex_replace` (Unicode/Malayalam-safe, memoized, max 512 tokens, `@limit(steps)` counted), `krell.toml` local path & git `[dependencies]` with `krell.lock`, `krell test`, `krell fmt [--check]`, stdio `krell lsp` v2, and a real **WebAssembly browser playground** (`krell-wasm`).
 - **Simple, Modular Workspace** — Seven focused Rust crates (`lexer` → `parser` → `types` → `ir` → `codegen` → `runtime` → `cli`).
 
 ---
@@ -127,7 +127,7 @@ Nested `@limit` and `@allow` scopes are **tighten-only** (inner functions cannot
 
 ### Use Krell (no Rust, MinGW, or Visual Studio needed)
 
-Download **`krell-windows-x86_64.zip`** (and optional `.sha256` checksum) from the **[`v0.7.0` release](https://github.com/jojin1709/Krell/releases/tag/v0.7.0)** and unzip it — nothing else to install:
+Download **`krell-windows-x86_64.zip`** (or Linux/macOS `.tar.gz` + `.sha256` checksums) from the **[`v0.8.0` release](https://github.com/jojin1709/Krell/releases/tag/v0.8.0)** and unzip it — nothing else to install:
 
 ```powershell
 .\krell.exe --version
@@ -177,11 +177,11 @@ cargo run -p cli -- run examples/config.krl
 | `krell test [path]` | Discover and run `*_test.krl` files with `KRELL_CHECK_LEAKS=1`, reporting pass/fail timings. |
 | `krell fmt [--check] <file>` | Format a `.krl` source file in place (4-space indent, LF newlines, idempotent) or check formatting in CI. |
 | `krell lsp` | Run the stdio Language Server Protocol server (diagnostics, hover, definition, completion, formatting). |
-| `krell version` / `--version` | Print the Krell version (`krell 0.7.0`). |
+| `krell version` / `--version` | Print the Krell version (`krell 0.8.0`). |
 
 ### VS Code Extension
 
-Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** (or download `krell-lang-0.7.0.vsix` from [`editors/vscode/`](editors/vscode)):
+Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** (or download `krell-lang-0.8.0.vsix` from [`editors/vscode/`](editors/vscode)):
 
 ```powershell
 code --install-extension jojin1709.krell-lang
