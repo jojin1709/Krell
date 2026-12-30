@@ -329,6 +329,13 @@ fn compile_to_object(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
 fn compile_to_object_inner(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
     let program = modules::load_program(path, source)?;
     check_phase(path, &program)?;
+    let program = types::monomorphize(&program).map_err(|d| Diag {
+        file: path.to_string(),
+        line: d.line,
+        col: d.col,
+        message: d.message,
+        help: d.help,
+    })?;
     let ir_program = ir::lower_with_file(&program, path).map_err(|msg| Diag {
         file: path.to_string(),
         line: 1,

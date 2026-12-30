@@ -356,3 +356,21 @@ fn parses_extern_c_declarations_and_rejects_fallible() {
         err.message
     );
 }
+
+#[test]
+fn parses_generic_function_type_params() {
+    let prog = parse_src(
+        "fun id[T](x: T) -> T { return x }\nfun first[A, B](a: A, b: B) -> A { return a }\nfun main() {}\n",
+    );
+    assert_eq!(prog.functions[0].type_params, vec!["T"]);
+    assert_eq!(prog.functions[1].type_params, vec!["A", "B"]);
+
+    assert!(parse_err("fun bad[](x: int) {}\nfun main() {}\n")
+        .message
+        .contains("cannot be empty"));
+    assert!(
+        parse_err("fun dup[T, T](x: T) -> T { return x }\nfun main() {}\n")
+            .message
+            .contains("duplicate type parameter")
+    );
+}

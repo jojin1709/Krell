@@ -309,6 +309,7 @@ impl Checker {
                 ret: Some(TypeName::Named("json".to_string())),
                 is_fallible: true,
                 is_pub: sd.is_pub,
+                type_params: Vec::new(),
                 annotations: Vec::new(),
                 body: Vec::new(),
             });
@@ -321,6 +322,7 @@ impl Checker {
                 ret: Some(TypeName::Named(sd.name.clone())),
                 is_fallible: true,
                 is_pub: sd.is_pub,
+                type_params: Vec::new(),
                 annotations: Vec::new(),
                 body: Vec::new(),
             });
@@ -450,6 +452,7 @@ impl Checker {
                     ret: ef.ret,
                     is_fallible: false,
                     is_pub: false,
+                    type_params: Vec::new(),
                     annotations: Vec::new(),
                     body: Vec::new(),
                 },
@@ -4254,7 +4257,11 @@ impl Checker {
     }
 }
 
+mod generics;
+pub use generics::monomorphize;
+
 pub fn check(program: &Program) -> Result<(), Diagnostic> {
-    let mut c = Checker::new(program);
+    let mono = monomorphize(program)?;
+    let mut c = Checker::new(&mono);
     c.check_program()
 }

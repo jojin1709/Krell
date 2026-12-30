@@ -652,3 +652,43 @@ fun main() {
 "#;
     assert!(check_src(bad_ptr_math).is_err());
 }
+
+#[test]
+fn generic_functions_infer_check_and_reject_mismatches() {
+    let ok = r#"
+fun id[T](x: T) -> T { return x }
+fun wrap[T](x: T) -> T { return id(x) }
+fun first[A, B](a: A, b: B) -> A { return a }
+fun guard[T](x: T, ok: bool) -> T ! {
+    if !ok { fail "bad" }
+    return x
+}
+fun main() -> ! {
+    let a = id(42)
+    let b = wrap("hello")
+    let c = first(3.5, true)
+    let d = try guard(a, true)
+    say(f"{a}:{b}:{c}:{d}")
+}
+"#;
+    assert!(check_src(ok).is_ok());
+
+    let conflict =
+        "fun same[T](a: T, b: T) -> T { return a }\nfun main() { let _x = same(1, \"hi\") }\n";
+    let err = check_src(conflict).unwrap_err();
+    assert!(
+        err.message.contains("conflicting types"),
+        "got: {}",
+        err.message
+    );
+
+    let bad_body =
+        "fun add_self[T](x: T) -> T { return x + x }\nfun main() { let _x = add_self(true) }\n";
+    assert!(check_src(bad_body).is_err());
+
+    let bad_arity = "fun id[T](x: T) -> T { return x }\nfun main() { let _x = id(1, 2) }\n";
+    assert!(check_src(bad_arity)
+        .unwrap_err()
+        .message
+        .contains("expects 1"));
+}

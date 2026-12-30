@@ -812,6 +812,10 @@ fun load_report(name: string) -> string ! {
   - External library linking: pass repeatable `--link <lib>` and `--link-path <dir>` flags to `krell build`, `krell run`, or `krell test`, or declare `[link]` (`libs = [...]`, `paths = [...]`) in `krell.toml`. Missing libraries report a clear linker error with a hint.
   - Krell's hidden `err_out` pointer is **never** passed to `extern "C"` functions.
   - FFI calls execute directly via Cranelift `Linkage::Import` using the platform C calling convention and **step outside Krell's runtime `@limit` and memory-safety guarantees**.
+- **Monomorphized generic functions**:
+  - Syntax: `fun name[T, U](a: T, b: U) -> R` (including fallible `-> R !` and generic types inside `[T]` / `map[K, V]`).
+  - Type arguments are inferred at each call site and monomorphized before IR lowering and Cranelift codegen — zero runtime boxing, exact `err_out` ABI, and exact RC refcounting.
+  - Conflicting type bindings, wrong arity, uninferred type parameters, and invalid operations on instantiated bodies are rejected at compile time with clear diagnostics.
 - **Safety limits note**: `@limit` and `@allow` are runtime safety guardrails, **not** a secure sandbox against untrusted native code.
 
 

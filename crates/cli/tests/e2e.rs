@@ -2732,3 +2732,50 @@ fun main() {
         "stderr: {bad_err}"
     );
 }
+
+#[test]
+fn e2e_monomorphized_generic_functions_and_leaks() {
+    let src = r#"
+fun id[T](x: T) -> T {
+    return x
+}
+
+fun wrap[T](x: T) -> T {
+    return id(x)
+}
+
+fun first[A, B](a: A, b: B) -> A {
+    return a
+}
+
+fun guard[T](x: T, ok: bool) -> T ! {
+    if !ok {
+        fail "guarded error"
+    }
+    return x
+}
+
+fun main() -> ! {
+    let n = id(42)
+    let f = id(2.5)
+    let b = id(true)
+    let s = wrap("hello generics")
+    let xs = id([1, 2, 3])
+    let nested = id(first(10, "ignored"))
+    let g_ok = try guard(s, true)
+    say(f"{n}:{f}:{b}:{len(xs)}:{nested}:{g_ok}")
+
+    let _g_err = guard("leak check", false) catch err {
+        say(f"caught={err}")
+        return
+    }
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(
+        out.contains("42:2.5:true:3:10:hello generics"),
+        "stdout: {out}"
+    );
+    assert!(out.contains("caught=guarded error"), "stdout: {out}");
+}

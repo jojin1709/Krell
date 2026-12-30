@@ -754,6 +754,7 @@ impl Lowerer {
                 is_fallible: true,
                 is_pub: sd.is_pub,
                 annotations: Vec::new(),
+                type_params: Vec::new(),
                 body: to_body,
             });
 
@@ -848,6 +849,7 @@ impl Lowerer {
                 is_fallible: true,
                 is_pub: sd.is_pub,
                 annotations: Vec::new(),
+                type_params: Vec::new(),
                 body: from_body,
             });
         }
@@ -1926,6 +1928,7 @@ impl Lowerer {
                                 is_fallible: false,
                                 is_pub: false,
                                 annotations: Vec::new(),
+                                type_params: Vec::new(),
                                 body: body.clone(),
                             });
                             (lname, slots)
@@ -2024,6 +2027,7 @@ impl Lowerer {
                                 is_fallible: false,
                                 is_pub: false,
                                 annotations: Vec::new(),
+                                type_params: Vec::new(),
                                 body: body.clone(),
                             });
                             (lname, slots)
@@ -2254,6 +2258,7 @@ impl Lowerer {
                                 is_fallible: false,
                                 is_pub: false,
                                 annotations: Vec::new(),
+                                type_params: Vec::new(),
                                 body: body.clone(),
                             });
                             self.emit(Instr::Spawn { func: lname });
@@ -2290,6 +2295,7 @@ impl Lowerer {
                                 is_fallible: false,
                                 is_pub: false,
                                 annotations: Vec::new(),
+                                type_params: Vec::new(),
                                 body: body.clone(),
                             });
                             lname
@@ -2324,6 +2330,7 @@ impl Lowerer {
                                     is_fallible: false,
                                     is_pub: false,
                                     annotations: Vec::new(),
+                                    type_params: Vec::new(),
                                     body: body.clone(),
                                 });
                                 lname
@@ -2418,6 +2425,7 @@ impl Lowerer {
                                 is_fallible: false,
                                 is_pub: false,
                                 annotations: Vec::new(),
+                                type_params: Vec::new(),
                                 body: body.clone(),
                             });
                             lname

@@ -242,6 +242,7 @@ pub struct Function {
     pub name: String,
     pub name_span: Span,
     pub is_pub: bool,
+    pub type_params: Vec<String>,
     pub annotations: Vec<Annotation>,
     pub params: Vec<(String, TypeName, Span)>,
     pub ret: Option<TypeName>,
@@ -934,6 +935,34 @@ impl<'a> Parser<'a> {
     ) -> Result<Function, Diagnostic> {
         self.expect(&TokenKind::KwFun)?;
         let (name, name_span) = self.expect_ident()?;
+        let mut type_params = Vec::new();
+        if self.eat(&TokenKind::LBracket) {
+            if self.at(&TokenKind::RBracket) {
+                return Err(self.err_at_span(
+                    self.peek_span(),
+                    "generic type parameter list cannot be empty",
+                    "Add at least one type parameter like `fun id[T](x: T) -> T`.",
+                ));
+            }
+            loop {
+                let (tp, tpspan) = self.expect_ident()?;
+                if type_params.contains(&tp) {
+                    return Err(self.err_at_span(
+                        tpspan,
+                        &format!("duplicate type parameter '{tp}'"),
+                        "Give each type parameter in `[...]` a unique name.",
+                    ));
+                }
+                type_params.push(tp);
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+                if self.at(&TokenKind::RBracket) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBracket)?;
+        }
         self.expect(&TokenKind::LParen)?;
         let mut params = Vec::new();
         if !self.at(&TokenKind::RParen) {
@@ -975,6 +1004,7 @@ impl<'a> Parser<'a> {
             name,
             name_span,
             is_pub: false,
+            type_params,
             annotations: Vec::new(),
             params,
             ret,
