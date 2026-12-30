@@ -679,6 +679,12 @@ impl Loader {
                 }
                 Ok(())
             }
+            ExprKind::Lambda { body, .. } => {
+                for st in body {
+                    self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                }
+                Ok(())
+            }
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Str(_)

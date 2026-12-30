@@ -405,6 +405,8 @@ struct Lowerer {
     cur_line: usize,
     local_types: Vec<ValType>,
     has_limits: bool,
+    lambda_counter: usize,
+    pending_lambdas: Vec<parser::Function>,
 }
 
 impl Lowerer {
@@ -430,6 +432,8 @@ impl Lowerer {
             cur_line: 1,
             local_types: Vec::new(),
             has_limits: false,
+            lambda_counter: 0,
+            pending_lambdas: Vec::new(),
         }
     }
 
@@ -604,6 +608,13 @@ impl Lowerer {
         for f in &program.functions {
             let func = self.lower_function(f)?;
             functions.push(func);
+        }
+        while !self.pending_lambdas.is_empty() {
+            let batch = std::mem::take(&mut self.pending_lambdas);
+            for lf in &batch {
+                let func = self.lower_function(lf)?;
+                functions.push(func);
+            }
         }
         Ok(Program {
             source_file: self.source_file,
@@ -1397,6 +1408,121 @@ impl Lowerer {
                     ExprKind::Var(n) => n.clone(),
                     _ => return Err("internal error: non-name call".to_string()),
                 };
+                if (name == "map" || name == "filter") && args.len() == 2 {
+                    let (_, arr_ty_opt) = self.lower_expr_expect(&args[0], None)?;
+                    let elem_ty = match &arr_ty_opt {
+                        Some(ValType::Array(inner)) => (**inner).clone(),
+                        _ => ValType::Int,
+                    };
+                    let elem_kind = elem_ty.val_kind();
+                    let arr_slot = self.fresh_slot(ValType::Array(Box::new(elem_ty.clone())));
+                    self.emit(Instr::SetVar(arr_slot));
+
+                    let cb_name = match &args[1].kind {
+                        ExprKind::Lambda { params, ret, body } => {
+                            let id = self.lambda_counter;
+                            self.lambda_counter += 1;
+                            let lname = format!("__lambda_{id}");
+                            let rty = match ret.as_ref() {
+                                Some(t) => self.resolve_type(t)?,
+                                None => ValType::Void,
+                            };
+                            self.func_ret.insert(lname.clone(), rty);
+                            self.func_fallible.insert(lname.clone(), false);
+                            self.func_param_types
+                                .insert(lname.clone(), vec![elem_ty.clone()]);
+                            self.pending_lambdas.push(parser::Function {
+                                name: lname.clone(),
+                                name_span: args[1].span,
+                                params: params.clone(),
+                                ret: ret.clone(),
+                                is_fallible: false,
+                                is_pub: false,
+                                annotations: Vec::new(),
+                                body: body.clone(),
+                            });
+                            lname
+                        }
+                        ExprKind::Var(fn_name) => fn_name.clone(),
+                        _ => return Err("internal error: invalid map/filter callback".to_string()),
+                    };
+
+                    let out_elem_ty = if name == "filter" {
+                        elem_ty.clone()
+                    } else {
+                        self.func_ret.get(&cb_name).cloned().unwrap_or(ValType::Int)
+                    };
+                    let out_elem_kind = out_elem_ty.val_kind();
+                    let out_arr_ty = ValType::Array(Box::new(out_elem_ty));
+
+                    let len_slot = self.fresh_slot(ValType::Int);
+                    self.emit(Instr::GetVar(arr_slot));
+                    self.emit(Instr::ArrayLen);
+                    self.emit(Instr::SetVar(len_slot));
+
+                    let out_slot = self.fresh_slot(out_arr_ty.clone());
+                    self.emit(Instr::NewArray {
+                        elem_kind: out_elem_kind,
+                        len: 0,
+                    });
+                    self.emit(Instr::SetVar(out_slot));
+
+                    let i_slot = self.fresh_slot(ValType::Int);
+                    self.emit(Instr::PushInt(0));
+                    self.emit(Instr::SetVar(i_slot));
+
+                    let loop_start = self.current();
+                    self.emit(Instr::GetVar(i_slot));
+                    self.emit(Instr::GetVar(len_slot));
+                    self.emit(Instr::BinOp(BinOp::Lt));
+                    let exit_jmp = self.current();
+                    self.emit(Instr::JumpIfFalse(usize::MAX));
+
+                    if name == "map" {
+                        self.emit(Instr::GetVar(out_slot));
+                        self.emit(Instr::GetVar(arr_slot));
+                        self.emit(Instr::GetVar(i_slot));
+                        self.emit(Instr::GetIndex { elem_kind });
+                        self.emit(Instr::Call {
+                            func: cb_name,
+                            nargs: 1,
+                        });
+                        self.emit(Instr::ArrayPush);
+                    } else {
+                        self.emit(Instr::GetVar(arr_slot));
+                        self.emit(Instr::GetVar(i_slot));
+                        self.emit(Instr::GetIndex { elem_kind });
+                        self.emit(Instr::Call {
+                            func: cb_name,
+                            nargs: 1,
+                        });
+                        let skip_jmp = self.current();
+                        self.emit(Instr::JumpIfFalse(usize::MAX));
+                        self.emit(Instr::GetVar(out_slot));
+                        self.emit(Instr::GetVar(arr_slot));
+                        self.emit(Instr::GetVar(i_slot));
+                        self.emit(Instr::GetIndex { elem_kind });
+                        self.emit(Instr::ArrayPush);
+                        let after_push = self.current();
+                        self.patch(skip_jmp, after_push);
+                    }
+
+                    self.emit(Instr::GetVar(i_slot));
+                    self.emit(Instr::PushInt(1));
+                    self.emit(Instr::BinOp(BinOp::Add));
+                    self.emit(Instr::SetVar(i_slot));
+                    if self.has_limits {
+                        self.emit(Instr::StepCheck);
+                    }
+                    self.emit(Instr::Jump(loop_start));
+                    let after_loop = self.current();
+                    self.patch(exit_jmp, after_loop);
+
+                    self.emit(Instr::ReleaseVar(arr_slot));
+                    self.emit(Instr::GetVar(out_slot));
+                    self.emit(Instr::ReleaseVar(out_slot));
+                    return Ok((None, Some(out_arr_ty)));
+                }
                 if name == "len" && args.len() == 1 {
                     let (_k, arg_ty) = self.lower_expr_expect(&args[0], None)?;
                     if matches!(arg_ty, Some(ValType::Map(_, _))) {
@@ -1779,6 +1905,9 @@ impl Lowerer {
                     }
                 }
                 Ok((None, Some(ret_ty)))
+            }
+            ExprKind::Lambda { .. } => {
+                Err("internal error: standalone lambda not supported".to_string())
             }
         }
     }

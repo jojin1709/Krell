@@ -2244,3 +2244,28 @@ fun main() {
     assert_eq!(code, 0, "stderr: {err}");
     assert_eq!(out.replace("\r\n", "\n"), "9\n(10, 3)\n");
 }
+
+#[test]
+fn e2e_lambdas_map_and_filter() {
+    let src = r#"
+fun triple(n: int) -> int {
+    return n * 3
+}
+
+fun main() {
+    let nums = [1, 2, 3, 4, 5]
+    let doubled = map(nums, fun(x: int) -> int { return x * 2 })
+    let evens = filter(nums, fun(x: int) -> bool { return x % 2 == 0 })
+    let tripled = map(nums, triple)
+    say(doubled)
+    say(evens)
+    say(tripled)
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "[2, 4, 6, 8, 10]\n[2, 4]\n[3, 6, 9, 12, 15]\n"
+    );
+}

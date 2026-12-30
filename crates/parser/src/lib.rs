@@ -132,6 +132,11 @@ pub enum ExprKind {
         err_span: Span,
         body: Vec<Stmt>,
     },
+    Lambda {
+        params: Vec<(String, TypeName, Span)>,
+        ret: Option<TypeName>,
+        body: Vec<Stmt>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1263,6 +1268,31 @@ impl<'a> Parser<'a> {
                 Ok(Expr {
                     span: sp,
                     kind: ExprKind::Bool(false),
+                })
+            }
+            TokenKind::KwFun => {
+                self.advance();
+                self.expect(&TokenKind::LParen)?;
+                let mut params = Vec::new();
+                while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+                    let (pname, pspan) = self.expect_ident()?;
+                    self.expect(&TokenKind::Colon)?;
+                    let pty = self.expect_type()?;
+                    params.push((pname, pty, pspan));
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RParen)?;
+                let ret = if self.eat(&TokenKind::Arrow) {
+                    Some(self.expect_type()?)
+                } else {
+                    None
+                };
+                let body = self.parse_block()?;
+                Ok(Expr {
+                    span: sp,
+                    kind: ExprKind::Lambda { params, ret, body },
                 })
             }
             TokenKind::Ident(name) => {

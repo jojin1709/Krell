@@ -1695,6 +1695,171 @@ impl Checker {
                         ))
                     }
                 };
+                if name == "map" || name == "filter" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 2 arguments, found {}", args.len()),
+                            format!("Call it like `{name}(items, fun(x: T) -> R {{ ... }})`."),
+                        ));
+                    }
+                    let arr_ty = self.check_expr(&args[0])?;
+                    let Type::Array(elem_ty) = arr_ty else {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'{name}' expects an array as the first argument, found {}",
+                                arr_ty.display_name()
+                            ),
+                            "Pass an array like `[1, 2, 3]`.",
+                        ));
+                    };
+                    let ret_ty = match &args[1].kind {
+                        ExprKind::Lambda { params, ret, body } => {
+                            if params.len() != 1 {
+                                return Err(diag(
+                                    args[1].span,
+                                    format!(
+                                        "callback for '{name}' must take 1 parameter, found {}",
+                                        params.len()
+                                    ),
+                                    "Write `fun(x: T) -> R { return ... }`.",
+                                ));
+                            }
+                            let pt = self.resolve_type(&params[0].1, params[0].2)?;
+                            if pt != *elem_ty {
+                                return Err(diag(
+                                    params[0].2,
+                                    format!(
+                                        "callback parameter has type {}, expected {}",
+                                        pt.display_name(),
+                                        elem_ty.display_name()
+                                    ),
+                                    "Match the array element type.",
+                                ));
+                            }
+                            let declared_ret = match ret.as_ref() {
+                                Some(t) => self.resolve_type(t, args[1].span)?,
+                                None => {
+                                    return Err(diag(
+                                        args[1].span,
+                                        format!("callback for '{name}' must declare a return type"),
+                                        "Add `-> R` before `{`, e.g. `fun(x: int) -> int { return x * 2 }`.",
+                                    ));
+                                }
+                            };
+                            let saved_decl = self.cur_fn_declared.clone();
+                            let saved_fall = self.cur_fn_fallible;
+                            self.cur_fn_declared = Some(declared_ret.clone());
+                            self.cur_fn_fallible = false;
+                            self.push_scope();
+                            self.declare(
+                                params[0].0.clone(),
+                                Binding {
+                                    ty: pt,
+                                    mutable: false,
+                                },
+                            );
+                            let mut lctx = FnCtx {
+                                declared: Some(declared_ret.clone()),
+                                inferred: None,
+                                is_fallible: false,
+                            };
+                            for st in body {
+                                if let Err(err) = self.check_stmt(st, &mut lctx) {
+                                    self.pop_scope();
+                                    self.cur_fn_declared = saved_decl;
+                                    self.cur_fn_fallible = saved_fall;
+                                    return Err(err);
+                                }
+                            }
+                            self.pop_scope();
+                            self.cur_fn_declared = saved_decl;
+                            self.cur_fn_fallible = saved_fall;
+                            if !self.block_always_returns(body) {
+                                return Err(diag(
+                                    args[1].span,
+                                    format!(
+                                        "callback for '{name}' must return {} on all paths",
+                                        declared_ret.display_name()
+                                    ),
+                                    "Add a `return` statement on every branch.",
+                                ));
+                            }
+                            declared_ret
+                        }
+                        ExprKind::Var(fn_name) => {
+                            let f = self.funcs.get(fn_name).cloned().ok_or_else(|| {
+                                diag(
+                                    args[1].span,
+                                    format!("unknown function '{fn_name}' passed to '{name}'"),
+                                    "Pass a defined function name or an inline `fun(x: T) -> R { ... }`.",
+                                )
+                            })?;
+                            if f.is_fallible {
+                                return Err(diag(
+                                    args[1].span,
+                                    format!("callback '{fn_name}' cannot be fallible"),
+                                    "Use a non-fallible function returning `R`.",
+                                ));
+                            }
+                            if f.params.len() != 1 {
+                                return Err(diag(
+                                    args[1].span,
+                                    format!(
+                                        "callback '{fn_name}' must take 1 parameter, found {}",
+                                        f.params.len()
+                                    ),
+                                    "Pass a 1-argument function.",
+                                ));
+                            }
+                            let pt = self.resolve_type(&f.params[0].1, f.params[0].2)?;
+                            if pt != *elem_ty {
+                                return Err(diag(
+                                    args[1].span,
+                                    format!(
+                                        "callback '{fn_name}' expects {}, but array holds {}",
+                                        pt.display_name(),
+                                        elem_ty.display_name()
+                                    ),
+                                    "Match the callback parameter type to the array element type.",
+                                ));
+                            }
+                            match f.ret.as_ref() {
+                                Some(t) => self.resolve_type(t, f.name_span)?,
+                                None => Type::None,
+                            }
+                        }
+                        _ => {
+                            return Err(diag(
+                                args[1].span,
+                                format!("'{name}' expects a function name or inline `fun(...)` callback"),
+                                "Example: `map(xs, fun(x: int) -> int { return x * 2 })`.",
+                            ));
+                        }
+                    };
+                    if name == "filter" {
+                        if ret_ty != Type::Bool {
+                            return Err(diag(
+                                args[1].span,
+                                format!(
+                                    "'filter' callback must return bool, found {}",
+                                    ret_ty.display_name()
+                                ),
+                                "Return `true` to keep the element or `false` to skip it.",
+                            ));
+                        }
+                        return Ok(Type::Array(elem_ty));
+                    }
+                    if ret_ty == Type::None {
+                        return Err(diag(
+                            args[1].span,
+                            "'map' callback must return a value, not void",
+                            "Declare a return type like `-> int` and return a value.",
+                        ));
+                    }
+                    return Ok(Type::Array(Box::new(ret_ty)));
+                }
                 if name == "say" {
                     if args.len() != 1 {
                         return Err(diag(
@@ -3228,6 +3393,11 @@ impl Checker {
                 }
                 Ok(*ok_ty)
             }
+            ExprKind::Lambda { .. } => Err(diag(
+                e.span,
+                "inline functions can currently only be passed to 'map' or 'filter'",
+                "Example: `map(xs, fun(x: int) -> int { return x * 2 })`.",
+            )),
         }
     }
 }
