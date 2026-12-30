@@ -214,6 +214,9 @@ Includes syntax highlighting, snippets, live errors, hover, go-to-definition, co
 | **Milestone 6** | Module visibility (`pub fun` / `pub struct`, backwards-compatible) and iterative `collect_cycles() -> int` root-counting + mark-sweep cycle collector. | **Done** |
 | **Milestone 7** | OS/CLI/directory stdlib (`args`, `env`, `time_ms`, `sleep`, `list_dir`, `make_dir`, `delete_file`) and dependency-free HTTP/1.1 (`http_get`, `http_post`, `http://` only) actively enforcing `@allow(net: ...)`. | **Done** |
 | **Milestone 8** | Developer tooling: `krell fmt [--check] <file>`, minimal stdio `krell lsp`, runtime stack traces, HTTPS/TLS (`native-tls`), multi-threading (`spawn`/`join`), and per-thread-tree `@limit`/`@allow` safety limits. | **Done** |
+| **Milestone 9 (`v0.9.0`)** | `@derive(json)` for structs, scoped concurrency (`scope`, `race`, `join_timeout`), test-scoped `fs`/`net` mocking (`mock_fs`, `mock_http`, `mock_reset`), and property-based testing with shrinking (`krell test --json --seed`). | **Done** |
+| **Milestone 10 (`v0.10.0`)** | Minimal `extern "C"` C ABI FFI with `[link]` / `--link` / `--link-path` and opaque `ptr` handles, monomorphized generic functions (`fun name[T](...) -> R`), and production 16-shard `ShardedStore` (**7.21× faster** under 8-thread contention). | **Done** |
+| **Milestone 11 (`v0.11.0`)** | Streaming HTTP/SSE (`http_stream_open/next/close`), per-module caching & incremental `krell check` (`--no-cache`, `"cached"` in `--json`) + LSP v2 cache invalidation, imported `extern "C"` merging + SQLite FFI & retry/backoff examples, and `krell build --target wasm32` pure-compute emitter. | **Done** |
 
 ---
 
@@ -238,9 +241,10 @@ flowchart LR
 | [`crates/parser`](crates/parser) | Recursive-descent + Pratt expression parser on an 8 MB stack thread producing a spanned AST (`MAX_DEPTH = 128`, iterative `else if`). |
 | [`crates/types`](crates/types) | Type checker with lexical block scoping, struct cycle detection, fallible error checking, maps, JSON, builtins, and spanned diagnostics. |
 | [`crates/ir`](crates/ir) | Linear stack-machine IR with struct/array/map/JSON/error/I/O/math/string ops, `for-in` snapshot, block/loop-exit cleanup, and source lines (no string constant folding). |
-| [`crates/codegen`](crates/codegen) | Cranelift (`cranelift-object`) lowering to Windows `x86_64` COFF object with SSA block-param stack preservation, hidden `err_out` ABI, checked div/mod/overflow, and exported `krell_main_crt` entry. |
-| [`crates/runtime`](crates/runtime) | Rust `staticlib` + `cdylib` (`krell_runtime.dll`) with `thread_local!` refcounted slab `Store`, iterative release, tombstone maps, `serde_json` (bounded depth `128`), cycle-safe `say_heap`, `krell_rt_finish()`, and friendly runtime errors. |
-| [`crates/cli`](crates/cli) | `clap` CLI (`new`, `check [--json]`, `build [-o]`, `run`, `version`), module loader (`modules.rs`), pretty error formatter (`NO_COLOR`), bundled `lld-link.exe` driver (no `rustc` fallback in release builds), and DLL copy. |
+| [`crates/codegen`](crates/codegen) | Cranelift (`cranelift-object`) lowering to native Windows/Linux/macOS objects (hidden `err_out` ABI, checked div/mod/overflow, `extern "C"` imports) plus zero-dep pure-compute `wasm32` emitter (`--target wasm32`). |
+| [`crates/runtime`](crates/runtime) | Rust `staticlib` + `cdylib` (`krell_runtime.dll`) with production 16-shard `ShardedStore`, iterative release, cross-shard `collect_cycles()`, tombstone maps, `serde_json`, streaming HTTP/SSE, `mock_*`, `prop_*`, and friendly runtime errors. |
+| [`crates/wasm`](crates/wasm) | Browser WebAssembly checker & preview runner (`docs/krell_check.wasm`) powering the live Playground. |
+| [`crates/cli`](crates/cli) | `clap` CLI (`new`, `check [--json] [--no-cache]`, `build [--target wasm32] [--link] [-o]`, `run`, `test [--json] [--seed]`, `fmt`, `lsp`, `version`), incremental cache (`cache.rs`), module loader (`modules.rs`), pretty errors (`NO_COLOR`), and bundled `lld-link.exe` driver. |
 
 ---
 
