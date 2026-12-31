@@ -53,6 +53,7 @@ struct LoadedMod {
     pub_funcs: HashSet<String>,
     uses_pub: bool,
     structs: Vec<StructDef>,
+    enums: Vec<parser::EnumDef>,
     extern_funs: Vec<parser::ExternFun>,
     functions: Vec<Function>,
 }
@@ -116,11 +117,13 @@ impl Loader {
         )?;
 
         let mut merged_structs = Vec::new();
+        let mut merged_enums = Vec::new();
         let mut merged_externs: Vec<parser::ExternFun> = Vec::new();
         let mut seen_externs: HashSet<String> = HashSet::new();
         let mut merged_funcs = Vec::new();
         for m in &self.mods {
             merged_structs.extend(m.structs.clone());
+            merged_enums.extend(m.enums.clone());
             for ef in &m.extern_funs {
                 if seen_externs.insert(ef.name.clone()) {
                     merged_externs.push(ef.clone());
@@ -129,6 +132,7 @@ impl Loader {
             merged_funcs.extend(m.functions.clone());
         }
         merged_structs.extend(ast.structs);
+        merged_enums.extend(ast.enums);
         for ef in ast.extern_funs {
             if seen_externs.insert(ef.name.clone()) {
                 merged_externs.push(ef);
@@ -139,7 +143,7 @@ impl Loader {
         Ok(Program {
             imports: Vec::new(),
             structs: merged_structs,
-            enums: ast.enums,
+            enums: merged_enums,
             extern_funs: merged_externs,
             functions: merged_funcs,
         })
@@ -323,6 +327,7 @@ impl Loader {
             pub_funcs,
             uses_pub,
             structs: ast.structs,
+            enums: ast.enums,
             extern_funs: ast.extern_funs,
             functions: ast.functions,
         });

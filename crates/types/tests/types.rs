@@ -815,3 +815,93 @@ fun main() {
         err.message
     );
 }
+
+#[test]
+fn generic_enum_payloads_check_types_bindings_and_errors() {
+    let ok = r#"
+struct Box[T] { value: T }
+enum Option[T] { Some(T), None }
+enum Result[T, E] { Ok(T), Err(E) }
+
+fun main() {
+    let oi: Option[int] = Option[int].Some(42)
+    let on: Option[int] = Option[int].None
+    let os: Option[string] = Option[string].Some("hi")
+    let ro: Result[int, string] = Result[int, string].Ok(7)
+    let re: Result[int, string] = Result[int, string].Err("oops")
+    let nb: Option[Box[int]] = Option[Box[int]].Some(Box[int] { value: 9 })
+
+    match oi {
+        Option[int].Some(v) => say(v + 1)
+        Option[int].None => say(0)
+    }
+    match on {
+        Option[int].Some(v) => say(v)
+        Option[int].None => say("none")
+    }
+    match os {
+        Option[string].Some(s) => say(s)
+        Option[string].None => say("empty")
+    }
+    match ro {
+        Result[int, string].Ok(n) => say(n)
+        Result[int, string].Err(e) => say(e)
+    }
+    match re {
+        Result[int, string].Ok(n) => say(n)
+        Result[int, string].Err(e) => say(e)
+    }
+    match nb {
+        Option[Box[int]].Some(b) => say(b.value)
+        Option[Box[int]].None => say(0)
+    }
+}
+"#;
+    assert!(check_src(ok).is_ok(), "err: {:?}", check_src(ok));
+
+    // Wrong payload type
+    let bad_payload = r#"
+enum Option[T] { Some(T), None }
+fun main() { let _x: Option[int] = Option[int].Some("wrong") }
+"#;
+    assert!(check_src(bad_payload)
+        .unwrap_err()
+        .message
+        .contains("expects payload int"));
+
+    // Payload variant missing argument
+    let missing_arg = r#"
+enum Option[T] { Some(T), None }
+fun main() { let _x: Option[int] = Option[int].Some }
+"#;
+    assert!(check_src(missing_arg)
+        .unwrap_err()
+        .message
+        .contains("requires a payload argument"));
+
+    // Unit variant called with argument
+    let unit_arg = r#"
+enum Option[T] { Some(T), None }
+fun main() { let _x: Option[int] = Option[int].None(1) }
+"#;
+    assert!(check_src(unit_arg)
+        .unwrap_err()
+        .message
+        .contains("does not take any arguments"));
+
+    // Binding on unit variant
+    let bad_bind = r#"
+enum Option[T] { Some(T), None }
+fun main() {
+    let x: Option[int] = Option[int].None
+    match x {
+        Option[int].Some(v) => say(v)
+        Option[int].None(bad) => say(bad)
+    }
+}
+"#;
+    assert!(check_src(bad_bind)
+        .unwrap_err()
+        .message
+        .contains("has no payload to bind"));
+}

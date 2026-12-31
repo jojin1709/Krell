@@ -443,7 +443,9 @@ impl<'a> Vm<'a> {
                         MatchPattern::Int(n) => matches!(sv, Val::Int(v) if v == *n),
                         MatchPattern::Str(st) => matches!(&sv, Val::Str(v) if v == st),
                         MatchPattern::Bool(b) => matches!(sv, Val::Bool(v) if v == *b),
-                        MatchPattern::EnumVariant { enum_name, variant } => {
+                        MatchPattern::EnumVariant {
+                            enum_name, variant, ..
+                        } => {
                             matches!(&sv, Val::Enum { enum_name: e, variant: v } if e == enum_name && v == variant)
                         }
                     };
@@ -949,7 +951,7 @@ pub fn run_program(program: &Program) -> Result<String, EvalError> {
     for ed in &program.enums {
         enums.insert(
             ed.name.clone(),
-            ed.variants.iter().map(|(n, _)| n.clone()).collect(),
+            ed.variants.iter().map(|v| v.name.clone()).collect(),
         );
     }
     let main_fn = *funcs.get("main").ok_or_else(|| EvalError {

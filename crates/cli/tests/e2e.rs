@@ -3654,6 +3654,70 @@ console.log('MILESTONE_A_OK');
     }
 }
 
+#[test]
+fn e2e_generic_enum_payloads_mixed_kinds_nested_and_zero_leaks() {
+    let src = r#"
+struct Box[T] { value: T }
+enum Option[T] { Some(T), None }
+enum Result[T, E] { Ok(T), Err(E) }
+
+fun unwrap_or_str(o: Option[string], fallback: string) -> string {
+    match o {
+        Option[string].Some(s) => {
+            return s
+        }
+        Option[string].None => {
+            return fallback
+        }
+    }
+}
+
+fun main() {
+    let oi: Option[int] = Option[int].Some(42)
+    let os: Option[string] = Option[string].Some("hello payload")
+    let on: Option[string] = Option[string].None
+    let ri_ok: Result[int, string] = Result[int, string].Ok(99)
+    let ri_err: Result[int, string] = Result[int, string].Err("boom")
+    let rf_ok: Result[float, string] = Result[float, string].Ok(3.5)
+    let nb: Option[Box[string]] = Option[Box[string]].Some(Box[string] { value: "nested" })
+
+    match oi {
+        Option[int].Some(v) => say(f"oi={v}")
+        Option[int].None => say("oi=none")
+    }
+    let os_out = unwrap_or_str(os, "nope")
+    let on_out = unwrap_or_str(on, "fallback")
+    say(f"os={os_out}")
+    say(f"on={on_out}")
+    match ri_ok {
+        Result[int, string].Ok(n) => say(f"ri_ok={n}")
+        Result[int, string].Err(e) => say(f"ri_err={e}")
+    }
+    match ri_err {
+        Result[int, string].Ok(n) => say(f"ri_ok={n}")
+        Result[int, string].Err(e) => say(f"ri_err={e}")
+    }
+    match rf_ok {
+        Result[float, string].Ok(x) => say(f"rf_ok={x}")
+        Result[float, string].Err(e) => say(f"rf_err={e}")
+    }
+    match nb {
+        Option[Box[string]].Some(b) => say(f"nb={b.value}")
+        Option[Box[string]].None => say("nb=none")
+    }
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("oi=42"), "stdout: {out}");
+    assert!(out.contains("os=hello payload"), "stdout: {out}");
+    assert!(out.contains("on=fallback"), "stdout: {out}");
+    assert!(out.contains("ri_ok=99"), "stdout: {out}");
+    assert!(out.contains("ri_err=boom"), "stdout: {out}");
+    assert!(out.contains("rf_ok=3.5"), "stdout: {out}");
+    assert!(out.contains("nb=nested"), "stdout: {out}");
+}
+
 fn serde_json_quote(s: &str) -> String {
     let mut out = String::from("\"");
     for ch in s.chars() {

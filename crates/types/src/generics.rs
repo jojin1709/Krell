@@ -753,6 +753,13 @@ impl TypeMonoCtx {
                         "Check for infinite recursive generic type instantiation.",
                     ));
                 }
+                let subst: HashMap<String, TypeName> = tpl
+                    .type_params
+                    .iter()
+                    .cloned()
+                    .zip(args.iter().cloned())
+                    .collect();
+                // Insert placeholder first so nested/recursive references won't loop.
                 self.inst_enums.insert(
                     mangled.clone(),
                     parser::EnumDef {
@@ -760,9 +767,19 @@ impl TypeMonoCtx {
                         name_span: tpl.name_span,
                         is_pub: tpl.is_pub,
                         type_params: Vec::new(),
-                        variants: tpl.variants.clone(),
+                        variants: Vec::new(),
                     },
                 );
+                let mut variants = tpl.variants.clone();
+                for v in &mut variants {
+                    if let Some(ref mut pty) = v.payload {
+                        *pty = subst_type_name(pty, &subst);
+                        self.instantiate_type_name(pty, v.span)?;
+                    }
+                }
+                if let Some(slot) = self.inst_enums.get_mut(&mangled) {
+                    slot.variants = variants;
+                }
             }
             return Ok(mangled);
         }
@@ -775,6 +792,9 @@ impl TypeMonoCtx {
     }
 
     fn ensure_mangled_name_if_generic(&mut self, name: &str, span: Span) -> Result<(), Diagnostic> {
+        if self.inst_structs.contains_key(name) || self.inst_enums.contains_key(name) {
+            return Ok(());
+        }
         let Some((base, rest)) = name.split_once("__") else {
             return Ok(());
         };

@@ -56,12 +56,19 @@ pub struct StructDef {
 }
 
 #[derive(Debug, Clone)]
+pub struct EnumVariant {
+    pub name: String,
+    pub payload: Option<TypeName>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct EnumDef {
     pub name: String,
     pub name_span: Span,
     pub is_pub: bool,
     pub type_params: Vec<String>,
-    pub variants: Vec<(String, Span)>,
+    pub variants: Vec<EnumVariant>,
 }
 
 /// Deterministic mangled name for generic type instantiations (e.g. `Box[int]` -> `Box__int`).
@@ -89,7 +96,11 @@ pub fn mangle_type_name_arg(t: &TypeName) -> String {
 
 #[derive(Debug, Clone)]
 pub enum MatchPattern {
-    EnumVariant { enum_name: String, variant: String },
+    EnumVariant {
+        enum_name: String,
+        variant: String,
+        binding: Option<String>,
+    },
     Int(i64),
     Str(String),
     Bool(bool),
@@ -781,7 +792,18 @@ impl<'a> Parser<'a> {
         let mut variants = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
             let (vname, vspan) = self.expect_ident()?;
-            variants.push((vname, vspan));
+            let payload = if self.eat(&TokenKind::LParen) {
+                let pty = self.expect_type()?;
+                self.expect(&TokenKind::RParen)?;
+                Some(pty)
+            } else {
+                None
+            };
+            variants.push(EnumVariant {
+                name: vname,
+                payload,
+                span: vspan,
+            });
             self.eat(&TokenKind::Comma);
         }
         self.expect(&TokenKind::RBrace)?;
@@ -815,7 +837,18 @@ impl<'a> Parser<'a> {
                     };
                     self.expect(&TokenKind::Dot)?;
                     let (variant, _) = self.expect_ident()?;
-                    MatchPattern::EnumVariant { enum_name, variant }
+                    let binding = if self.eat(&TokenKind::LParen) {
+                        let (bname, _) = self.expect_ident()?;
+                        self.expect(&TokenKind::RParen)?;
+                        Some(bname)
+                    } else {
+                        None
+                    };
+                    MatchPattern::EnumVariant {
+                        enum_name,
+                        variant,
+                        binding,
+                    }
                 }
             } else if let Some(TokenKind::Int(n)) = self.peek().map(|t| t.kind.clone()) {
                 self.advance();

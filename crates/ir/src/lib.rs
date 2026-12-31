@@ -431,6 +431,16 @@ struct LoopCtx {
     continue_jumps: Vec<usize>,
 }
 
+#[derive(Debug, Clone)]
+struct EnumIrMeta {
+    struct_id: usize,
+    nfields: usize,
+    int_slot: Option<usize>,
+    float_slot: Option<usize>,
+    heap_slot: Option<usize>,
+    variants: HashMap<String, (i64, Option<ValType>)>,
+}
+
 struct Lowerer {
     source_file: String,
     string_table: Vec<String>,
@@ -438,6 +448,7 @@ struct Lowerer {
     structs: Vec<StructLayout>,
     struct_ids: HashMap<String, usize>,
     enums: HashMap<String, HashMap<String, i64>>,
+    enum_payload_meta: HashMap<String, EnumIrMeta>,
     scopes: Vec<HashMap<String, usize>>,
     scope_heap_slots: Vec<Vec<usize>>,
     loop_stack: Vec<LoopCtx>,
@@ -466,6 +477,7 @@ impl Lowerer {
             structs: Vec::new(),
             struct_ids: HashMap::new(),
             enums: HashMap::new(),
+            enum_payload_meta: HashMap::new(),
             scopes: vec![HashMap::new()],
             scope_heap_slots: vec![Vec::new()],
             loop_stack: Vec::new(),
@@ -499,6 +511,9 @@ impl Lowerer {
                 }
                 if self.enums.contains_key(name) {
                     return Ok(ValType::Int);
+                }
+                if let Some(meta) = self.enum_payload_meta.get(name) {
+                    return Ok(ValType::Struct(meta.struct_id));
                 }
                 let &id = self
                     .struct_ids
@@ -629,13 +644,6 @@ impl Lowerer {
             self.extern_funs.insert(ef.name.clone(), ir_ef.clone());
             extern_funs_out.push(ir_ef);
         }
-        for ed in &program.enums {
-            let mut tags = HashMap::new();
-            for (idx, (vname, _)) in ed.variants.iter().enumerate() {
-                tags.insert(vname.clone(), idx as i64);
-            }
-            self.enums.insert(ed.name.clone(), tags);
-        }
         for sd in &program.structs {
             let id = self.structs.len();
             self.struct_ids.insert(sd.name.clone(), id);
@@ -644,6 +652,97 @@ impl Lowerer {
                 field_names: Vec::new(),
                 field_types: Vec::new(),
             });
+        }
+        // Pass 1b: reserve struct IDs for payload-bearing enums so structs & nested enums can reference them.
+        let mut payload_enum_defs = Vec::new();
+        for ed in &program.enums {
+            let has_payload = ed.variants.iter().any(|v| v.payload.is_some());
+            if !has_payload {
+                let mut tags = HashMap::new();
+                for (idx, v) in ed.variants.iter().enumerate() {
+                    tags.insert(v.name.clone(), idx as i64);
+                }
+                self.enums.insert(ed.name.clone(), tags);
+            } else {
+                let id = self.structs.len();
+                self.struct_ids.insert(ed.name.clone(), id);
+                self.structs.push(StructLayout {
+                    name: ed.name.clone(),
+                    field_names: Vec::new(),
+                    field_types: Vec::new(),
+                });
+                self.enum_payload_meta.insert(
+                    ed.name.clone(),
+                    EnumIrMeta {
+                        struct_id: id,
+                        nfields: 1,
+                        int_slot: None,
+                        float_slot: None,
+                        heap_slot: None,
+                        variants: HashMap::new(),
+                    },
+                );
+                payload_enum_defs.push((id, ed.clone()));
+            }
+        }
+        // Pass 2a: finalize payload enum layouts (slot 0 = tag, plus one slot per active ValKind).
+        for (id, ed) in payload_enum_defs {
+            let mut need_int = false;
+            let mut need_float = false;
+            let mut need_heap = false;
+            let mut variants = HashMap::new();
+            for (idx, v) in ed.variants.iter().enumerate() {
+                let resolved = match &v.payload {
+                    Some(pt) => {
+                        let vt = self.resolve_type(pt)?;
+                        match vt.val_kind() {
+                            ValKind::Float => need_float = true,
+                            ValKind::Heap => need_heap = true,
+                            ValKind::Int | ValKind::Bool => need_int = true,
+                        }
+                        Some(vt)
+                    }
+                    None => None,
+                };
+                variants.insert(v.name.clone(), (idx as i64, resolved));
+            }
+            let mut field_names = vec!["__tag".to_string()];
+            let mut field_types = vec![ValType::Int];
+            let mut int_slot = None;
+            let mut float_slot = None;
+            let mut heap_slot = None;
+            if need_int {
+                int_slot = Some(field_types.len());
+                field_names.push("__int".to_string());
+                field_types.push(ValType::Int);
+            }
+            if need_float {
+                float_slot = Some(field_types.len());
+                field_names.push("__float".to_string());
+                field_types.push(ValType::Float);
+            }
+            if need_heap {
+                heap_slot = Some(field_types.len());
+                field_names.push("__heap".to_string());
+                field_types.push(ValType::Str);
+            }
+            let nfields = field_types.len();
+            self.structs[id] = StructLayout {
+                name: ed.name.clone(),
+                field_names,
+                field_types,
+            };
+            self.enum_payload_meta.insert(
+                ed.name.clone(),
+                EnumIrMeta {
+                    struct_id: id,
+                    nfields,
+                    int_slot,
+                    float_slot,
+                    heap_slot,
+                    variants,
+                },
+            );
         }
         // Pass 2: resolve struct field layouts.
         for (id, sd) in program.structs.iter().enumerate() {
@@ -1336,31 +1435,70 @@ impl Lowerer {
                             break;
                         }
                         pat => {
-                            self.emit(Instr::GetVar(tmp_slot));
+                            let mut arm_binding: Option<(String, ValType, usize)> = None;
                             match pat {
-                                parser::MatchPattern::EnumVariant { enum_name, variant } => {
-                                    let tag = self
-                                        .enums
-                                        .get(enum_name)
-                                        .and_then(|m| m.get(variant))
-                                        .copied()
-                                        .ok_or_else(|| {
-                                            format!(
-                                                "internal error: unknown enum variant '{enum_name}.{variant}'"
-                                            )
-                                        })?;
-                                    self.emit(Instr::PushInt(tag));
-                                    self.emit(Instr::BinOp(BinOp::Eq));
+                                parser::MatchPattern::EnumVariant {
+                                    enum_name,
+                                    variant,
+                                    binding,
+                                } => {
+                                    if let Some(meta) =
+                                        self.enum_payload_meta.get(enum_name).cloned()
+                                    {
+                                        let (tag, payload_ty) = meta
+                                            .variants
+                                            .get(variant)
+                                            .cloned()
+                                            .ok_or_else(|| {
+                                                format!(
+                                                    "internal error: unknown enum variant '{enum_name}.{variant}'"
+                                                )
+                                            })?;
+                                        self.emit(Instr::GetVar(tmp_slot));
+                                        self.emit(Instr::GetField {
+                                            offset: 0,
+                                            kind: ValKind::Int,
+                                        });
+                                        self.emit(Instr::PushInt(tag));
+                                        self.emit(Instr::BinOp(BinOp::Eq));
+                                        if let (Some(bname), Some(pty)) = (binding, payload_ty) {
+                                            let slot = match pty.val_kind() {
+                                                ValKind::Float => meta.float_slot.unwrap_or(1),
+                                                ValKind::Heap => meta.heap_slot.unwrap_or(1),
+                                                ValKind::Int | ValKind::Bool => {
+                                                    meta.int_slot.unwrap_or(1)
+                                                }
+                                            };
+                                            arm_binding = Some((bname.clone(), pty, slot));
+                                        }
+                                    } else {
+                                        self.emit(Instr::GetVar(tmp_slot));
+                                        let tag = self
+                                            .enums
+                                            .get(enum_name)
+                                            .and_then(|m| m.get(variant))
+                                            .copied()
+                                            .ok_or_else(|| {
+                                                format!(
+                                                    "internal error: unknown enum variant '{enum_name}.{variant}'"
+                                                )
+                                            })?;
+                                        self.emit(Instr::PushInt(tag));
+                                        self.emit(Instr::BinOp(BinOp::Eq));
+                                    }
                                 }
                                 parser::MatchPattern::Int(n) => {
+                                    self.emit(Instr::GetVar(tmp_slot));
                                     self.emit(Instr::PushInt(*n));
                                     self.emit(Instr::BinOp(BinOp::Eq));
                                 }
                                 parser::MatchPattern::Bool(b) => {
+                                    self.emit(Instr::GetVar(tmp_slot));
                                     self.emit(Instr::PushBool(*b));
                                     self.emit(Instr::BinOp(BinOp::Eq));
                                 }
                                 parser::MatchPattern::Str(s) => {
+                                    self.emit(Instr::GetVar(tmp_slot));
                                     let sid = self.intern(s);
                                     self.emit(Instr::PushStr(sid));
                                     self.emit(Instr::BinOp(BinOp::Eq));
@@ -1370,6 +1508,18 @@ impl Lowerer {
                             let skip_arm = self.current();
                             self.emit(Instr::JumpIfFalse(usize::MAX));
                             self.push_scope();
+                            if let Some((bname, pty, field_offset)) = arm_binding {
+                                let kind = pty.val_kind();
+                                let bslot = self.fresh_slot(pty.clone());
+                                self.emit(Instr::GetVar(tmp_slot));
+                                self.emit(Instr::GetField {
+                                    offset: field_offset,
+                                    kind,
+                                });
+                                self.emit(Instr::SetVar(bslot));
+                                let is_heap = pty.is_heap();
+                                self.declare_name(bname, bslot, is_heap);
+                            }
                             for st in &arm.body {
                                 self.lower_stmt(st)?;
                             }
@@ -1744,6 +1894,27 @@ impl Lowerer {
                         self.emit(Instr::PushInt(tag));
                         return Ok((None, Some(ValType::Int)));
                     }
+                    if let Some(meta) = self.enum_payload_meta.get(enum_name).cloned() {
+                        let (tag, _) = meta.variants.get(name).cloned().ok_or_else(|| {
+                            format!("internal error: unknown enum variant '{enum_name}.{name}'")
+                        })?;
+                        self.emit(Instr::PushInt(tag));
+                        if meta.int_slot.is_some() {
+                            self.emit(Instr::PushInt(0));
+                        }
+                        if meta.float_slot.is_some() {
+                            self.emit(Instr::PushFloat(0.0));
+                        }
+                        if meta.heap_slot.is_some() {
+                            // Handle 0 is permanently reserved as null/no-op in ShardedStore.
+                            self.emit(Instr::PushInt(0));
+                        }
+                        self.emit(Instr::NewStruct {
+                            struct_id: meta.struct_id,
+                            nfields: meta.nfields,
+                        });
+                        return Ok((None, Some(ValType::Struct(meta.struct_id))));
+                    }
                 }
                 let (_k, obj_ty) = self.lower_expr_expect(object, None)?;
                 let Some(ValType::Struct(struct_id)) = obj_ty else {
@@ -1837,6 +2008,56 @@ impl Lowerer {
                 Ok((None, out_ty))
             }
             ExprKind::Call { callee, args } => {
+                // Payload enum variant constructor: `Option[int].Some(42)`
+                if let ExprKind::Field {
+                    object,
+                    name: variant_name,
+                } = &callee.kind
+                {
+                    if let ExprKind::Var(enum_name) = &object.kind {
+                        if let Some(meta) = self.enum_payload_meta.get(enum_name).cloned() {
+                            let (tag, payload_ty) =
+                                meta.variants.get(variant_name).cloned().ok_or_else(|| {
+                                    format!(
+                                        "internal error: unknown enum variant '{enum_name}.{variant_name}'"
+                                    )
+                                })?;
+                            let pty = payload_ty.ok_or_else(|| {
+                                format!(
+                                    "internal error: unit variant '{enum_name}.{variant_name}' called with args"
+                                )
+                            })?;
+                            let active_kind = pty.val_kind();
+                            self.emit(Instr::PushInt(tag));
+                            if meta.int_slot.is_some() {
+                                if matches!(active_kind, ValKind::Int | ValKind::Bool) {
+                                    self.lower_expr_expect(&args[0], Some(&pty))?;
+                                } else {
+                                    self.emit(Instr::PushInt(0));
+                                }
+                            }
+                            if meta.float_slot.is_some() {
+                                if matches!(active_kind, ValKind::Float) {
+                                    self.lower_expr_expect(&args[0], Some(&pty))?;
+                                } else {
+                                    self.emit(Instr::PushFloat(0.0));
+                                }
+                            }
+                            if meta.heap_slot.is_some() {
+                                if matches!(active_kind, ValKind::Heap) {
+                                    self.lower_expr_expect(&args[0], Some(&pty))?;
+                                } else {
+                                    self.emit(Instr::PushInt(0));
+                                }
+                            }
+                            self.emit(Instr::NewStruct {
+                                struct_id: meta.struct_id,
+                                nfields: meta.nfields,
+                            });
+                            return Ok((None, Some(ValType::Struct(meta.struct_id))));
+                        }
+                    }
+                }
                 if let ExprKind::Field {
                     object,
                     name: method_name,

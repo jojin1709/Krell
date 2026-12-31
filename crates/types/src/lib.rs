@@ -102,7 +102,7 @@ struct Checker {
     struct_defs: Vec<StructDef>,
     structs: HashMap<String, StructInfo>,
     enum_defs: Vec<EnumDef>,
-    enums: HashMap<String, Vec<String>>,
+    enums: HashMap<String, Vec<(String, Option<Type>)>>,
     loop_depth: usize,
     cur_fn_fallible: bool,
     cur_fn_declared: Option<Type>,
@@ -385,15 +385,19 @@ impl Checker {
             }
             let mut seen = HashSet::new();
             let mut list = Vec::new();
-            for (vname, vspan) in &ed.variants {
-                if !seen.insert(vname.clone()) {
+            for v in &ed.variants {
+                if !seen.insert(v.name.clone()) {
                     return Err(diag(
-                        *vspan,
-                        format!("duplicate variant '{}' in enum '{}'", vname, ed.name),
+                        v.span,
+                        format!("duplicate variant '{}' in enum '{}'", v.name, ed.name),
                         "Give each variant a unique name.",
                     ));
                 }
-                list.push(vname.clone());
+                let payload_ty = match &v.payload {
+                    Some(pt) => Some(self.resolve_type(pt, v.span)?),
+                    None => None,
+                };
+                list.push((v.name.clone(), payload_ty));
             }
             self.enums.insert(ed.name.clone(), list);
         }
@@ -525,6 +529,7 @@ impl Checker {
                 MatchPattern::EnumVariant {
                     enum_name: en,
                     variant,
+                    ..
                 } => match enum_name {
                     None => {
                         enum_name = Some(en.as_str());
@@ -549,7 +554,7 @@ impl Checker {
             return self
                 .enums
                 .get(en)
-                .is_some_and(|all| all.iter().all(|v| enum_variants.contains(v.as_str())));
+                .is_some_and(|all| all.iter().all(|(v, _)| enum_variants.contains(v.as_str())));
         }
         saw_true && saw_false
     }
@@ -1059,11 +1064,16 @@ impl Checker {
                 let mut has_wildcard = false;
                 let mut covered_variants = HashSet::new();
                 for arm in arms {
+                    let mut arm_binding: Option<(String, Type, Span)> = None;
                     match &arm.pattern {
                         MatchPattern::Wildcard => {
                             has_wildcard = true;
                         }
-                        MatchPattern::EnumVariant { enum_name, variant } => {
+                        MatchPattern::EnumVariant {
+                            enum_name,
+                            variant,
+                            binding,
+                        } => {
                             let Type::Enum(ref expected_enum) = scrut_ty else {
                                 return Err(diag(
                                     arm.span,
@@ -1083,17 +1093,32 @@ impl Checker {
                                     format!("Use `{expected_enum}.<Variant>` here."),
                                 ));
                             }
-                            let valid = self
+                            let Some((_, payload_ty)) = self
                                 .enums
                                 .get(enum_name)
-                                .map(|vs| vs.contains(variant))
-                                .unwrap_or(false);
-                            if !valid {
+                                .and_then(|vs| vs.iter().find(|(n, _)| n == variant))
+                            else {
                                 return Err(diag(
                                     arm.span,
                                     format!("enum '{enum_name}' has no variant '{variant}'"),
                                     "Check the variant name in the enum definition.",
                                 ));
+                            };
+                            if let Some(bname) = binding {
+                                match payload_ty {
+                                    Some(pt) => {
+                                        arm_binding = Some((bname.clone(), pt.clone(), arm.span));
+                                    }
+                                    None => {
+                                        return Err(diag(
+                                            arm.span,
+                                            format!(
+                                                "unit variant '{enum_name}.{variant}' has no payload to bind"
+                                            ),
+                                            format!("Remove `({bname})` from the pattern."),
+                                        ));
+                                    }
+                                }
                             }
                             if !covered_variants.insert(variant.clone()) {
                                 return Err(diag(
@@ -1118,6 +1143,15 @@ impl Checker {
                         }
                     }
                     self.push_scope();
+                    if let Some((bname, bty, _bsp)) = arm_binding {
+                        self.declare(
+                            bname,
+                            Binding {
+                                ty: bty,
+                                mutable: false,
+                            },
+                        );
+                    }
                     for st in &arm.body {
                         self.check_stmt(st, ctx)?;
                     }
@@ -1128,8 +1162,8 @@ impl Checker {
                         if let Some(all_variants) = self.enums.get(ename) {
                             let missing: Vec<&str> = all_variants
                                 .iter()
-                                .filter(|v| !covered_variants.contains(*v))
-                                .map(String::as_str)
+                                .filter(|(v, _)| !covered_variants.contains(v))
+                                .map(|(v, _)| v.as_str())
                                 .collect();
                             if !missing.is_empty() {
                                 return Err(diag(
@@ -1459,11 +1493,21 @@ impl Checker {
             ExprKind::Field { object, name } => {
                 if let ExprKind::Var(enum_name) = &object.kind {
                     if let Some(variants) = self.enums.get(enum_name) {
-                        if !variants.contains(name) {
+                        let Some((_, payload_ty)) = variants.iter().find(|(n, _)| n == name) else {
                             return Err(diag(
                                 e.span,
                                 format!("enum '{}' has no variant '{}'", enum_name, name),
                                 "Check the variant name in the enum definition.",
+                            ));
+                        };
+                        if payload_ty.is_some() {
+                            return Err(diag(
+                                e.span,
+                                format!(
+                                    "variant '{}.{}' requires a payload argument",
+                                    enum_name, name
+                                ),
+                                format!("Call it like `{}.{}(value)`.", enum_name, name),
                             ));
                         }
                         return Ok(Type::Enum(enum_name.clone()));
@@ -1774,6 +1818,69 @@ impl Checker {
                 }
             }
             ExprKind::Call { callee, args } => {
+                // Payload enum variant constructor: `Option[int].Some(42)`
+                if let ExprKind::Field {
+                    object,
+                    name: variant_name,
+                } = &callee.kind
+                {
+                    if let ExprKind::Var(enum_name) = &object.kind {
+                        if let Some(variants) = self.enums.get(enum_name).cloned() {
+                            let Some((_, payload_ty)) =
+                                variants.iter().find(|(n, _)| n == variant_name)
+                            else {
+                                return Err(diag(
+                                    callee.span,
+                                    format!(
+                                        "enum '{}' has no variant '{}'",
+                                        enum_name, variant_name
+                                    ),
+                                    "Check the variant name in the enum definition.",
+                                ));
+                            };
+                            let Some(expected_ty) = payload_ty else {
+                                return Err(diag(
+                                    callee.span,
+                                    format!(
+                                        "unit variant '{}.{}' does not take any arguments",
+                                        enum_name, variant_name
+                                    ),
+                                    format!(
+                                        "Use `{}.{}` without parentheses.",
+                                        enum_name, variant_name
+                                    ),
+                                ));
+                            };
+                            if args.len() != 1 {
+                                return Err(diag(
+                                    e.span,
+                                    format!(
+                                        "variant '{}.{}' expects 1 argument, found {}",
+                                        enum_name,
+                                        variant_name,
+                                        args.len()
+                                    ),
+                                    format!("Pass a value of type {}.", expected_ty.display_name()),
+                                ));
+                            }
+                            let got = self.check_expr_expect(&args[0], Some(expected_ty))?;
+                            if &got != expected_ty {
+                                return Err(diag(
+                                    args[0].span,
+                                    format!(
+                                        "variant '{}.{}' expects payload {}, found {}",
+                                        enum_name,
+                                        variant_name,
+                                        expected_ty.display_name(),
+                                        got.display_name()
+                                    ),
+                                    format!("Pass a value of type {}.", expected_ty.display_name()),
+                                ));
+                            }
+                            return Ok(Type::Enum(enum_name.clone()));
+                        }
+                    }
+                }
                 if let ExprKind::Field {
                     object,
                     name: method_name,
