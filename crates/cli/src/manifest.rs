@@ -310,6 +310,215 @@ pub fn parse_lockfile(src: &str) -> HashMap<String, LockedDep> {
     out
 }
 
+/// Format a `Manifest` deterministically into `krell.toml` syntax.
+pub fn format_manifest(m: &Manifest) -> String {
+    let mut out = format!(
+        "[package]\nname = \"{}\"\nversion = \"{}\"\nentry = \"{}\"\n",
+        m.name, m.version, m.entry
+    );
+    if !m.dependencies.is_empty() {
+        out.push_str("\n[dependencies]\n");
+        let mut keys: Vec<&String> = m.dependencies.keys().collect();
+        keys.sort();
+        for k in keys {
+            match &m.dependencies[k] {
+                Dependency::Path(p) => {
+                    let s = p.to_string_lossy().replace('\\', "/");
+                    out.push_str(&format!("{k} = {{ path = \"{s}\" }}\n"));
+                }
+                Dependency::Git {
+                    url,
+                    branch,
+                    tag,
+                    rev,
+                } => {
+                    let mut parts = vec![format!("git = \"{url}\"")];
+                    if let Some(b) = branch {
+                        parts.push(format!("branch = \"{b}\""));
+                    }
+                    if let Some(t) = tag {
+                        parts.push(format!("tag = \"{t}\""));
+                    }
+                    if let Some(r) = rev {
+                        parts.push(format!("rev = \"{r}\""));
+                    }
+                    out.push_str(&format!("{k} = {{ {} }}\n", parts.join(", ")));
+                }
+            }
+        }
+    }
+    if !m.link_libs.is_empty() || !m.link_paths.is_empty() {
+        out.push_str("\n[link]\n");
+        if !m.link_libs.is_empty() {
+            let libs: Vec<String> = m.link_libs.iter().map(|s| format!("\"{s}\"")).collect();
+            out.push_str(&format!("libs = [{}]\n", libs.join(", ")));
+        }
+        if !m.link_paths.is_empty() {
+            let paths: Vec<String> = m.link_paths.iter().map(|s| format!("\"{s}\"")).collect();
+            out.push_str(&format!("paths = [{}]\n", paths.join(", ")));
+        }
+    }
+    out
+}
+
+/// Add or update a dependency in `krell.toml` (and pin git deps in `krell.lock`).
+pub fn cmd_add(
+    manifest_dir: &Path,
+    name: &str,
+    path: Option<&str>,
+    git: Option<&str>,
+    branch: Option<&str>,
+    tag: Option<&str>,
+    rev: Option<&str>,
+) -> Result<(), String> {
+    if !is_valid_dep_name(name) {
+        return Err(format!(
+            "invalid dependency name `{name}` (use ASCII letters, digits, `_`, or `-`)"
+        ));
+    }
+    let dep = match (path, git) {
+        (Some(p), None) => {
+            if p.is_empty() || p.contains('\0') {
+                return Err("dependency path cannot be empty".to_string());
+            }
+            Dependency::Path(PathBuf::from(p))
+        }
+        (None, Some(url)) => {
+            if !is_valid_git_url(url) {
+                return Err(format!("invalid git URL `{url}`"));
+            }
+            for r in [branch, tag, rev].into_iter().flatten() {
+                if !is_valid_git_ref(r) {
+                    return Err(format!("invalid git ref `{r}`"));
+                }
+            }
+            Dependency::Git {
+                url: url.to_string(),
+                branch: branch.map(str::to_string),
+                tag: tag.map(str::to_string),
+                rev: rev.map(str::to_string),
+            }
+        }
+        _ => return Err("specify exactly one of `--path <dir>` or `--git <url>`".to_string()),
+    };
+
+    let manifest_path = manifest_dir.join("krell.toml");
+    let mut manifest = if manifest_path.is_file() {
+        let src = fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("could not read {}: {e}", manifest_path.display()))?;
+        parse_manifest(&src)?
+    } else {
+        let pkg_name = manifest_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("app")
+            .to_string();
+        Manifest {
+            name: pkg_name,
+            version: "0.1.0".to_string(),
+            entry: "main.krl".to_string(),
+            dependencies: HashMap::new(),
+            link_libs: Vec::new(),
+            link_paths: Vec::new(),
+        }
+    };
+
+    manifest.dependencies.insert(name.to_string(), dep.clone());
+    fs::write(&manifest_path, format_manifest(&manifest))
+        .map_err(|e| format!("could not write {}: {e}", manifest_path.display()))?;
+
+    if let Dependency::Git {
+        url,
+        branch,
+        tag,
+        rev,
+    } = dep
+    {
+        if fetch_git_dep(
+            manifest_dir,
+            name,
+            &url,
+            branch.as_deref(),
+            tag.as_deref(),
+            rev.as_deref(),
+        )
+        .is_none()
+        {
+            return Err(format!(
+                "added `{name}` to krell.toml, but fetching `{url}` failed"
+            ));
+        }
+    }
+    println!("Added dependency `{name}` to {}", manifest_path.display());
+    Ok(())
+}
+
+/// Update one or all git dependencies declared in `krell.toml` and refresh `krell.lock`.
+pub fn cmd_update(manifest_dir: &Path, only: Option<&str>) -> Result<(), String> {
+    let manifest_path = manifest_dir.join("krell.toml");
+    let src = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("could not read {}: {e}", manifest_path.display()))?;
+    let manifest = parse_manifest(&src)?;
+
+    let mut targets: Vec<(&String, &Dependency)> = manifest
+        .dependencies
+        .iter()
+        .filter(|(k, _)| only.is_none_or(|o| o == k.as_str()))
+        .collect();
+    targets.sort_by_key(|(k, _)| *k);
+
+    if let Some(o) = only {
+        if targets.is_empty() {
+            return Err(format!("dependency `{o}` not found in krell.toml"));
+        }
+    }
+
+    let mut updated = 0usize;
+    for (name, dep) in targets {
+        let Dependency::Git {
+            url,
+            branch,
+            tag,
+            rev,
+        } = dep
+        else {
+            continue;
+        };
+        let dest = manifest_dir.join(".krell").join("deps").join(name);
+        if dest.is_dir() {
+            let _ = fs::remove_dir_all(&dest);
+        }
+        // Temporarily clear old lock entry so update resolves the latest commit for branch/tag.
+        let lock_path = manifest_dir.join("krell.lock");
+        if lock_path.is_file() {
+            if let Ok(lsrc) = fs::read_to_string(&lock_path) {
+                let mut entries = parse_lockfile(&lsrc);
+                entries.remove(name);
+                let _ = fs::write(&lock_path, format_lockfile(&entries));
+            }
+        }
+        if fetch_git_dep(
+            manifest_dir,
+            name,
+            url,
+            branch.as_deref(),
+            tag.as_deref(),
+            rev.as_deref(),
+        )
+        .is_none()
+        {
+            return Err(format!("failed to update git dependency `{name}` ({url})"));
+        }
+        updated += 1;
+        println!("Updated `{name}` ({url})");
+    }
+    if updated == 0 {
+        println!("No git dependencies to update.");
+    }
+    Ok(())
+}
+
 /// Format a `krell.lock` file deterministically (sorted by dependency name).
 pub fn format_lockfile(deps: &HashMap<String, LockedDep>) -> String {
     let mut keys: Vec<&String> = deps.keys().collect();
@@ -580,5 +789,42 @@ paths = ["native/lib"]
 
         let bad = "[link]\nlibs = [\"-lfoo\"]\n";
         assert!(parse_manifest(bad).is_err());
+    }
+
+    #[test]
+    fn add_and_format_manifest_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "krell_add_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        cmd_add(
+            &dir,
+            "math_lib",
+            Some("../math_lib"),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let src = fs::read_to_string(dir.join("krell.toml")).unwrap();
+        let parsed = parse_manifest(&src).unwrap();
+        assert_eq!(
+            parsed.dependencies.get("math_lib"),
+            Some(&Dependency::Path(PathBuf::from("../math_lib")))
+        );
+        // Reject invalid name and missing source flags.
+        assert!(cmd_add(&dir, "bad/name", Some("../x"), None, None, None, None).is_err());
+        assert!(cmd_add(&dir, "empty", None, None, None, None, None).is_err());
+        // Update with no git deps succeeds cleanly.
+        cmd_update(&dir, None).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

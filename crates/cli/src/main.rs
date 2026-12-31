@@ -96,6 +96,31 @@ enum Commands {
     },
     /// Run the minimal stdio Language Server Protocol (LSP) server for editors.
     Lsp,
+    /// Add a local path or git dependency to `krell.toml` (and pin git commits in `krell.lock`).
+    Add {
+        /// Dependency name used in `import "<name>"`
+        name: String,
+        /// Local filesystem path to the dependency
+        #[arg(long)]
+        path: Option<String>,
+        /// Git repository URL
+        #[arg(long)]
+        git: Option<String>,
+        /// Optional git branch
+        #[arg(long)]
+        branch: Option<String>,
+        /// Optional git tag
+        #[arg(long)]
+        tag: Option<String>,
+        /// Optional git commit revision
+        #[arg(long)]
+        rev: Option<String>,
+    },
+    /// Update one or all git dependencies declared in `krell.toml` and refresh `krell.lock`.
+    Update {
+        /// Optional dependency name to update (defaults to all git dependencies)
+        name: Option<String>,
+    },
     /// Print the Krell version.
     Version,
 }
@@ -165,6 +190,30 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Commands::Add {
+            name,
+            path,
+            git,
+            branch,
+            tag,
+            rev,
+        } => {
+            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            manifest::cmd_add(
+                &cwd,
+                &name,
+                path.as_deref(),
+                git.as_deref(),
+                branch.as_deref(),
+                tag.as_deref(),
+                rev.as_deref(),
+            )
+            .into_exit()
+        }
+        Commands::Update { name } => {
+            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            manifest::cmd_update(&cwd, name.as_deref()).into_exit()
+        }
         Commands::Version => {
             println!("krell {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
