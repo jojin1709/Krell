@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D6?style=flat-square" alt="Windows, Linux, macOS">
-  <img src="https://img.shields.io/badge/Status-v0.12.0%20Latest-238636?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-v0.13.0%20Latest-238636?style=flat-square" alt="Status">
   <a href="https://github.com/jojin1709/krell/actions/workflows/ci.yml"><img src="https://github.com/jojin1709/krell/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
   <br>
@@ -54,7 +54,7 @@
 - **Friendly Compile Diagnostics** — Invalid syntax and type errors report file, line, column, caret, plain-English explanation, and a suggested fix, with `MAX_DEPTH = 128` on an 8 MB parser thread. Supports `NO_COLOR` and `--json` for tooling.
 - **Milestone 4 Standard Builtins** — Unicode-aware string functions (`len`, `substr`, `trim`, `to_upper`, `to_lower`, `contains`, `starts_with`, `ends_with`, `replace`, fallible `split`, `parse_int`, `parse_float`), math & conversions (`abs`, `min`, `max`, `floor`, `ceil`, `round`, `pow`, `sqrt`, `to_float`, fallible `to_int`), file I/O (`read_file`, `write_file`, `append_file`, `file_exists`), keyboard `input()`, and `serde_json` JSON (`json` type).
 - **Safety Limits (`@limit` & `@allow`) — not a secure sandbox** — `@limit(memory: 64MB, steps: 1_000_000)` enforces live heap-byte and call/loop step budgets **per thread tree** (spawned threads share the parent's remaining `Arc<Mutex<ContractFrame>>` budget; zero extra loop instructions when unused; tighten-only nesting). `@allow(fs.read: "data/", fs.write: false, net: false)` enforces tighten-only, thread-inherited file and network permissions with path normalization and UNC/device rejection. These are guardrails against accidental bugs, not a secure sandbox against untrusted code.
-- **Streaming, Incremental Tooling, FFI & WASM/WASI (`v0.12.0+`)** — generic structs & enums (including mixed-kind & nested **enum payloads** like `Option[Box[string]]` and cross-module `m.Option[int]`), streaming HTTP/SSE (`http_stream_open`, `http_stream_next`, `http_stream_close`) with per-chunk `@allow`/`@limit` checks, custom HTTP headers & status (`http_request_headers`, `http_last_status`), per-module caching & incremental `krell check` (`--no-cache`, `"cached"` in `--json`) + LSP v3, `--release` / `-O` + `.krell-cache/obj/`, **`krell build --target wasm32` & `--target wasi`** (linear memory, overflow-checked `__krell_alloc`, string concat, structs, bounds-checked arrays, open-addressed maps, fallible `-> T !`, WASI `fd_write`), `extern "C"` C ABI FFI, `[link]` / `ptr` handles, 16-shard `ShardedStore` with opt-in auto-GC, `@derive(json)`, scoped concurrency (`scope`, `race`, `join_timeout`), test-scoped `fs`/`net` mocking, property-based testing, `krell fmt`, and the WebAssembly browser playground.
+- **Streaming, Incremental Tooling, FFI & WASM/WASI (`v0.13.0`)** — generic structs & enums (including mixed-kind & nested **enum payloads** like `Option[Box[string]]` and cross-module `m.Option[int]`), streaming HTTP/SSE (`http_stream_open`, `http_stream_next`, `http_stream_close`) with per-chunk `@allow`/`@limit` checks, custom HTTP headers & status (`http_request_headers`, `http_last_status`), per-module caching & incremental `krell check` (`--no-cache`, `"cached"` in `--json`) + LSP v3, `--release` / `-O` + `.krell-cache/obj/`, **`krell build --target wasm32` & `--target wasi`** (linear memory, overflow-checked `__krell_alloc`, string concat, structs, bounds-checked arrays, open-addressed maps, fallible `-> T !`, WASI `fd_write`), `extern "C"` C ABI FFI, `[link]` / `ptr` handles, 16-shard `ShardedStore` with opt-in auto-GC, `@derive(json)`, scoped concurrency (`scope`, `race`, `join_timeout`), test-scoped `fs`/`net` mocking, property-based testing, `krell fmt`, and the WebAssembly browser playground.
 - **Simple, Modular Workspace** — Eight focused Rust crates (`lexer` → `parser` → `types` → `ir` → `codegen` → `runtime` → `wasm` → `cli`).
 
 ---
@@ -127,7 +127,7 @@ Nested `@limit` and `@allow` scopes are **tighten-only** (inner functions cannot
 
 ### Use Krell (no Rust, MinGW, or Visual Studio needed)
 
-Download **`krell-windows-x86_64.zip`** (or Linux/macOS `.tar.gz` + `.sha256` checksums) from the **[`v0.12.0` release](https://github.com/jojin1709/Krell/releases/tag/v0.12.0)** and unzip it — nothing else to install:
+Download **`krell-windows-x86_64.zip`** (or Linux/macOS `.tar.gz` + `.sha256` checksums) from the **[`v0.13.0` release](https://github.com/jojin1709/Krell/releases/tag/v0.13.0)** and unzip it — nothing else to install:
 
 ```powershell
 .\krell.exe --version
@@ -177,11 +177,11 @@ cargo run -p cli -- run examples/config.krl
 | `krell test [path]` | Discover and run `*_test.krl` files with `KRELL_CHECK_LEAKS=1`, reporting pass/fail timings. |
 | `krell fmt [--check] <file>` | Format a `.krl` source file in place (4-space indent, LF newlines, idempotent) or check formatting in CI. |
 | `krell lsp` | Run the stdio Language Server Protocol server (diagnostics, hover, definition, completion, formatting). |
-| `krell version` / `--version` | Print the Krell version (`krell 0.12.0`). |
+| `krell version` / `--version` | Print the Krell version (`krell 0.13.0`). |
 
 ### VS Code Extension
 
-Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** or **[Open VSX](https://open-vsx.org/extension/jojin1709/krell-lang)** (VSCodium / Cursor / Windsurf), or download `krell-lang-0.12.0.vsix` from [`editors/vscode/`](editors/vscode):
+Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** or **[Open VSX](https://open-vsx.org/extension/jojin1709/krell-lang)** (VSCodium / Cursor / Windsurf), or download `krell-lang-0.13.0.vsix` from [`editors/vscode/`](editors/vscode):
 
 ```powershell
 code --install-extension jojin1709.krell-lang
@@ -222,7 +222,7 @@ Includes syntax highlighting, snippets, live errors, hover, go-to-definition, co
 | **Milestone 10 (`v0.10.0`)** | Minimal `extern "C"` C ABI FFI with `[link]` / `--link` / `--link-path` and opaque `ptr` handles, monomorphized generic functions (`fun name[T](...) -> R`), and production 16-shard `ShardedStore` (**7.21× faster** under 8-thread contention). | **Done** |
 | **Milestone 11 (`v0.11.0`)** | Streaming HTTP/SSE (`http_stream_open/next/close`), per-module caching & incremental `krell check` (`--no-cache`, `"cached"` in `--json`) + LSP v2 cache invalidation, imported `extern "C"` merging + SQLite FFI & retry/backoff examples, and `krell build --target wasm32` pure-compute emitter. | **Done** |
 | **Milestone 12 (`v0.12.0`)** | Generic structs & enums (`Box[T]`, `Option[T]`, `Result[T, E]`), `krell lsp` v3 (cross-module def, symbols, sighelp, inlay hints, quick fixes), `wasm32` Phase 2 (linear memory, `__krell_alloc`, fallible `-> T !` ABI), `--release` / `-O` + `.krell-cache/obj/`, and `http_request_headers` / `http_last_status` + `stdlib/sse.krl` & `stdlib/retry.krl`. | **Done** |
-| **Post-`v0.12.0` (`master`)** | WASM/WASI completion (overflow-checked `__krell_alloc`, concat overflow guard, bounds-checked `SetIndex`, tombstone maps, `--target wasi` `fd_write`), generic enum payloads + cross-module `m.Option[int]` rewriting, atomic getter retain, map-growth `@limit(memory)` accounting, and opt-in auto-GC (`KRELL_AUTO_GC=1`, TLS drop flush, adaptive threshold backoff, 5-run benchmark suite). | **Done** |
+| **Milestone 13 (`v0.13.0`)** | WASM/WASI completion (overflow-checked `__krell_alloc`, concat overflow guard, bounds-checked `SetIndex`, tombstone maps, `--target wasi` `fd_write`), generic enum payloads + cross-module `m.Option[int]` rewriting, atomic getter retain, map-growth `@limit(memory)` accounting, and opt-in auto-GC (`KRELL_AUTO_GC=1`, TLS drop flush, adaptive threshold backoff, 5-run benchmark suite). | **Done** |
 
 ---
 

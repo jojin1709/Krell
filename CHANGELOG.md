@@ -8,6 +8,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.13.0] — 2026-12-31
+
+Milestone A, B, and C release delivering **WASM/WASI completion**, **generic enum payloads & cross-module rewriting**, **atomic getter retain**, **map growth `@limit(memory)` accounting**, and **opt-in automatic cycle collection (`KRELL_AUTO_GC=1`)**.
+
+### Added
+- **Milestone A — WASM/WASI Completion (`7e5dc8a`, `d3d7153`):** overflow-checked `__krell_alloc` (1–1,024 pages, safe `memory.grow`), string `Concat` with explicit `la + lb` overflow guard, exact bounds checks on `GetIndex`/`SetIndex`, open-addressed linear-probing maps (`NewMap`/`MapSet`/`MapGet`/`MapHas`/`MapLen`/`MapRemove` with tombstones and 0.70 load-factor resize), and `--target wasi` importing `wasi_snapshot_preview1::fd_write` for `say(str)` while `--target wasm32` keeps zero imports. Verified end-to-end in Node.js `v26.13.1`.
+- **Milestone B — Generic Enum Payloads (`c13c332`, `d3d7153`):** mixed-kind & nested generic enum payloads (`Option[T]`, `Result[T, E]`, `Option[Box[string]]`) lowered to fixed-size `StructLayout` with typed slots (`__tag`, `__int`, `__float`, `__heap`), zero-initialized inactive slots, and unit-only enum backwards compatibility. Fixed cross-module rewriting (`ed.variants[*].payload` and alias-qualified `m.Option[int]`) in `modules.rs` and `parser`.
+- **Milestone C.1 — Runtime Safety & Accounting (`8edc848`):** added `ShardedStore::get_and_retain` (ascending-order lock strategy closing read-unlock-retain races in `struct_get`/`array_get`/`map_get`), charged map capacity growth to `@limit(memory)` in `map_set_inner`, and added a fast `active_contract_count() == 0` guard in `ShardedStore::insert()`.
+- **Milestone C.2 & C.3 — Opt-in Automatic Cycle Collection (`56400a6`, `933e50f`):** added `GcState` with container-only trigger (`Array`, `Struct`, `Map` — excludes `Str`/`Json`), `KRELL_AUTO_GC=0|1` (default `0`), `KRELL_GC_THRESHOLD` (default `4096`), `KRELL_GC_MAX_THRESHOLD` (default `1048576`), single-flight `in_progress` guard with RAII reset, reusable `GcScratch` buffers, `Weak<AtomicU64>` TLS drop flush for short-lived threads, adaptive threshold decay before unproductive backoff, exact post-collection `cur_live` snapshot, and a 5-run alternating release benchmark suite (`bench_auto_gc_suite`).
+
+---
+
 ## [0.12.0] — 2026-12-31
 
 Major language, tooling, WASM, performance, and AI/agent HTTP release delivering **generic structs & enums**, **`krell lsp` v3**, **`wasm32` Phase 2** (linear memory + bump allocator + fallible `-> T !` ABI), **`--release` / `-O` + incremental `.obj` cache**, and **custom HTTP headers + status inspection + `stdlib/sse.krl` & `stdlib/retry.krl`**.

@@ -23,9 +23,9 @@ Or install manually from `.vsix`:
 1. Download the `krell-windows-x86_64.zip` release from GitHub Releases and unzip it (for example, to `C:\krell\`).
 2. Install the extension from the packaged `.vsix`:
    ```powershell
-   code --install-extension editors\vscode\krell-lang-0.12.0.vsix
+   code --install-extension editors\vscode\krell-lang-0.13.0.vsix
    ```
-   Or in VS Code: open **Extensions**, click `...`, choose **Install from VSIX...**, and select `krell-lang-0.12.0.vsix`.
+   Or in VS Code: open **Extensions**, click `...`, choose **Install from VSIX...**, and select `krell-lang-0.13.0.vsix`.
 3. Open **Settings** (`Ctrl+,`), search for **`krell.path`**, and set it to your `krell.exe` path (for example, `C:\krell\krell.exe`) if `krell` is not on your `PATH`.
 
 ## Commands

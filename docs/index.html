@@ -80,7 +80,7 @@
       <div class="container hero-content">
         <div class="hero-status reveal">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>v0.12.0 (formerly Kestrel) · generic enum payloads, wasm32/wasi &amp; 16-shard ShardedStore</span>
+          <span>v0.13.0 (formerly Kestrel) · generic enum payloads, wasm32/wasi &amp; 16-shard ShardedStore</span>
         </div>
 
         <h1 class="hero-title reveal">Native speed,<br /><em>calm syntax.</em></h1>
@@ -562,13 +562,13 @@
               <li><span>VS Code extension (<a href="https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang" target="_blank" rel="noopener noreferrer">Marketplace</a> &middot; <a href="https://open-vsx.org/extension/jojin1709/krell-lang" target="_blank" rel="noopener noreferrer">Open VSX</a>)</span><span class="status-pill status-done">Published</span></li>
               <li><span>crates.io packages (<code>cargo install krell-cli</code>)</span><span class="status-pill status-done">Published</span></li>
               <li><span>Browser Playground (<a href="playground.html">Try it live</a>)</span><span class="status-pill status-done">Live</span></li>
-              <li><span>Standalone Windows/Linux/macOS (<code>v0.12.0</code> latest)</span><span class="status-pill status-done">Released</span></li>
+              <li><span>Standalone Windows/Linux/macOS (<code>v0.13.0</code> latest)</span><span class="status-pill status-done">Released</span></li>
               <li><span>Native Windows, Linux &amp; macOS codegen (7/7 CI green)</span><span class="status-pill status-done">Done</span></li>
               <li><span><code>@derive(json)</code>, <code>scope</code>/<code>race</code>, mocking &amp; property tests</span><span class="status-pill status-done">Done</span></li>
               <li><span><code>extern &quot;C&quot;</code> FFI, generics &amp; 16-shard <code>ShardedStore</code></span><span class="status-pill status-done">Done</span></li>
               <li><span>Streaming HTTP/SSE, incremental <code>krell check</code> &amp; <code>--target wasm32</code></span><span class="status-pill status-done">Done</span></li>
               <li><span>Generic structs/enums, LSP v3, <code>--release</code> &amp; HTTP headers</span><span class="status-pill status-done">Done</span></li>
-              <li><span>WASM/WASI completion, enum payloads &amp; opt-in auto-GC (<code>master</code>)</span><span class="status-pill status-done">Done</span></li>
+              <li><span>WASM/WASI completion, enum payloads &amp; opt-in auto-GC (<code>v0.13.0</code>)</span><span class="status-pill status-done">Done</span></li>
               <li><span>Debugger</span><span class="status-pill status-planned">Planned</span></li>
             </ul>
           </div>
@@ -576,7 +576,7 @@
           <div class="roadmap-col reveal">
             <h3>Known Limits</h3>
             <ul class="limits-list">
-              <li><strong>Latest release:</strong> download Windows, Linux, or macOS binaries from <a href="https://github.com/jojin1709/Krell/releases/tag/v0.12.0" target="_blank" rel="noopener noreferrer">v0.12.0</a>.</li>
+              <li><strong>Latest release:</strong> download Windows, Linux, or macOS binaries from <a href="https://github.com/jojin1709/Krell/releases/tag/v0.13.0" target="_blank" rel="noopener noreferrer">v0.13.0</a>.</li>
               <li><strong>Safety limits, not a secure sandbox:</strong> <code>@allow</code> and <code>@limit</code> are inherited per thread tree (shared remaining budget) as guardrails against accidental bugs, not OS-level isolation (file checks have a check-then-open TOCTOU race).</li>
               <li><strong>Cross-platform native &amp; TLS:</strong> full native E2E tests pass on Windows <code>x86_64</code>, Linux <code>x86_64</code>, and macOS <code>arm64</code> on the production 16-shard <code>ShardedStore</code>. Prebuilt archives ship for all three on GitHub Releases (plus <code>krell build --target wasm32</code> / <code>--target wasi</code> with linear memory, concat, structs, arrays, maps, and fallible ABI). HTTPS/TLS uses <code>native-tls</code> (SChannel/OpenSSL/Security.framework); <code>windows-gnu</code> falls back to plain <code>http://</code>.</li>
               <li><strong>Reference cycles:</strong> pure reference counting frees acyclic data immediately; reclaim unreachable cycles with <code>collect_cycles()</code> or opt-in <code>KRELL_AUTO_GC=1</code> (<code>KRELL_GC_THRESHOLD</code>, <code>KRELL_GC_MAX_THRESHOLD</code>; default <code>0</code>). <code>say()</code> prints <code>&lt;cycle&gt;</code> safely.</li>
@@ -603,7 +603,7 @@
             </p>
             <div class="honest-note">
               <strong>Download available:</strong> grab standalone Windows, Linux, or macOS binaries from
-              <a href="https://github.com/jojin1709/Krell/releases/tag/v0.12.0" target="_blank" rel="noopener noreferrer"><strong>v0.12.0</strong></a>
+              <a href="https://github.com/jojin1709/Krell/releases/tag/v0.13.0" target="_blank" rel="noopener noreferrer"><strong>v0.13.0</strong></a>
               (no Rust, MinGW, or Visual Studio needed), or build from source on the right.
               For editor support, install
               <a href="https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang" target="_blank" rel="noopener noreferrer"><code>jojin1709.krell-lang</code></a>

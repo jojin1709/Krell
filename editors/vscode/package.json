@@ -2,7 +2,7 @@
   "name": "krell-lang",
   "displayName": "Krell",
   "description": "Syntax highlighting, snippets, live LSP errors, and Run/Format commands for Krell (.krl).",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "publisher": "jojin1709",
   "license": "MIT OR Apache-2.0",
   "icon": "icon.png",

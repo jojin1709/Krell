@@ -1,4 +1,4 @@
-# Installing Krell (v0.12.0) on Windows
+# Installing Krell (v0.13.0) on Windows
 
 You do **not** need Rust, Visual Studio, MinGW, or any extra installer to use Krell.
 
@@ -23,7 +23,7 @@ Open PowerShell or Command Prompt in that folder and run:
 You should see:
 
 ```text
-krell 0.12.0
+krell 0.13.0
 ```
 
 ## 3. Run your first program
@@ -51,7 +51,7 @@ If you want to run `krell` from any folder:
 4. Add `C:\krell` (the folder where `krell.exe` is).
 5. Restart PowerShell and run `krell version`.
 
-## Known Limits in v0.12.0
+## Known Limits in v0.13.0
 
 - **Pre-built binaries available for Windows `x86_64`, Linux `x86_64`, and macOS `arm64`** via GitHub Releases (`.zip` / `.tar.gz` + `.sha256` checksums).
 - **`@allow` and `@limit` are safety limits, not a secure sandbox:** they guard against accidental runaway memory/steps and unintended file/network calls, not adversarial code or OS-level TOCTOU races.
