@@ -48,6 +48,9 @@ enum Commands {
         /// Compilation target: "native" (default) or "wasm32" (pure compute MVP)
         #[arg(long = "target", default_value = "native")]
         target: String,
+        /// Enable Cranelift release optimizations (`opt_level = speed`)
+        #[arg(short = 'O', long = "release")]
+        release: bool,
         /// Native library name to link (repeatable, e.g. --link sqlite3)
         #[arg(long = "link")]
         link: Vec<String>,
@@ -116,11 +119,12 @@ fn main() -> ExitCode {
             file,
             output,
             target,
+            release,
             link,
             link_path,
         } => match manifest::resolve_entry(file.as_deref()) {
             Ok(path) => match target.as_str() {
-                "native" => cmd_build(&path, output.as_deref(), &link, &link_path)
+                "native" => cmd_build(&path, output.as_deref(), release, &link, &link_path)
                     .map(|_| ())
                     .into_exit(),
                 "wasm32" => cmd_build_wasm32(&path, output.as_deref()).into_exit(),
@@ -322,13 +326,13 @@ fn report(diag: &Diag, source: Option<&str>, json: bool) {
 
 const COMPILER_STACK_SIZE: usize = 8 * 1024 * 1024;
 
-fn compile_to_object(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
+fn compile_to_object(path: &str, source: &str, opt_speed: bool) -> Result<Vec<u8>, Diag> {
     let path_owned = path.to_string();
     let source_owned = source.to_string();
     let handle = std::thread::Builder::new()
         .name("krell-compile".to_string())
         .stack_size(COMPILER_STACK_SIZE)
-        .spawn(move || compile_to_object_inner(&path_owned, &source_owned))
+        .spawn(move || compile_to_object_inner(&path_owned, &source_owned, opt_speed))
         .map_err(|e| Diag {
             file: path.to_string(),
             line: 1,
@@ -345,7 +349,7 @@ fn compile_to_object(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
     })?
 }
 
-fn compile_to_object_inner(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
+fn compile_to_object_inner(path: &str, source: &str, opt_speed: bool) -> Result<Vec<u8>, Diag> {
     let program = modules::load_program(path, source)?;
     check_phase(path, &program)?;
     let program = types::monomorphize(&program).map_err(|d| Diag {
@@ -362,7 +366,7 @@ fn compile_to_object_inner(path: &str, source: &str) -> Result<Vec<u8>, Diag> {
         message: msg,
         help: "This is a compiler bug in lowering. Please report it.".to_string(),
     })?;
-    codegen::generate(&ir_program).map_err(|msg| Diag {
+    codegen::generate_with_opt(&ir_program, opt_speed).map_err(|msg| Diag {
         file: path.to_string(),
         line: 1,
         col: 1,
@@ -768,12 +772,31 @@ fn build_exe(
     path: &str,
     source: &str,
     output: Option<&Path>,
+    opt_speed: bool,
     cli_libs: &[String],
     cli_paths: &[String],
 ) -> Result<(PathBuf, Option<PathBuf>), Diag> {
-    let obj_bytes = compile_to_object(path, source)?;
-
     let src_path = PathBuf::from(path);
+    let obj_cache_dir = cache::obj_cache_dir_for(&src_path);
+    let obj_key = {
+        let mut visiting = std::collections::HashSet::new();
+        let overrides = std::collections::HashMap::new();
+        cache::compute_module_key(&src_path, source, &overrides, &mut visiting).map(|k| {
+            let mode: &[u8] = if opt_speed { b"opt" } else { b"dev" };
+            cache::hash_bytes_hex(&[k.as_bytes(), mode])
+        })
+    };
+    let obj_bytes = if let Some(ref k) = obj_key {
+        if let Some(hit) = cache::load_obj(&obj_cache_dir, k) {
+            hit
+        } else {
+            let built = compile_to_object(path, source, opt_speed)?;
+            cache::save_obj(&obj_cache_dir, k, &built);
+            built
+        }
+    } else {
+        compile_to_object(path, source, opt_speed)?
+    };
     let (mut link_libs, mut link_paths) = manifest::load_link_config(&src_path);
     for l in cli_libs {
         if !link_libs.contains(l) {
@@ -832,6 +855,7 @@ fn build_exe(
 fn cmd_build(
     path: &str,
     output: Option<&str>,
+    opt_speed: bool,
     link_libs: &[String],
     link_paths: &[String],
 ) -> Result<PathBuf, String> {
@@ -839,11 +863,18 @@ fn cmd_build(
         emit_pretty(&d, None);
         "build failed".to_string()
     })?;
-    let (exe, copied_dll) = build_exe(path, &source, output.map(Path::new), link_libs, link_paths)
-        .map_err(|d| {
-            emit_pretty(&d, Some(&source));
-            "build failed".to_string()
-        })?;
+    let (exe, copied_dll) = build_exe(
+        path,
+        &source,
+        output.map(Path::new),
+        opt_speed,
+        link_libs,
+        link_paths,
+    )
+    .map_err(|d| {
+        emit_pretty(&d, Some(&source));
+        "build failed".to_string()
+    })?;
     println!("Built {} — nice!", exe.display());
     if let Some(dll) = copied_dll {
         println!("Copied krell_runtime.dll to {}", dll.display());
@@ -894,7 +925,7 @@ fn cmd_run(path: &str, link_libs: &[String], link_paths: &[String]) -> ExitCode 
             return ExitCode::from(1);
         }
     };
-    let (exe, _copied_dll) = match build_exe(path, &source, None, link_libs, link_paths) {
+    let (exe, _copied_dll) = match build_exe(path, &source, None, false, link_libs, link_paths) {
         Ok(p) => p,
         Err(d) => {
             emit_pretty(&d, Some(&source));

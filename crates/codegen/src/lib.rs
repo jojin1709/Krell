@@ -247,10 +247,23 @@ fn emit_data_symbol(
 }
 
 pub fn generate(program: &Program) -> Result<Vec<u8>, String> {
+    generate_with_opt(program, false)
+}
+
+/// Generate a native object file with optional Cranelift speed optimizations (`--release` / `-O`).
+pub fn generate_with_opt(program: &Program, opt_speed: bool) -> Result<Vec<u8>, String> {
     let mut flag_builder = settings::builder();
     flag_builder
         .set("is_pic", if cfg!(windows) { "false" } else { "true" })
         .map_err(|e| format!("settings error: {e}"))?;
+    if opt_speed {
+        flag_builder
+            .set("opt_level", "speed")
+            .map_err(|e| format!("settings error: {e}"))?;
+        flag_builder
+            .set("enable_alias_analysis", "true")
+            .map_err(|e| format!("settings error: {e}"))?;
+    }
     let isa_builder = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
         .map_err(|e| format!("ISA lookup error: {e}"))?;
     let isa = isa_builder

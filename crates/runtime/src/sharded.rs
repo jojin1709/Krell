@@ -450,9 +450,10 @@ impl ShardedStore {
             Owned(String),
             Leave(i64),
         }
-        let mut out = String::new();
+        let mut out = String::with_capacity(64);
         let mut active: HashSet<i64> = HashSet::new();
-        let mut stack: Vec<Frame> = vec![Frame::Value(root_id, false)];
+        let mut stack: Vec<Frame> = Vec::with_capacity(16);
+        stack.push(Frame::Value(root_id, false));
         while let Some(frame) = stack.pop() {
             match frame {
                 Frame::Text(t) => out.push_str(t),

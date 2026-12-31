@@ -63,6 +63,29 @@ pub fn cache_dir_for(entry_path: &Path) -> PathBuf {
     root.join(".krell-cache").join("check")
 }
 
+/// Cache directory used by incremental native `krell build` object caching.
+pub fn obj_cache_dir_for(entry_path: &Path) -> PathBuf {
+    let root = find_project_root(entry_path);
+    root.join(".krell-cache").join("obj")
+}
+
+/// Load a cached compiled native object file from `.krell-cache/obj/`.
+pub fn load_obj(cache_dir: &Path, key: &str) -> Option<Vec<u8>> {
+    fs::read(cache_dir.join(format!("{key}.obj"))).ok()
+}
+
+/// Persist a compiled native object file to `.krell-cache/obj/` (best-effort atomic write).
+pub fn save_obj(cache_dir: &Path, key: &str, bytes: &[u8]) {
+    if fs::create_dir_all(cache_dir).is_err() {
+        return;
+    }
+    let final_path = cache_dir.join(format!("{key}.obj"));
+    let tmp_path = cache_dir.join(format!("{key}.{}.tmp", std::process::id()));
+    if fs::write(&tmp_path, bytes).is_ok() && fs::rename(&tmp_path, &final_path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+}
+
 /// Hash the nearest `krell.toml` and `krell.lock` state for a project root.
 fn project_config_hash(root: &Path) -> String {
     let toml_bytes = fs::read(root.join("krell.toml")).unwrap_or_default();

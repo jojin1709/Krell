@@ -165,7 +165,7 @@ pub fn cmd_test(
                 continue;
             }
         };
-        let (exe, _) = match build_exe(&file_str, &source, None, link_libs, link_paths) {
+        let (exe, _) = match build_exe(&file_str, &source, None, false, link_libs, link_paths) {
             Ok(res) => res,
             Err(d) => {
                 failed += 1;
