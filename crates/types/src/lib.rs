@@ -2987,6 +2987,16 @@ impl Checker {
                     }
                     return Ok(Type::Int);
                 }
+                if name == "gc_stats" {
+                    if !args.is_empty() {
+                        return Err(diag(
+                            e.span,
+                            format!("'gc_stats' expects 0 arguments, found {}", args.len()),
+                            "Call it like `gc_stats()`.",
+                        ));
+                    }
+                    return Ok(Type::Map(Box::new(Type::String), Box::new(Type::Int)));
+                }
                 if name == "mock_fs" || name == "mock_http" {
                     if args.len() != 2 {
                         return Err(diag(

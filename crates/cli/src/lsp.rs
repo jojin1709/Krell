@@ -125,6 +125,7 @@ const BUILTINS: &[(&str, &str)] = &[
         "prop_check_int(name, cases, min, max, pred) -> bool",
     ),
     ("collect_cycles", "collect_cycles() -> int"),
+    ("gc_stats", "gc_stats() -> map[string, int]"),
 ];
 
 /// In-memory document state for the LSP session.

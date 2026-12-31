@@ -1195,6 +1195,7 @@ impl ShardedStore {
         }
         let examined = live_coords.len() as u64;
         if examined == 0 {
+            Self::compact_shards(&mut guards, &mut scratch);
             drop(metas);
             drop(guards);
             drop(scratch);
@@ -1261,6 +1262,7 @@ impl ShardedStore {
         if freed > 0 {
             self.live_total.fetch_sub(freed, Ordering::Relaxed);
         }
+        Self::compact_shards(&mut guards, &mut scratch);
         // Snapshot exact post-collection live count while holding all 16 shard locks.
         let cur_live = examined.saturating_sub(freed as u64);
         drop(metas);
@@ -1274,6 +1276,46 @@ impl ShardedStore {
             start.elapsed().as_nanos() as u64,
         );
         freed
+    }
+
+    /// Trim trailing empty slots and shrink oversized slab/free vectors without
+    /// renumbering any live handle, keeping future full-heap scans fast.
+    fn compact_shards(guards: &mut [MutexGuard<'_, SlabShard>], scratch: &mut GcScratch) {
+        for (sidx, g) in guards.iter_mut().enumerate() {
+            let old_len = g.objects.len();
+            while g.objects.len() > 1 && g.objects.last().is_some_and(Option::is_none) {
+                g.objects.pop();
+            }
+            let new_len = g.objects.len();
+            if new_len < old_len {
+                g.free.retain(|&idx| idx < new_len);
+                if g.objects.capacity() > 64 && new_len.saturating_mul(4) < g.objects.capacity() {
+                    g.objects.shrink_to(new_len.max(16).saturating_mul(2));
+                }
+                if g.free.capacity() > 64 && g.free.len().saturating_mul(4) < g.free.capacity() {
+                    let free_target = g.free.len().max(16).saturating_mul(2);
+                    g.free.shrink_to(free_target);
+                }
+                let er = &mut scratch.ext_refs[sidx];
+                if er.capacity() > 64 && new_len.saturating_mul(4) < er.capacity() {
+                    er.truncate(new_len);
+                    er.shrink_to(new_len.max(16).saturating_mul(2));
+                }
+                let al = &mut scratch.alive[sidx];
+                if al.capacity() > 64 && new_len.saturating_mul(4) < al.capacity() {
+                    al.truncate(new_len);
+                    al.shrink_to(new_len.max(16).saturating_mul(2));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn total_slab_slots(&self) -> usize {
+        self.shards
+            .iter()
+            .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).objects.len())
+            .sum()
     }
 
     fn record_gc_cycle(&self, examined: u64, freed: u64, cur_live: u64, pause_ns: u64) {
@@ -2200,9 +2242,52 @@ mod tests {
     }
 
     #[test]
+    fn slab_compaction_trims_trailing_empty_slots_after_spike() {
+        let store = ShardedStore::new();
+        let mut handles = Vec::with_capacity(10_000);
+        for i in 0..10_000usize {
+            handles.push(store.insert_in_shard(
+                i % NUM_SHARDS,
+                HeapObj::Str(format!("s-{i}")),
+                Vec::new(),
+            ));
+        }
+        let peak_slots = store.total_slab_slots();
+        assert!(peak_slots >= 10_000);
+        for h in handles {
+            store.release(h);
+        }
+        assert_eq!(store.live_count(), 0);
+        assert_eq!(store.collect_cycles(), 0);
+        let after_slots = store.total_slab_slots();
+        assert_eq!(
+            after_slots, NUM_SHARDS,
+            "expected all 16 shards trimmed back to reserved slot 0 only, got {after_slots}"
+        );
+    }
+
+    #[test]
     #[ignore]
     fn bench_auto_gc_suite() {
         use std::sync::Barrier;
+
+        fn peak_rss_kb() -> Option<u64> {
+            #[cfg(target_os = "linux")]
+            {
+                let status = std::fs::read_to_string("/proc/self/status").ok()?;
+                for line in status.lines() {
+                    if let Some(rest) = line.strip_prefix("VmHWM:") {
+                        return rest.split_whitespace().next()?.parse::<u64>().ok();
+                    }
+                }
+                None
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                // Cross-platform peak working set reporting lives in CLI shim (`KRELL_REPORT_PEAK_MEM`).
+                None
+            }
+        }
 
         fn stats(samples: &[f64]) -> (f64, f64, f64, f64) {
             let mut sorted = samples.to_vec();
@@ -2381,8 +2466,11 @@ mod tests {
             }
             let (off_med, off_min, off_max, off_sd) = stats(&off_ms);
             let (on_med, on_min, on_max, on_sd) = stats(&on_ms);
+            let rss = peak_rss_kb()
+                .map(|kb| format!("{:.1}MB", kb as f64 / 1024.0))
+                .unwrap_or_else(|| "n/a".to_string());
             println!(
-                "[{workload}] OFF: med={off_med:.2}ms min={off_min:.2} max={off_max:.2} sd={off_sd:.2} | ON: med={on_med:.2}ms min={on_min:.2} max={on_max:.2} sd={on_sd:.2} runs={} freed={} live_before={last_on_live} last_pause_us={:.1} threshold={}",
+                "[{workload}] OFF: med={off_med:.2}ms min={off_min:.2} max={off_max:.2} sd={off_sd:.2} | ON: med={on_med:.2}ms min={on_min:.2} max={on_max:.2} sd={on_sd:.2} runs={} freed={} live_before={last_on_live} last_pause_us={:.1} threshold={} peak_rss={rss}",
                 last_on_tel.runs,
                 last_on_tel.freed_total,
                 last_on_tel.last_pause_ns as f64 / 1000.0,

@@ -14,6 +14,7 @@ const BUILTINS: &[&str] = &[
     "remove",
     "keys",
     "collect_cycles",
+    "gc_stats",
     "args",
     "env",
     "time_ms",

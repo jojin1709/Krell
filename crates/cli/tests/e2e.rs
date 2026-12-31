@@ -3978,6 +3978,26 @@ fun main() {
 }
 
 #[test]
+fn e2e_gc_stats_builtin() {
+    let src = r#"
+fun main() {
+    let _freed = collect_cycles()
+    let st = gc_stats()
+    let runs = st["runs"] or -1
+    let live = st["live"] or -1
+    let thr = st["threshold"] or -1
+    say(f"runs={runs} live_ok={live >= 0} thr_ok={thr > 0}")
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(
+        out.contains("runs=1 live_ok=true thr_ok=true"),
+        "stdout: {out}"
+    );
+}
+
+#[test]
 fn e2e_wasm32_hardening_int_map_1024_page_ceiling_and_concat_overflow() {
     let dir = std::env::temp_dir().join(format!(
         "krell_wasm_hard_{}_{}",

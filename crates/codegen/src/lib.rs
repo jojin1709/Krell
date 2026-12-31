@@ -83,6 +83,7 @@ struct RtFuncs {
     input_line: FuncId,
     json_object: FuncId,
     collect_cycles: FuncId,
+    gc_stats: FuncId,
     rt_spawn: FuncId,
     rt_join: FuncId,
     rt_join_timeout: FuncId,
@@ -598,6 +599,7 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         input_line: mk(module, "krell_rt_input_line", &[i64t, ptr], Some(i64t))?,
         json_object: mk(module, "krell_rt_json_object", &[], Some(i64t))?,
         collect_cycles: mk(module, "krell_rt_collect_cycles", &[], Some(i64t))?,
+        gc_stats: mk(module, "krell_rt_gc_stats", &[], Some(i64t))?,
         rt_spawn: mk(module, "krell_rt_spawn", &[ptr], Some(i64t))?,
         rt_join: mk(module, "krell_rt_join", &[i64t], None)?,
         rt_join_timeout: mk(
@@ -2198,6 +2200,12 @@ fn define_function(
                 let call = builder.ins().call(f, &[]);
                 stack.push(builder.inst_results(call)[0]);
                 tstack.push(Ty::Int);
+            }
+            Instr::GcStats => {
+                let f = module.declare_func_in_func(rt.gc_stats, builder.func);
+                let call = builder.ins().call(f, &[]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
             }
             Instr::MockFs => {
                 let (content_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);

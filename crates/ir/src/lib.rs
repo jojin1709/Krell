@@ -221,6 +221,7 @@ pub enum Instr {
     JsonObject,
     JsonArray,
     CollectCycles,
+    GcStats,
     Spawn {
         func: String,
     },
@@ -2589,6 +2590,13 @@ impl Lowerer {
                 if name == "collect_cycles" && args.is_empty() {
                     self.emit(Instr::CollectCycles);
                     return Ok((None, Some(ValType::Int)));
+                }
+                if name == "gc_stats" && args.is_empty() {
+                    self.emit(Instr::GcStats);
+                    return Ok((
+                        None,
+                        Some(ValType::Map(Box::new(ValType::Str), Box::new(ValType::Int))),
+                    ));
                 }
                 if name == "mock_fs" && args.len() == 2 {
                     self.lower_expr_expect(&args[0], Some(&ValType::Str))?;

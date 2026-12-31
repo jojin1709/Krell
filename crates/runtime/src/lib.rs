@@ -1732,6 +1732,37 @@ pub extern "C" fn krell_rt_collect_cycles() -> i64 {
     with_store(|s| s.collect_cycles())
 }
 
+#[no_mangle]
+pub extern "C" fn krell_rt_gc_stats() -> i64 {
+    with_store(|s| {
+        let tel = s.gc_telemetry();
+        let live = s.live_count();
+        let m = s.insert(HeapObj::Map {
+            key_kind: ValKind::Heap,
+            val_kind: ValKind::Int,
+            entries: Vec::new(),
+            index: HashMap::new(),
+            live: 0,
+        });
+        let pairs: [(&str, i64); 9] = [
+            ("live", live),
+            ("runs", tel.runs as i64),
+            ("examined", tel.examined_total as i64),
+            ("freed", tel.freed_total as i64),
+            ("last_freed", tel.last_freed as i64),
+            ("skipped", tel.skipped_single_flight as i64),
+            ("threshold", tel.threshold as i64),
+            ("allocs_since_gc", tel.allocs_since_gc as i64),
+            ("last_pause_us", (tel.last_pause_ns / 1000) as i64),
+        ];
+        for (k, v) in pairs {
+            let kh = s.insert(HeapObj::Str(k.to_string()));
+            s.map_set_inner(m, kh, v, true, false);
+        }
+        m
+    })
+}
+
 // ---------- Milestone 7 Stage 7.1: CLI, OS & Directory stdlib ----------
 
 /// Returns command-line arguments as a `[string]` array.
