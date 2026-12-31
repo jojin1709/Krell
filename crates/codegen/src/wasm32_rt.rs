@@ -1160,3 +1160,459 @@ pub fn encode_wasi_say_str_body(fd_write_fn: u32) -> Vec<u8> {
     b.push(0x0B);
     b
 }
+
+/// Emit helper calls writing a single raw byte buffer `[base, base+len)` to WASI stdout.
+fn emit_fd_write_stdout(b: &mut Vec<u8>, fd_write_fn: u32, base_local: u32, len_local: u32) {
+    i32c(b, 0);
+    lget(b, base_local);
+    b.push(0x36); // i32.store
+    b.push(0x02);
+    push_uleb128(b, 0);
+    i32c(b, 4);
+    lget(b, len_local);
+    b.push(0x36);
+    b.push(0x02);
+    push_uleb128(b, 0);
+    i32c(b, 1); // stdout
+    i32c(b, 0); // iovs
+    i32c(b, 1); // iovs_len
+    i32c(b, 8); // nwritten
+    call(b, fd_write_fn);
+    b.push(0x1A); // drop errno
+}
+
+/// `__krell_wasi_say_bool(v: i64)`
+/// Writes `"true\n"` or `"false\n"` using reserved scratch bytes `16..24`.
+pub fn encode_wasi_say_bool_body(fd_write_fn: u32) -> Vec<u8> {
+    // param 0: v(i64), local 1: base(i32), local 2: len(i32)
+    let mut b = Vec::new();
+    push_locals(&mut b, &[(2, VAL_I32)]);
+    i32c(&mut b, 16);
+    lset(&mut b, 1);
+
+    lget(&mut b, 0);
+    b.push(0x42);
+    push_sleb128(&mut b, 0);
+    b.push(0x52); // i64.ne 0
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    // "true\n"
+    for (i, ch) in b"true\n".iter().enumerate() {
+        i32c(&mut b, 16 + i as i64);
+        i32c(&mut b, *ch as i64);
+        b.push(0x3A);
+        b.push(0x00);
+        push_uleb128(&mut b, 0);
+    }
+    i32c(&mut b, 5);
+    lset(&mut b, 2);
+    b.push(0x05); // else "false\n"
+    for (i, ch) in b"false\n".iter().enumerate() {
+        i32c(&mut b, 16 + i as i64);
+        i32c(&mut b, *ch as i64);
+        b.push(0x3A);
+        b.push(0x00);
+        push_uleb128(&mut b, 0);
+    }
+    i32c(&mut b, 6);
+    lset(&mut b, 2);
+    b.push(0x0B);
+
+    emit_fd_write_stdout(&mut b, fd_write_fn, 1, 2);
+    b.push(0x0B);
+    b
+}
+
+/// `__krell_wasi_say_int(v: i64)`
+/// Formats signed 64-bit integer (including `0`, negatives, `i64::MIN`) into
+/// reserved bytes `16..48` followed by `'\n'`, then writes to WASI stdout.
+pub fn encode_wasi_say_int_body(fd_write_fn: u32) -> Vec<u8> {
+    // param 0: v(i64)
+    // locals: 1=u(i64), 2=pos(i32), 3=neg(i32), 4=len(i32), 5=digit(i32)
+    let mut b = Vec::new();
+    push_locals(&mut b, &[(1, VAL_I64), (4, VAL_I32)]);
+
+    // Place '\n' at byte 47; digits grow backward from 46.
+    i32c(&mut b, 47);
+    i32c(&mut b, b'\n' as i64);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    i32c(&mut b, 47);
+    lset(&mut b, 2); // pos = 47
+
+    // neg = v < 0
+    lget(&mut b, 0);
+    i64c(&mut b, 0);
+    b.push(0x53); // i64.lt_s
+    lset(&mut b, 3);
+    // u = if neg { 0 - v } else { v }  (wrapping negation handles i64::MIN cleanly!)
+    lget(&mut b, 3);
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    i64c(&mut b, 0);
+    lget(&mut b, 0);
+    b.push(0x7D); // i64.sub
+    lset(&mut b, 1);
+    b.push(0x05);
+    lget(&mut b, 0);
+    lset(&mut b, 1);
+    b.push(0x0B);
+
+    // Special case u == 0
+    lget(&mut b, 1);
+    b.push(0x50); // i64.eqz
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    lget(&mut b, 2);
+    i32c(&mut b, 1);
+    b.push(0x6B);
+    lset(&mut b, 2);
+    lget(&mut b, 2);
+    i32c(&mut b, b'0' as i64);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    b.push(0x05);
+    // Loop while u != 0
+    b.push(0x02);
+    b.push(BLOCK_EMPTY);
+    b.push(0x03);
+    b.push(BLOCK_EMPTY);
+    lget(&mut b, 1);
+    b.push(0x50);
+    b.push(0x0D);
+    push_uleb128(&mut b, 1);
+    lget(&mut b, 1);
+    i64c(&mut b, 10);
+    b.push(0x82); // i64.rem_u
+    b.push(0xA7); // i32.wrap_i64
+    i32c(&mut b, b'0' as i64);
+    b.push(0x6A);
+    lset(&mut b, 5);
+    lget(&mut b, 2);
+    i32c(&mut b, 1);
+    b.push(0x6B);
+    lset(&mut b, 2);
+    lget(&mut b, 2);
+    lget(&mut b, 5);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    lget(&mut b, 1);
+    i64c(&mut b, 10);
+    b.push(0x80); // i64.div_u
+    lset(&mut b, 1);
+    b.push(0x0C);
+    push_uleb128(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // Prepend '-' if negative.
+    lget(&mut b, 3);
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    lget(&mut b, 2);
+    i32c(&mut b, 1);
+    b.push(0x6B);
+    lset(&mut b, 2);
+    lget(&mut b, 2);
+    i32c(&mut b, b'-' as i64);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    b.push(0x0B);
+
+    // len = 48 - pos
+    i32c(&mut b, 48);
+    lget(&mut b, 2);
+    b.push(0x6B);
+    lset(&mut b, 4);
+    emit_fd_write_stdout(&mut b, fd_write_fn, 2, 4);
+    b.push(0x0B);
+    b
+}
+
+/// `__krell_wasi_say_float(x: f64)`
+/// Handles `NaN`, `inf`, `-inf`, sign, integer part, and up to 6 trimmed decimal digits
+/// using reserved scratch bytes `16..63`.
+pub fn encode_wasi_say_float_body(fd_write_fn: u32) -> Vec<u8> {
+    const VAL_F64: u8 = 0x7C;
+    // param 0: x(f64)
+    // locals: 1=ax(f64), 2=frac(f64), 3=ipos(i32), 4=neg(i32), 5=len(i32),
+    //         6=ipart(i64), 7=fpart(i64), 8=i(i32), 9=end(i32), 10=base(i32)
+    let mut b = Vec::new();
+    push_locals(
+        &mut b,
+        &[(2, VAL_F64), (3, VAL_I32), (2, VAL_I64), (3, VAL_I32)],
+    );
+
+    // NaN check: x != x
+    lget(&mut b, 0);
+    lget(&mut b, 0);
+    b.push(0x62); // f64.ne
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    for (i, ch) in b"NaN\n".iter().enumerate() {
+        i32c(&mut b, 16 + i as i64);
+        i32c(&mut b, *ch as i64);
+        b.push(0x3A);
+        b.push(0x00);
+        push_uleb128(&mut b, 0);
+    }
+    i32c(&mut b, 16);
+    lset(&mut b, 10);
+    i32c(&mut b, 4);
+    lset(&mut b, 5);
+    emit_fd_write_stdout(&mut b, fd_write_fn, 10, 5);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // neg = x < 0.0; ax = abs(x)
+    lget(&mut b, 0);
+    b.push(0x44);
+    b.extend_from_slice(&0.0f64.to_le_bytes());
+    b.push(0x63); // f64.lt
+    lset(&mut b, 4);
+    lget(&mut b, 0);
+    b.push(0x99); // f64.abs
+    lset(&mut b, 1);
+
+    // inf check: ax >= 1e18 (also catches Infinity cleanly without trapping trunc_f64_u)
+    lget(&mut b, 1);
+    b.push(0x44);
+    b.extend_from_slice(&1.0e18f64.to_le_bytes());
+    b.push(0x66); // f64.ge
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    i32c(&mut b, 16);
+    lset(&mut b, 10);
+    i32c(&mut b, 0);
+    lset(&mut b, 5);
+    lget(&mut b, 4);
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    i32c(&mut b, 16);
+    i32c(&mut b, b'-' as i64);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    i32c(&mut b, 1);
+    lset(&mut b, 5);
+    b.push(0x0B);
+    for (i, ch) in b"inf\n".iter().enumerate() {
+        lget(&mut b, 5);
+        i32c(&mut b, 16 + i as i64);
+        b.push(0x6A);
+        i32c(&mut b, *ch as i64);
+        b.push(0x3A);
+        b.push(0x00);
+        push_uleb128(&mut b, 0);
+    }
+    lget(&mut b, 5);
+    i32c(&mut b, 4);
+    b.push(0x6A);
+    lset(&mut b, 5);
+    emit_fd_write_stdout(&mut b, fd_write_fn, 10, 5);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // ipart = i64.trunc_f64_u(ax)
+    lget(&mut b, 1);
+    b.push(0xB1); // i64.trunc_f64_u
+    lset(&mut b, 6);
+    // fpart = i64.trunc_f64_u((ax - floor(ax)) * 1_000_000.0 + 0.5)
+    lget(&mut b, 1);
+    lget(&mut b, 1);
+    b.push(0x9C); // f64.floor
+    b.push(0xA1); // f64.sub
+    b.push(0x44);
+    b.extend_from_slice(&1_000_000.0f64.to_le_bytes());
+    b.push(0xA2); // f64.mul
+    b.push(0x44);
+    b.extend_from_slice(&0.5f64.to_le_bytes());
+    b.push(0xA0); // f64.add
+    b.push(0xB1); // i64.trunc_f64_u
+    lset(&mut b, 7);
+    // Handle carry when rounding pushes fpart to 1_000_000
+    lget(&mut b, 7);
+    i64c(&mut b, 1_000_000);
+    b.push(0x5A); // i64.ge_u
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    lget(&mut b, 6);
+    i64c(&mut b, 1);
+    b.push(0x7C);
+    lset(&mut b, 6);
+    i64c(&mut b, 0);
+    lset(&mut b, 7);
+    b.push(0x0B);
+
+    // Format integer part backward ending at byte 40 (so 16..40 holds sign + digits).
+    i32c(&mut b, 40);
+    lset(&mut b, 3);
+    lget(&mut b, 6);
+    b.push(0x50);
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    lget(&mut b, 3);
+    i32c(&mut b, 1);
+    b.push(0x6B);
+    lset(&mut b, 3);
+    lget(&mut b, 3);
+    i32c(&mut b, b'0' as i64);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    b.push(0x05);
+    b.push(0x02);
+    b.push(BLOCK_EMPTY);
+    b.push(0x03);
+    b.push(BLOCK_EMPTY);
+    lget(&mut b, 6);
+    b.push(0x50);
+    b.push(0x0D);
+    push_uleb128(&mut b, 1);
+    lget(&mut b, 3);
+    i32c(&mut b, 1);
+    b.push(0x6B);
+    lset(&mut b, 3);
+    lget(&mut b, 3);
+    lget(&mut b, 6);
+    i64c(&mut b, 10);
+    b.push(0x82); // i64.rem_u
+    b.push(0xA7);
+    i32c(&mut b, b'0' as i64);
+    b.push(0x6A);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    lget(&mut b, 6);
+    i64c(&mut b, 10);
+    b.push(0x80); // i64.div_u
+    lset(&mut b, 6);
+    b.push(0x0C);
+    push_uleb128(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    lget(&mut b, 4);
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    lget(&mut b, 3);
+    i32c(&mut b, 1);
+    b.push(0x6B);
+    lset(&mut b, 3);
+    lget(&mut b, 3);
+    i32c(&mut b, b'-' as i64);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    b.push(0x0B);
+
+    // If fpart == 0, append '\n' at 40 and write.
+    lget(&mut b, 7);
+    b.push(0x50);
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    i32c(&mut b, 40);
+    i32c(&mut b, b'\n' as i64);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    i32c(&mut b, 41);
+    lget(&mut b, 3);
+    b.push(0x6B);
+    lset(&mut b, 5);
+    emit_fd_write_stdout(&mut b, fd_write_fn, 3, 5);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // Append '.' at 40 and 6 fractional digits at 41..47.
+    i32c(&mut b, 40);
+    i32c(&mut b, b'.' as i64);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    i32c(&mut b, 46);
+    lset(&mut b, 8);
+    b.push(0x02);
+    b.push(BLOCK_EMPTY);
+    b.push(0x03);
+    b.push(BLOCK_EMPTY);
+    lget(&mut b, 8);
+    i32c(&mut b, 41);
+    b.push(0x48); // i32.lt_s
+    b.push(0x0D);
+    push_uleb128(&mut b, 1);
+    lget(&mut b, 8);
+    lget(&mut b, 7);
+    i64c(&mut b, 10);
+    b.push(0x82);
+    b.push(0xA7);
+    i32c(&mut b, b'0' as i64);
+    b.push(0x6A);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    lget(&mut b, 7);
+    i64c(&mut b, 10);
+    b.push(0x80);
+    lset(&mut b, 7);
+    lget(&mut b, 8);
+    i32c(&mut b, 1);
+    b.push(0x6B);
+    lset(&mut b, 8);
+    b.push(0x0C);
+    push_uleb128(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // Trim trailing '0's from 46 downward.
+    i32c(&mut b, 47);
+    lset(&mut b, 9);
+    b.push(0x02);
+    b.push(BLOCK_EMPTY);
+    b.push(0x03);
+    b.push(BLOCK_EMPTY);
+    lget(&mut b, 9);
+    i32c(&mut b, 41);
+    b.push(0x4C); // i32.le_s
+    b.push(0x0D);
+    push_uleb128(&mut b, 1);
+    lget(&mut b, 9);
+    i32c(&mut b, 1);
+    b.push(0x6B);
+    b.push(0x2D); // i32.load8_u
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    i32c(&mut b, b'0' as i64);
+    b.push(0x47); // i32.ne
+    b.push(0x0D);
+    push_uleb128(&mut b, 1);
+    lget(&mut b, 9);
+    i32c(&mut b, 1);
+    b.push(0x6B);
+    lset(&mut b, 9);
+    b.push(0x0C);
+    push_uleb128(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    lget(&mut b, 9);
+    i32c(&mut b, b'\n' as i64);
+    b.push(0x3A);
+    b.push(0x00);
+    push_uleb128(&mut b, 0);
+    lget(&mut b, 9);
+    i32c(&mut b, 1);
+    b.push(0x6A);
+    lget(&mut b, 3);
+    b.push(0x6B);
+    lset(&mut b, 5);
+    emit_fd_write_stdout(&mut b, fd_write_fn, 3, 5);
+    b.push(0x0B);
+    b
+}

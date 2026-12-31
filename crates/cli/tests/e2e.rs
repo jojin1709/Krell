@@ -3562,7 +3562,18 @@ fun main() -> int {
     let wasi_wasm = dir.join("hello_wasi.wasm");
     std::fs::write(
         &wasi_krl,
-        "fun main() {\n    say(\"hello from krell wasi\")\n}\n",
+        r#"fun main() {
+    say("hello from krell wasi")
+    say(0)
+    say(42)
+    say(-12345)
+    say(true)
+    say(false)
+    say(3.5)
+    say(-0.25)
+    say(42.0)
+}
+"#,
     )
     .unwrap();
     let wbuild = std::process::Command::new(krell_bin())
@@ -3648,6 +3659,9 @@ console.log('MILESTONE_A_OK');
             "node Milestone A failed:\nstdout: {out}\nstderr: {err}"
         );
         assert!(out.contains("hello from krell wasi"), "stdout: {out}");
+        assert!(out.contains("\n0\n42\n-12345\n"), "stdout: {out}");
+        assert!(out.contains("\ntrue\nfalse\n"), "stdout: {out}");
+        assert!(out.contains("\n3.5\n-0.25\n42\n"), "stdout: {out}");
         assert!(out.contains("MILESTONE_A_OK"), "stdout: {out}");
     } else {
         let _ = std::fs::remove_dir_all(&dir);

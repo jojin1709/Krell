@@ -93,14 +93,26 @@ fn push_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WTy {
-    I64,
+    Int,
+    Bool,
+    Str,
+    Heap,
     F64,
+}
+
+impl WTy {
+    fn is_f64(self) -> bool {
+        matches!(self, WTy::F64)
+    }
 }
 
 fn valtype_wty(ty: &ValType) -> WTy {
     match ty {
         ValType::Float => WTy::F64,
-        _ => WTy::I64,
+        ValType::Bool => WTy::Bool,
+        ValType::Str => WTy::Str,
+        ValType::Int | ValType::Ptr | ValType::Void => WTy::Int,
+        ValType::Struct(_) | ValType::Array(_) | ValType::Map(_, _) | ValType::Json => WTy::Heap,
     }
 }
 
@@ -113,6 +125,9 @@ struct RtFns {
     map_has: u32,
     map_remove: u32,
     wasi_say_str: Option<u32>,
+    wasi_say_int: Option<u32>,
+    wasi_say_bool: Option<u32>,
+    wasi_say_float: Option<u32>,
 }
 
 struct EmitCtx<'a> {
@@ -185,12 +200,12 @@ fn emit_instr(
         Instr::PushInt(v) => {
             code.push(0x42);
             push_sleb128(code, *v);
-            stack.push(WTy::I64);
+            stack.push(WTy::Int);
         }
         Instr::PushBool(b) => {
             code.push(0x42);
             push_sleb128(code, i64::from(*b));
-            stack.push(WTy::I64);
+            stack.push(WTy::Bool);
         }
         Instr::PushFloat(f) => {
             code.push(0x44);
@@ -201,14 +216,14 @@ fn emit_instr(
             let offset = ctx.str_offsets.get(*idx).copied().unwrap_or(0);
             code.push(0x42);
             push_sleb128(code, offset as i64);
-            stack.push(WTy::I64);
+            stack.push(WTy::Str);
         }
         Instr::Concat => {
             let _ = stack.pop();
             let _ = stack.pop();
             code.push(0x10);
             push_uleb128(code, ctx.rt.concat as u64);
-            stack.push(WTy::I64);
+            stack.push(WTy::Str);
         }
         Instr::GetVar(idx) => {
             code.push(0x20);
@@ -239,8 +254,8 @@ fn emit_instr(
             code.push(0x21);
             push_uleb128(code, ctx.tmp_ptr_idx as u64);
             for fi in (0..*nfields).rev() {
-                let ft = stack.pop().unwrap_or(WTy::I64);
-                let tmp = if ft == WTy::F64 {
+                let ft = stack.pop().unwrap_or(WTy::Int);
+                let tmp = if ft.is_f64() {
                     ctx.tmp_val_idx
                 } else {
                     ctx.tmp_i64_idx
@@ -251,34 +266,49 @@ fn emit_instr(
                 push_uleb128(code, ctx.tmp_ptr_idx as u64);
                 code.push(0x20);
                 push_uleb128(code, tmp as u64);
-                code.push(if ft == WTy::F64 { 0x39 } else { 0x37 });
+                code.push(if ft.is_f64() { 0x39 } else { 0x37 });
                 code.push(0x03);
                 push_uleb128(code, (fi * 8) as u64);
             }
             code.push(0x20);
             push_uleb128(code, ctx.tmp_ptr_idx as u64);
             code.push(0xAD);
-            stack.push(WTy::I64);
+            stack.push(WTy::Heap);
         }
         Instr::GetField { offset, kind } => {
             let _ = stack.pop();
             code.push(0xA7);
-            if matches!(kind, ValKind::Float) {
-                code.push(0x2B);
-                code.push(0x03);
-                push_uleb128(code, (*offset * 8) as u64);
-                stack.push(WTy::F64);
-            } else {
-                code.push(0x29);
-                code.push(0x03);
-                push_uleb128(code, (*offset * 8) as u64);
-                stack.push(WTy::I64);
+            match kind {
+                ValKind::Float => {
+                    code.push(0x2B);
+                    code.push(0x03);
+                    push_uleb128(code, (*offset * 8) as u64);
+                    stack.push(WTy::F64);
+                }
+                ValKind::Bool => {
+                    code.push(0x29);
+                    code.push(0x03);
+                    push_uleb128(code, (*offset * 8) as u64);
+                    stack.push(WTy::Bool);
+                }
+                ValKind::Heap => {
+                    code.push(0x29);
+                    code.push(0x03);
+                    push_uleb128(code, (*offset * 8) as u64);
+                    stack.push(WTy::Heap);
+                }
+                ValKind::Int => {
+                    code.push(0x29);
+                    code.push(0x03);
+                    push_uleb128(code, (*offset * 8) as u64);
+                    stack.push(WTy::Int);
+                }
             }
         }
         Instr::SetField { offset, .. } => {
-            let vt = stack.pop().unwrap_or(WTy::I64);
+            let vt = stack.pop().unwrap_or(WTy::Int);
             let _ = stack.pop();
-            let tmp = if vt == WTy::F64 {
+            let tmp = if vt.is_f64() {
                 ctx.tmp_val_idx
             } else {
                 ctx.tmp_i64_idx
@@ -288,7 +318,7 @@ fn emit_instr(
             code.push(0xA7);
             code.push(0x20);
             push_uleb128(code, tmp as u64);
-            code.push(if vt == WTy::F64 { 0x39 } else { 0x37 });
+            code.push(if vt.is_f64() { 0x39 } else { 0x37 });
             code.push(0x03);
             push_uleb128(code, (*offset * 8) as u64);
         }
@@ -308,8 +338,8 @@ fn emit_instr(
             code.push(0x03);
             push_uleb128(code, 0);
             for ei in (0..*len).rev() {
-                let et = stack.pop().unwrap_or(WTy::I64);
-                let tmp = if et == WTy::F64 {
+                let et = stack.pop().unwrap_or(WTy::Int);
+                let tmp = if et.is_f64() {
                     ctx.tmp_val_idx
                 } else {
                     ctx.tmp_i64_idx
@@ -320,14 +350,14 @@ fn emit_instr(
                 push_uleb128(code, ctx.tmp_ptr_idx as u64);
                 code.push(0x20);
                 push_uleb128(code, tmp as u64);
-                code.push(if et == WTy::F64 { 0x39 } else { 0x37 });
+                code.push(if et.is_f64() { 0x39 } else { 0x37 });
                 code.push(0x03);
                 push_uleb128(code, ((ei + 1) * 8) as u64);
             }
             code.push(0x20);
             push_uleb128(code, ctx.tmp_ptr_idx as u64);
             code.push(0xAD);
-            stack.push(WTy::I64);
+            stack.push(WTy::Heap);
         }
         Instr::ArrayLen => {
             let _ = stack.pop();
@@ -335,7 +365,7 @@ fn emit_instr(
             code.push(0x29);
             code.push(0x03);
             push_uleb128(code, 0);
-            stack.push(WTy::I64);
+            stack.push(WTy::Int);
         }
         Instr::GetIndex { elem_kind } => {
             let _ = stack.pop(); // idx
@@ -366,11 +396,15 @@ fn emit_instr(
                 code.push(0x29);
                 code.push(0x03);
                 push_uleb128(code, 0);
-                stack.push(WTy::I64);
+                stack.push(match elem_kind {
+                    ValKind::Bool => WTy::Bool,
+                    ValKind::Heap => WTy::Heap,
+                    _ => WTy::Int,
+                });
             }
         }
         Instr::SetIndex { .. } => {
-            let vt = stack.pop().unwrap_or(WTy::I64);
+            let vt = stack.pop().unwrap_or(WTy::Int);
             let _ = stack.pop(); // idx
             let _ = stack.pop(); // arr
             if vt == WTy::F64 {
@@ -453,14 +487,14 @@ fn emit_instr(
             }
             code.push(0x20);
             push_uleb128(code, ctx.tmp_i64_idx as u64);
-            stack.push(WTy::I64);
+            stack.push(WTy::Heap);
         }
         Instr::MapSet {
             key_is_heap,
             val_is_heap,
         } => {
             let _ = val_is_heap;
-            let vt = stack.pop().unwrap_or(WTy::I64);
+            let vt = stack.pop().unwrap_or(WTy::Int);
             let _ = stack.pop();
             let _ = stack.pop();
             if vt == WTy::F64 {
@@ -505,7 +539,11 @@ fn emit_instr(
                 code.push(0xBF); // f64.reinterpret_i64
                 stack.push(WTy::F64);
             } else {
-                stack.push(WTy::I64);
+                stack.push(match val_kind {
+                    ValKind::Bool => WTy::Bool,
+                    ValKind::Heap => WTy::Heap,
+                    _ => WTy::Int,
+                });
             }
         }
         Instr::MapHas { key_is_heap } => {
@@ -515,7 +553,7 @@ fn emit_instr(
             push_sleb128(code, i64::from(*key_is_heap));
             code.push(0x10);
             push_uleb128(code, ctx.rt.map_has as u64);
-            stack.push(WTy::I64);
+            stack.push(WTy::Bool);
         }
         Instr::MapRemove { key_is_heap, .. } => {
             let _ = stack.pop();
@@ -524,7 +562,7 @@ fn emit_instr(
             push_sleb128(code, i64::from(*key_is_heap));
             code.push(0x10);
             push_uleb128(code, ctx.rt.map_remove as u64);
-            stack.push(WTy::I64);
+            stack.push(WTy::Bool);
         }
         Instr::MapLen => {
             let _ = stack.pop();
@@ -532,7 +570,7 @@ fn emit_instr(
             code.push(0x29); // i64.load offset=0 (count)
             code.push(0x03);
             push_uleb128(code, 0);
-            stack.push(WTy::I64);
+            stack.push(WTy::Int);
         }
         Instr::Fail => {
             let _ = stack.pop();
@@ -549,7 +587,7 @@ fn emit_instr(
             push_sleb128(code, 0);
             code.push(0x52);
             code.push(0xAD);
-            stack.push(WTy::I64);
+            stack.push(WTy::Bool);
         }
         Instr::TakeErr(err_slot) => {
             code.push(0x20);
@@ -558,7 +596,7 @@ fn emit_instr(
             push_sleb128(code, 0);
             code.push(0x21);
             push_uleb128(code, *err_slot as u64);
-            stack.push(WTy::I64);
+            stack.push(WTy::Str);
         }
         Instr::DropErr(err_slot) => {
             code.push(0x42);
@@ -610,7 +648,7 @@ fn emit_instr(
             }
         }
         Instr::Neg => {
-            let ty = stack.pop().unwrap_or(WTy::I64);
+            let ty = stack.pop().unwrap_or(WTy::Int);
             if ty == WTy::F64 {
                 code.push(0x9A);
                 stack.push(WTy::F64);
@@ -618,14 +656,14 @@ fn emit_instr(
                 code.push(0x42);
                 push_sleb128(code, -1);
                 code.push(0x7E);
-                stack.push(WTy::I64);
+                stack.push(WTy::Int);
             }
         }
         Instr::Not => {
             let _ = stack.pop();
             code.push(0x50);
             code.push(0xAD);
-            stack.push(WTy::I64);
+            stack.push(WTy::Bool);
         }
         Instr::IntToFloat => {
             let _ = stack.pop();
@@ -658,29 +696,29 @@ fn emit_instr(
             stack.push(WTy::F64);
         }
         Instr::BinOp(op) => {
-            let rhs = stack.pop().unwrap_or(WTy::I64);
-            let lhs = stack.pop().unwrap_or(WTy::I64);
+            let rhs = stack.pop().unwrap_or(WTy::Int);
+            let lhs = stack.pop().unwrap_or(WTy::Int);
             let is_float = lhs == WTy::F64 || rhs == WTy::F64;
             match (op, is_float) {
                 (BinOp::Add, false) => {
                     code.push(0x7C);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Int);
                 }
                 (BinOp::Sub, false) => {
                     code.push(0x7D);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Int);
                 }
                 (BinOp::Mul, false) => {
                     code.push(0x7E);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Int);
                 }
                 (BinOp::Div, false) => {
                     code.push(0x7F);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Int);
                 }
                 (BinOp::Rem, false) => {
                     code.push(0x81);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Int);
                 }
                 (BinOp::Add, true) => {
                     code.push(0xA0);
@@ -701,70 +739,70 @@ fn emit_instr(
                 (BinOp::Eq, false) => {
                     code.push(0x51);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Ne, false) => {
                     code.push(0x52);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Lt, false) => {
                     code.push(0x53);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Gt, false) => {
                     code.push(0x55);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Le, false) => {
                     code.push(0x57);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Ge, false) => {
                     code.push(0x59);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Eq, true) => {
                     code.push(0x61);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Ne, true) => {
                     code.push(0x62);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Lt, true) => {
                     code.push(0x63);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Gt, true) => {
                     code.push(0x64);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Le, true) => {
                     code.push(0x65);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Ge, true) => {
                     code.push(0x66);
                     code.push(0xAD);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::And, _) => {
                     code.push(0x83);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Or, _) => {
                     code.push(0x84);
-                    stack.push(WTy::I64);
+                    stack.push(WTy::Bool);
                 }
                 (BinOp::Rem, true) => {
                     return Err(format!(
@@ -778,10 +816,21 @@ fn emit_instr(
             nargs,
         } if callee == "say" && *nargs == 1 => {
             if ctx.enable_wasi {
-                if let Some(say_fn) = ctx.rt.wasi_say_str {
-                    let _ = stack.pop();
+                let arg_ty = stack.pop().unwrap_or(WTy::Int);
+                let say_fn = match arg_ty {
+                    WTy::Str => ctx.rt.wasi_say_str,
+                    WTy::Int => ctx.rt.wasi_say_int,
+                    WTy::Bool => ctx.rt.wasi_say_bool,
+                    WTy::F64 => ctx.rt.wasi_say_float,
+                    WTy::Heap => {
+                        return Err(format!(
+                            "line {line}: 'say' on '--target wasi' supports string, int, float, and bool (not aggregate heap values)."
+                        ));
+                    }
+                };
+                if let Some(fidx) = say_fn {
                     code.push(0x10);
-                    push_uleb128(code, say_fn as u64);
+                    push_uleb128(code, fidx as u64);
                     return Ok(());
                 }
             }
@@ -1085,7 +1134,22 @@ fn generate_wasm_inner(program: &Program, enable_wasi: bool) -> Result<Vec<u8>, 
     } else {
         None
     };
-    let rt_count: u32 = 10 + u32::from(enable_wasi);
+    let fn_wasi_say_int = if enable_wasi {
+        Some(rt_base + 11)
+    } else {
+        None
+    };
+    let fn_wasi_say_bool = if enable_wasi {
+        Some(rt_base + 12)
+    } else {
+        None
+    };
+    let fn_wasi_say_float = if enable_wasi {
+        Some(rt_base + 13)
+    } else {
+        None
+    };
+    let rt_count: u32 = 10 + if enable_wasi { 4 } else { 0 };
 
     let rt = RtFns {
         alloc: fn_alloc,
@@ -1096,6 +1160,9 @@ fn generate_wasm_inner(program: &Program, enable_wasi: bool) -> Result<Vec<u8>, 
         map_has: fn_map_has,
         map_remove: fn_map_remove,
         wasi_say_str: fn_wasi_say_str,
+        wasi_say_int: fn_wasi_say_int,
+        wasi_say_bool: fn_wasi_say_bool,
+        wasi_say_float: fn_wasi_say_float,
     };
 
     let mut func_indices: HashMap<String, u32> = HashMap::new();
@@ -1103,10 +1170,10 @@ fn generate_wasm_inner(program: &Program, enable_wasi: bool) -> Result<Vec<u8>, 
     for (idx, f) in program.functions.iter().enumerate() {
         func_indices.insert(f.name.clone(), user_base + idx as u32);
         let params: Vec<WTy> = f.param_types.iter().map(valtype_wty).collect();
-        let ret = match wasm_valtype(&f.ret) {
-            Some(VAL_I64) => Some(WTy::I64),
-            Some(VAL_F64) => Some(WTy::F64),
-            _ => None,
+        let ret = if matches!(f.ret, ValType::Void) {
+            None
+        } else {
+            Some(valtype_wty(&f.ret))
         };
         func_sigs.insert(f.name.clone(), (params, ret));
     }
@@ -1144,6 +1211,9 @@ fn generate_wasm_inner(program: &Program, enable_wasi: bool) -> Result<Vec<u8>, 
     push_ftype(&mut type_sec, &[VAL_I64, VAL_I64, VAL_I32], &[VAL_I64]); // map_remove
     if enable_wasi {
         push_ftype(&mut type_sec, &[VAL_I64], &[]); // wasi_say_str
+        push_ftype(&mut type_sec, &[VAL_I64], &[]); // wasi_say_int
+        push_ftype(&mut type_sec, &[VAL_I64], &[]); // wasi_say_bool
+        push_ftype(&mut type_sec, &[VAL_F64], &[]); // wasi_say_float
     }
 
     // Section 2: Import section (WASI only).
@@ -1231,9 +1301,15 @@ fn generate_wasm_inner(program: &Program, enable_wasi: bool) -> Result<Vec<u8>, 
         code_sec.extend_from_slice(&body);
     }
     if enable_wasi {
-        let say_body = wasm32_rt::encode_wasi_say_str_body(0);
-        push_uleb128(&mut code_sec, say_body.len() as u64);
-        code_sec.extend_from_slice(&say_body);
+        for body in [
+            wasm32_rt::encode_wasi_say_str_body(0),
+            wasm32_rt::encode_wasi_say_int_body(0),
+            wasm32_rt::encode_wasi_say_bool_body(0),
+            wasm32_rt::encode_wasi_say_float_body(0),
+        ] {
+            push_uleb128(&mut code_sec, body.len() as u64);
+            code_sec.extend_from_slice(&body);
+        }
     }
 
     // Section 11: Data section (starting at WASI_RESERVED_BYTES = 64).
