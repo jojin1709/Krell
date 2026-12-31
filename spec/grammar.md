@@ -821,10 +821,13 @@ fun load_report(name: string) -> string ! {
   - `http_stream_open(method: string, url: string, body: string) -> int !`: opens a streaming HTTP/HTTPS connection (`"GET"` or `"POST"`, sending `Accept: text/event-stream, */*`), enforcing `@allow(net: ...)` and `@limit(steps: ...)`. Supports in-memory line-by-line streaming mocks via `mock_http(url, response)` when `KRELL_TEST_MODE=1`.
   - `http_stream_next(handle: int) -> string !`: reads the next line/chunk (up to 1 MiB safety cap). Preserves trailing `"\n"` (normalizing `"\r\n"` to `"\n"`) so blank SSE event separators (`"\n"`) remain distinguishable from true EOF (`""`). Re-checks `@allow(net: ...)` and charges `@limit(steps/memory: ...)` on every chunk.
   - `http_stream_close(handle: int)`: closes and releases the stream handle (idempotent; safe on already-closed handles).
+  - `http_request_headers(method: string, url: string, body: string, headers: map[string, string]) -> string !`: sends custom HTTP headers (e.g. `Authorization: Bearer ...`, `Content-Type`) over HTTP/HTTPS, enforcing `@allow(net: ...)` and `@limit(steps: ...)` and supporting `mock_http` under `KRELL_TEST_MODE=1`.
+  - `http_last_status() -> int`: returns the HTTP status code of the most recent request on the current thread (`0` if none; mocked responses default to `200`).
+- **Generic structs & enums (`v0.12.0`)**:
+  - Supports `struct Box[T] { value: T }`, `struct Pair[A, B] { first: A, second: B }`, `enum Option[T] { Some, None }`, and `enum Result[T, E] { Ok, Err }`. Monomorphized before type-checking and IR lowering with zero boxing.
 - **Minimal `wasm32` build target (`krell build --target wasm32`)**:
-  - Emits a standalone WebAssembly 1.0 MVP binary (`.wasm`, magic `\0asm\x01\x00\x00\x00`) with zero external dependencies, exporting compiled functions by name.
-  - Supported pure/compute subset: `int` (`i64`), `float` (`f64`), `bool` (`i64` 0/1), `void`, local variables, arithmetic/comparisons, function calls (including monomorphized generics), and structured control flow (`if`/`else`/`while`).
-  - Rejected with explicit compile errors on `wasm32`: host-bound builtins (`fs`, `net`, threads, `env`/`args`/`input`/`time_ms`/`sleep`, `mock_*`, `prop_*`), `extern "C"` FFI, fallible (`-> T !`) functions, and heap-allocated types (`string`, `struct`, arrays, maps, `json`, `ptr`).
+  - Emits a standalone WebAssembly 1.0 MVP binary (`.wasm`, magic `\0asm\x01\x00\x00\x00`) with linear memory (`memory`), exported bump allocator (`__krell_alloc`), UTF-8 data section, struct/array memory ops, and fallible `-> T !` error ABI (`$err_slot` global).
+  - Rejected with explicit compile errors on `wasm32`: host-bound builtins (`fs`, `net`, threads, `env`/`args`/`input`/`time_ms`/`sleep`, `mock_*`, `prop_*`), and `extern "C"` FFI.
 - **Safety limits note**: `@limit` and `@allow` are runtime safety guardrails, **not** a secure sandbox against untrusted native code.
 
 

@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D6?style=flat-square" alt="Windows, Linux, macOS">
-  <img src="https://img.shields.io/badge/Status-v0.11.1%20Latest-238636?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-v0.12.0%20Latest-238636?style=flat-square" alt="Status">
   <a href="https://github.com/jojin1709/krell/actions/workflows/ci.yml"><img src="https://github.com/jojin1709/krell/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
   <br>
@@ -127,7 +127,7 @@ Nested `@limit` and `@allow` scopes are **tighten-only** (inner functions cannot
 
 ### Use Krell (no Rust, MinGW, or Visual Studio needed)
 
-Download **`krell-windows-x86_64.zip`** (or Linux/macOS `.tar.gz` + `.sha256` checksums) from the **[`v0.11.1` release](https://github.com/jojin1709/Krell/releases/tag/v0.11.1)** and unzip it — nothing else to install:
+Download **`krell-windows-x86_64.zip`** (or Linux/macOS `.tar.gz` + `.sha256` checksums) from the **[`v0.12.0` release](https://github.com/jojin1709/Krell/releases/tag/v0.12.0)** and unzip it — nothing else to install:
 
 ```powershell
 .\krell.exe --version
@@ -177,11 +177,11 @@ cargo run -p cli -- run examples/config.krl
 | `krell test [path]` | Discover and run `*_test.krl` files with `KRELL_CHECK_LEAKS=1`, reporting pass/fail timings. |
 | `krell fmt [--check] <file>` | Format a `.krl` source file in place (4-space indent, LF newlines, idempotent) or check formatting in CI. |
 | `krell lsp` | Run the stdio Language Server Protocol server (diagnostics, hover, definition, completion, formatting). |
-| `krell version` / `--version` | Print the Krell version (`krell 0.11.1`). |
+| `krell version` / `--version` | Print the Krell version (`krell 0.12.0`). |
 
 ### VS Code Extension
 
-Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** or **[Open VSX](https://open-vsx.org/extension/jojin1709/krell-lang)** (VSCodium / Cursor / Windsurf), or download `krell-lang-0.11.1.vsix` from [`editors/vscode/`](editors/vscode):
+Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** or **[Open VSX](https://open-vsx.org/extension/jojin1709/krell-lang)** (VSCodium / Cursor / Windsurf), or download `krell-lang-0.12.0.vsix` from [`editors/vscode/`](editors/vscode):
 
 ```powershell
 code --install-extension jojin1709.krell-lang
@@ -221,6 +221,7 @@ Includes syntax highlighting, snippets, live errors, hover, go-to-definition, co
 | **Milestone 9 (`v0.9.0`)** | `@derive(json)` for structs, scoped concurrency (`scope`, `race`, `join_timeout`), test-scoped `fs`/`net` mocking (`mock_fs`, `mock_http`, `mock_reset`), and property-based testing with shrinking (`krell test --json --seed`). | **Done** |
 | **Milestone 10 (`v0.10.0`)** | Minimal `extern "C"` C ABI FFI with `[link]` / `--link` / `--link-path` and opaque `ptr` handles, monomorphized generic functions (`fun name[T](...) -> R`), and production 16-shard `ShardedStore` (**7.21× faster** under 8-thread contention). | **Done** |
 | **Milestone 11 (`v0.11.0`)** | Streaming HTTP/SSE (`http_stream_open/next/close`), per-module caching & incremental `krell check` (`--no-cache`, `"cached"` in `--json`) + LSP v2 cache invalidation, imported `extern "C"` merging + SQLite FFI & retry/backoff examples, and `krell build --target wasm32` pure-compute emitter. | **Done** |
+| **Milestone 12 (`v0.12.0`)** | Generic structs & enums (`Box[T]`, `Option[T]`, `Result[T, E]`), `krell lsp` v3 (cross-module def, symbols, sighelp, inlay hints, quick fixes), `wasm32` Phase 2 (linear memory, `__krell_alloc`, fallible `-> T !` ABI), `--release` / `-O` + `.krell-cache/obj/`, and `http_request_headers` / `http_last_status` + `stdlib/sse.krl` & `stdlib/retry.krl`. | **Done** |
 
 ---
 

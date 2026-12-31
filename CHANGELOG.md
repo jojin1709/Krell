@@ -8,6 +8,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.12.0] — 2026-12-31
+
+Major language, tooling, WASM, performance, and AI/agent HTTP release delivering **generic structs & enums**, **`krell lsp` v3**, **`wasm32` Phase 2** (linear memory + bump allocator + fallible `-> T !` ABI), **`--release` / `-O` + incremental `.obj` cache**, and **custom HTTP headers + status inspection + `stdlib/sse.krl` & `stdlib/retry.krl`**.
+
+### Added
+- **Generic Structs & Enums (`ccf317d`):** monomorphized `struct Box[T]`, `struct Pair[A, B]`, `enum Option[T]`, `enum Result[T, E]` with `TypeName::Generic(name, args)`, arity diagnostics, and zero-leak Cranelift native codegen.
+- **`krell lsp` v3 (`5bf357c`):** cross-module go-to-definition (`m.foo` → imported file), `textDocument/documentSymbol`, `textDocument/signatureHelp`, `textDocument/inlayHint`, and `textDocument/codeAction` quick fixes (`try`, `let`→`var`, `pub`).
+- **`wasm32` Phase 2 (`76e512a`):** linear memory (`memory`), exported bump allocator (`__krell_alloc`), UTF-8 data section, struct/array memory ops, and fallible `-> T !` error ABI (`$err_slot` global) in `crates/codegen/src/wasm32.rs`; rebuilt `docs/krell_check.wasm`.
+- **Compiler Performance & Release Mode (`9cf79cb`):** added `--release` / `-O` on `krell build` (Cranelift `opt_level = speed` + `enable_alias_analysis`), incremental native `.obj` caching in `.krell-cache/obj/`, and pre-allocated buffers in `ShardedStore::format_heap`.
+- **AI/Agent HTTP Polish (`0b9225b`):** added `http_request_headers(method, url, body, headers) -> string !` and `http_last_status() -> int`, `ShardedStore::get_map_string_pairs`, reusable `stdlib/sse.krl` (`SseEvent`, `parse_event`, `is_done`), `stdlib/retry.krl` (`backoff_delay_ms`, `http_get_with_retry`, `http_post_with_retry`), and `examples/stdlib_ai_agent_test.krl`.
+- **Open VSX Auto-Publish:** added an OIDC `publish-openvsx` job in `.github/workflows/ci.yml` triggered on `v*` release tags (no long-lived token required).
+
+### Fixed
+- **VS Code Extension README:** updated stale `krell-lang-0.8.0.vsix` reference in `editors/vscode/readme.md` to `0.12.0`.
+
+---
+
 ## [0.11.1] — 2026-12-31
 
 Feature-freeze hardening, test isolation, and documentation accuracy release. No new features.
