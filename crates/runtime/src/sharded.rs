@@ -139,6 +139,9 @@ impl ShardedStore {
 
     #[inline]
     pub fn insert(&self, obj: HeapObj) -> i64 {
+        if crate::active_contract_count() == 0 {
+            return self.insert_with_contracts(obj, Vec::new());
+        }
         let active = crate::THREAD_CONTRACTS.with(|cell| cell.borrow().clone());
         self.insert_with_contracts(obj, active)
     }
@@ -216,28 +219,43 @@ impl ShardedStore {
         let mk = self.make_map_key(key_kind, key);
         let mut to_release_val = 0i64;
         let mut to_release_key = 0i64;
-        self.with_entry_mut(h, |entry| {
-            if let HeapObj::Map {
-                entries,
-                index,
-                live,
-                ..
-            } = &mut entry.obj
-            {
-                if let Some(&pos) = index.get(&mk) {
-                    if let Some(pair) = entries[pos].as_mut() {
-                        to_release_val = pair.1;
-                        pair.1 = val;
+        let grew = self
+            .with_entry_mut(h, |entry| {
+                if let HeapObj::Map {
+                    entries,
+                    index,
+                    live,
+                    ..
+                } = &mut entry.obj
+                {
+                    if let Some(&pos) = index.get(&mk) {
+                        if let Some(pair) = entries[pos].as_mut() {
+                            to_release_val = pair.1;
+                            pair.1 = val;
+                        }
+                        to_release_key = key;
+                        return 0u64;
                     }
-                    to_release_key = key;
-                } else {
+                    let old_entries_cap = entries.capacity();
+                    let old_index_cap = index.capacity();
                     let pos = entries.len();
                     entries.push(Some((key, val)));
                     index.insert(mk, pos);
                     *live += 1;
+                    if !entry.alloc_contracts.is_empty() {
+                        let entries_delta =
+                            entries.capacity().saturating_sub(old_entries_cap) as u64 * 16;
+                        let index_delta =
+                            index.capacity().saturating_sub(old_index_cap) as u64 * 24;
+                        return entries_delta.saturating_add(index_delta);
+                    }
                 }
-            }
-        });
+                0u64
+            })
+            .unwrap_or(0);
+        if grew > 0 {
+            self.charge_extra_for_entry(h, grew);
+        }
         if key_is_heap && to_release_key != 0 {
             self.release(to_release_key);
         }
@@ -375,6 +393,76 @@ impl ShardedStore {
         let mut shard = self.lock_shard(sidx);
         let entry = shard.objects.get_mut(local_idx)?.as_mut()?;
         Some(f(entry))
+    }
+
+    /// Read a child handle from `h` and (when `is_heap` is true) atomically
+    /// retain that child while holding BOTH `h`'s and the child's shard locks
+    /// in strict ascending shard order (`min(sh, sv) < max(sh, sv)`).
+    ///
+    /// Returns `None` if `h` itself is invalid/freed.
+    ///
+    /// Safety / deadlock-freedom:
+    /// - Same shard (`sv == sh`): retains directly under the single shard lock.
+    /// - Ascending (`sv > sh`): acquires `shards[sv]` while holding `shards[sh]`.
+    /// - Reverse (`sv < sh`): drops `shards[sh]`, acquires `shards[sv]` then
+    ///   `shards[sh]`, re-reads `h`, retains only if the slot still holds `val`,
+    ///   otherwise retries.
+    #[inline]
+    pub fn get_and_retain<E>(
+        &self,
+        h: i64,
+        is_heap: bool,
+        mut read: impl FnMut(&Entry) -> Result<i64, E>,
+    ) -> Option<Result<i64, E>> {
+        let (sh, lh) = decode_handle(h)?;
+        if !is_heap {
+            let guard = self.lock_shard(sh);
+            let entry = guard.objects.get(lh)?.as_ref()?;
+            return Some(read(entry));
+        }
+        loop {
+            let val = {
+                let mut guard = self.lock_shard(sh);
+                let entry = guard.objects.get(lh)?.as_ref()?;
+                let v = match read(entry) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                let Some((sv, lv)) = decode_handle(v) else {
+                    return Some(Ok(v));
+                };
+                if sv == sh {
+                    if let Some(Some(child)) = guard.objects.get_mut(lv) {
+                        child.refs += 1;
+                    }
+                    return Some(Ok(v));
+                }
+                if sv > sh {
+                    let mut gv = self.lock_shard(sv);
+                    if let Some(Some(child)) = gv.objects.get_mut(lv) {
+                        child.refs += 1;
+                    }
+                    return Some(Ok(v));
+                }
+                v
+            };
+            // Reverse order (`sv < sh`): acquire `sv` then `sh` strictly ascending.
+            let (sv, lv) = decode_handle(val)?;
+            let mut gv = self.lock_shard(sv);
+            let gh = self.lock_shard(sh);
+            let entry = gh.objects.get(lh)?.as_ref()?;
+            let cur = match read(entry) {
+                Ok(c) => c,
+                Err(e) => return Some(Err(e)),
+            };
+            if cur == val {
+                if let Some(Some(child)) = gv.objects.get_mut(lv) {
+                    child.refs += 1;
+                }
+                return Some(Ok(val));
+            }
+            // Slot mutated while acquiring locks in ascending order; retry.
+        }
     }
 
     /// Lock the shards owning `a` and `b` in strict ascending index order
@@ -1049,5 +1137,352 @@ mod tests {
             "Contention ({threads} threads x {ops_per_thread} alloc/retain/release): single Mutex<Store> = {single_ms:.2} ms | ShardedStore ({NUM_SHARDS} shards) = {sharded_ms:.2} ms ({:.2}x)",
             single_ms / sharded_ms.max(0.001)
         );
+    }
+
+    #[test]
+    fn getter_retain_same_ascending_and_reverse_shards_no_uaf() {
+        use std::sync::Barrier;
+
+        let store = Arc::new(ShardedStore::new());
+        store.register_struct(0, "Box".to_string(), 1);
+        store.register_struct_field(0, 0, "val".to_string(), ValKind::Heap);
+
+        // Cover all three shard-ordering cases relative to parent shard 7:
+        // same (7), ascending (13 > 7), reverse (1 < 7).
+        for child_shard in [7usize, 13, 1] {
+            let init_child =
+                store.insert_in_shard(child_shard, HeapObj::Str("v0".to_string()), Vec::new());
+            let parent = store.insert_in_shard(
+                7,
+                HeapObj::Struct {
+                    struct_id: 0,
+                    fields: vec![init_child],
+                },
+                Vec::new(),
+            );
+
+            let readers = 4;
+            let iters = 5_000;
+            let barrier = Arc::new(Barrier::new(readers + 1));
+            let mut handles = Vec::new();
+
+            for _ in 0..readers {
+                let s = Arc::clone(&store);
+                let b = Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    b.wait();
+                    for _ in 0..iters {
+                        let got = s
+                            .get_and_retain::<()>(parent, true, |e| match &e.obj {
+                                HeapObj::Struct { fields, .. } => Ok(fields[0]),
+                                _ => Err(()),
+                            })
+                            .and_then(Result::ok)
+                            .expect("parent live");
+                        assert!(got > 0, "expected live child handle");
+                        let text = s.get_str(got).expect("retained child must not be freed");
+                        assert!(text.starts_with('v'), "unexpected child content: {text}");
+                        s.release(got);
+                    }
+                }));
+            }
+
+            {
+                let s = Arc::clone(&store);
+                let b = Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    b.wait();
+                    for i in 1..=iters {
+                        let new_child = s.insert_in_shard(
+                            child_shard,
+                            HeapObj::Str(format!("v{i}")),
+                            Vec::new(),
+                        );
+                        let old = s
+                            .with_entry_mut(parent, |e| {
+                                if let HeapObj::Struct { fields, .. } = &mut e.obj {
+                                    let prev = fields[0];
+                                    fields[0] = new_child;
+                                    prev
+                                } else {
+                                    0
+                                }
+                            })
+                            .unwrap_or(0);
+                        s.release(old);
+                    }
+                }));
+            }
+
+            for h in handles {
+                h.join().unwrap();
+            }
+            store.release(parent);
+            assert_eq!(store.live_count(), 0, "leak for child_shard={child_shard}");
+        }
+    }
+
+    #[test]
+    fn map_growth_charges_and_refunds_memory_contract() {
+        let store = ShardedStore::new();
+        let contract = Arc::new(Mutex::new(ContractFrame {
+            func_name: "map_mem".to_string(),
+            max_memory: Some(1_000_000),
+            mem_used: 0,
+            max_steps: None,
+            steps_remaining: None,
+        }));
+
+        let map_h = store.insert_in_shard(
+            3,
+            HeapObj::Map {
+                key_kind: ValKind::Int,
+                val_kind: ValKind::Int,
+                entries: Vec::new(),
+                index: std::collections::HashMap::new(),
+                live: 0,
+            },
+            vec![Arc::clone(&contract)],
+        );
+        let initial_bytes = contract.lock().unwrap().mem_used;
+        assert!(initial_bytes > 0);
+
+        for i in 0..200i64 {
+            store.map_set_inner(map_h, i, i * 10, false, false);
+        }
+        let grown_bytes = contract.lock().unwrap().mem_used;
+        assert!(
+            grown_bytes > initial_bytes,
+            "expected map growth to charge extra memory: initial={initial_bytes}, grown={grown_bytes}"
+        );
+
+        // Overwriting an existing key must NOT charge extra capacity.
+        store.map_set_inner(map_h, 42, 999, false, false);
+        assert_eq!(contract.lock().unwrap().mem_used, grown_bytes);
+
+        store.release(map_h);
+        assert_eq!(store.live_count(), 0);
+        assert_eq!(
+            contract.lock().unwrap().mem_used,
+            0,
+            "expected exact full refund on release"
+        );
+    }
+
+    #[test]
+    fn concurrent_struct_array_map_getters_mutations_and_collect_cycles() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Barrier;
+
+        let store = Arc::new(ShardedStore::new());
+        store.register_struct(0, "Holder".to_string(), 1);
+        store.register_struct_field(0, 0, "item".to_string(), ValKind::Heap);
+
+        let s0 = store.insert_in_shard(0, HeapObj::Str("s0".to_string()), Vec::new());
+        let st_h = store.insert_in_shard(
+            12,
+            HeapObj::Struct {
+                struct_id: 0,
+                fields: vec![s0],
+            },
+            Vec::new(),
+        );
+        let a0 = store.insert_in_shard(2, HeapObj::Str("a0".to_string()), Vec::new());
+        let arr_h = store.insert_in_shard(
+            10,
+            HeapObj::Array {
+                elem_kind: ValKind::Heap,
+                items: vec![a0],
+            },
+            Vec::new(),
+        );
+        let m0 = store.insert_in_shard(1, HeapObj::Str("m0".to_string()), Vec::new());
+        let map_h = store.insert_in_shard(
+            14,
+            HeapObj::Map {
+                key_kind: ValKind::Int,
+                val_kind: ValKind::Heap,
+                entries: Vec::new(),
+                index: std::collections::HashMap::new(),
+                live: 0,
+            },
+            Vec::new(),
+        );
+        store.map_set_inner(map_h, 7, m0, false, true);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(Barrier::new(8));
+        let mut threads = Vec::new();
+
+        // 2 struct reader/writer pairs
+        for tid in 0..2 {
+            let s = Arc::clone(&store);
+            let b = Arc::clone(&barrier);
+            threads.push(std::thread::spawn(move || {
+                b.wait();
+                for i in 0..2_000 {
+                    if tid == 0 {
+                        let got = s
+                            .get_and_retain::<()>(st_h, true, |e| match &e.obj {
+                                HeapObj::Struct { fields, .. } => Ok(fields[0]),
+                                _ => Err(()),
+                            })
+                            .and_then(Result::ok)
+                            .unwrap();
+                        assert!(s.get_str(got).is_some());
+                        s.release(got);
+                    } else {
+                        let nv = s.insert_in_shard(
+                            i % NUM_SHARDS,
+                            HeapObj::Str(format!("s{i}")),
+                            Vec::new(),
+                        );
+                        let old = s
+                            .with_entry_mut(st_h, |e| match &mut e.obj {
+                                HeapObj::Struct { fields, .. } => {
+                                    let p = fields[0];
+                                    fields[0] = nv;
+                                    p
+                                }
+                                _ => 0,
+                            })
+                            .unwrap_or(0);
+                        s.release(old);
+                    }
+                }
+            }));
+        }
+
+        // 2 array reader/writer pairs
+        for tid in 0..2 {
+            let s = Arc::clone(&store);
+            let b = Arc::clone(&barrier);
+            threads.push(std::thread::spawn(move || {
+                b.wait();
+                for i in 0..2_000 {
+                    if tid == 0 {
+                        let got = s
+                            .get_and_retain::<()>(arr_h, true, |e| match &e.obj {
+                                HeapObj::Array { items, .. } => Ok(items[0]),
+                                _ => Err(()),
+                            })
+                            .and_then(Result::ok)
+                            .unwrap();
+                        assert!(s.get_str(got).is_some());
+                        s.release(got);
+                    } else {
+                        let nv = s.insert_in_shard(
+                            i % NUM_SHARDS,
+                            HeapObj::Str(format!("a{i}")),
+                            Vec::new(),
+                        );
+                        let old = s
+                            .with_entry_mut(arr_h, |e| match &mut e.obj {
+                                HeapObj::Array { items, .. } => {
+                                    let p = items[0];
+                                    items[0] = nv;
+                                    p
+                                }
+                                _ => 0,
+                            })
+                            .unwrap_or(0);
+                        s.release(old);
+                    }
+                }
+            }));
+        }
+
+        // 2 map reader/writer pairs
+        for tid in 0..2 {
+            let s = Arc::clone(&store);
+            let b = Arc::clone(&barrier);
+            let key = crate::MapKey::Int(7);
+            threads.push(std::thread::spawn(move || {
+                b.wait();
+                for i in 0..2_000 {
+                    if tid == 0 {
+                        let got = s
+                            .get_and_retain::<()>(map_h, true, |e| match &e.obj {
+                                HeapObj::Map { entries, index, .. } => index
+                                    .get(&key)
+                                    .and_then(|&pos| entries[pos].map(|p| p.1))
+                                    .ok_or(()),
+                                _ => Err(()),
+                            })
+                            .and_then(Result::ok)
+                            .unwrap();
+                        assert!(s.get_str(got).is_some());
+                        s.release(got);
+                    } else {
+                        let nv = s.insert_in_shard(
+                            i % NUM_SHARDS,
+                            HeapObj::Str(format!("m{i}")),
+                            Vec::new(),
+                        );
+                        s.map_set_inner(map_h, 7, nv, false, true);
+                    }
+                }
+            }));
+        }
+
+        // 1 thread creating real cross-shard unreachable cycles
+        {
+            let s = Arc::clone(&store);
+            let b = Arc::clone(&barrier);
+            threads.push(std::thread::spawn(move || {
+                b.wait();
+                for i in 0..500 {
+                    let a = s.insert_in_shard(
+                        i % NUM_SHARDS,
+                        HeapObj::Struct {
+                            struct_id: 0,
+                            fields: vec![0],
+                        },
+                        Vec::new(),
+                    );
+                    let c = s.insert_in_shard(
+                        (i + 5) % NUM_SHARDS,
+                        HeapObj::Struct {
+                            struct_id: 0,
+                            fields: vec![a],
+                        },
+                        Vec::new(),
+                    );
+                    s.retain(c);
+                    s.with_entry_mut(a, |e| {
+                        if let HeapObj::Struct { fields, .. } = &mut e.obj {
+                            fields[0] = c;
+                        }
+                    });
+                    s.release(c);
+                }
+            }));
+        }
+
+        // 1 collector thread calling collect_cycles() concurrently
+        {
+            let s = Arc::clone(&store);
+            let b = Arc::clone(&barrier);
+            let stop_c = Arc::clone(&stop);
+            threads.push(std::thread::spawn(move || {
+                b.wait();
+                while !stop_c.load(Ordering::Relaxed) {
+                    let _ = s.collect_cycles();
+                    std::thread::yield_now();
+                }
+            }));
+        }
+
+        for t in threads.drain(..7) {
+            t.join().unwrap();
+        }
+        stop.store(true, Ordering::Relaxed);
+        threads.pop().unwrap().join().unwrap();
+
+        store.release(st_h);
+        store.release(arr_h);
+        store.release(map_h);
+        let _ = store.collect_cycles();
+        assert_eq!(store.live_count(), 0);
     }
 }

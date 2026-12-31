@@ -3932,21 +3932,18 @@ pub extern "C" fn krell_rt_struct_init_field(h: i64, offset: i64, val: i64) {
     });
 }
 
-/// Read field at `offset` (retaining if `is_heap != 0`), then release `h`.
+/// Read field at `offset` (atomically retaining if `is_heap != 0`), then release `h`.
 #[no_mangle]
 pub extern "C" fn krell_rt_struct_get(h: i64, offset: i64, is_heap: i64) -> i64 {
+    let idx = offset.max(0) as usize;
     with_store(|s| {
         let val = s
-            .with_entry(h, |e| match &e.obj {
-                HeapObj::Struct { fields, .. } => {
-                    fields.get(offset.max(0) as usize).copied().unwrap_or(0)
-                }
-                _ => 0,
+            .get_and_retain::<()>(h, is_heap != 0, |e| match &e.obj {
+                HeapObj::Struct { fields, .. } => Ok(fields.get(idx).copied().unwrap_or(0)),
+                _ => Ok(0),
             })
+            .and_then(Result::ok)
             .unwrap_or(0);
-        if is_heap != 0 {
-            s.retain(val);
-        }
         s.release(h);
         val
     })
@@ -4107,7 +4104,7 @@ pub unsafe extern "C" fn krell_rt_array_remove_at(
     }
 }
 
-/// Bounds-checked array read. Retains element if `elem_is_heap != 0`, releases `h`.
+/// Bounds-checked array read. Atomically retains element if `elem_is_heap != 0`, releases `h`.
 ///
 /// # Safety
 /// `file_ptr` must point to `file_len` valid bytes if non-null.
@@ -4121,29 +4118,23 @@ pub unsafe extern "C" fn krell_rt_array_get(
     line: i64,
 ) -> i64 {
     let result = with_store(|s| {
-        let (len, val) = s
-            .with_entry(h, |e| match &e.obj {
+        let res = s
+            .get_and_retain(h, elem_is_heap != 0, |e| match &e.obj {
                 HeapObj::Array { items, .. } => {
                     let len = items.len() as i64;
                     if idx < 0 || idx >= len {
-                        (len, None)
+                        Err(len)
                     } else {
-                        (len, Some(items[idx as usize]))
+                        Ok(items[idx as usize])
                     }
                 }
-                _ => (0, None),
+                _ => Err(0),
             })
-            .unwrap_or((0, None));
-        match val {
-            Some(v) => {
-                if elem_is_heap != 0 {
-                    s.retain(v);
-                }
-                s.release(h);
-                Ok(v)
-            }
-            None => Err(len),
+            .unwrap_or(Err(0));
+        if res.is_ok() {
+            s.release(h);
         }
+        res
     });
     match result {
         Ok(v) => v,
@@ -4268,21 +4259,22 @@ pub unsafe extern "C" fn krell_rt_map_get(
         };
         let mk = s.make_map_key(key_kind, key);
         let found = s
-            .with_entry(h, |e| match &e.obj {
-                HeapObj::Map { entries, index, .. } => index
+            .get_and_retain::<()>(h, val_is_heap != 0, |e| match &e.obj {
+                HeapObj::Map { entries, index, .. } => match index
                     .get(&mk)
-                    .and_then(|&pos| entries.get(pos).and_then(|slot| slot.map(|pair| pair.1))),
-                _ => None,
+                    .and_then(|&pos| entries.get(pos).and_then(|slot| slot.map(|pair| pair.1)))
+                {
+                    Some(v) => Ok(v),
+                    None => Err(()),
+                },
+                _ => Err(()),
             })
-            .flatten();
+            .and_then(Result::ok);
         if key_is_heap != 0 {
             s.release(key);
         }
         match found {
             Some(val) => {
-                if val_is_heap != 0 {
-                    s.retain(val);
-                }
                 s.release(h);
                 if !err_out.is_null() {
                     unsafe { *err_out = 0 };
