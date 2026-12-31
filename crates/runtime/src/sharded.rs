@@ -15,8 +15,9 @@
 //!   (`0..NUM_SHARDS`), guaranteeing zero deadlocks and exact handling of
 //!   cross-shard reference cycles and `@limit(memory)` refunds.
 
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock};
+use std::time::Instant;
 
 use crate::{estimate_obj_bytes, Entry, HeapObj, SharedContract, Store, StructMeta, ValKind};
 
@@ -24,10 +25,106 @@ pub const NUM_SHARDS: usize = 16;
 const SHARD_SHIFT: usize = 4;
 const SHARD_MASK: usize = NUM_SHARDS - 1;
 
+pub const DEFAULT_GC_THRESHOLD: u64 = 4_096;
+pub const DEFAULT_GC_MAX_THRESHOLD: u64 = 1_048_576;
+const GC_ALLOC_BATCH: u64 = 64;
+
 static NEXT_THREAD_SHARD: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static THREAD_SHARD: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static TLS_CONTAINER_ALLOCS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static IN_GC_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct GcTelemetry {
+    pub enabled: bool,
+    pub runs: u64,
+    pub examined_total: u64,
+    pub freed_total: u64,
+    pub last_examined: u64,
+    pub last_freed: u64,
+    pub skipped_single_flight: u64,
+    pub threshold: u64,
+    pub allocs_since_gc: u64,
+    pub last_pause_ns: u64,
+}
+
+#[derive(Default)]
+struct GcScratch {
+    ext_refs: Vec<Vec<i64>>,
+    alive: Vec<Vec<bool>>,
+    live_coords: Vec<(usize, usize)>,
+    children: Vec<i64>,
+    stack: Vec<(usize, usize)>,
+}
+
+struct GcState {
+    enabled: AtomicBool,
+    in_progress: AtomicBool,
+    allocs_since_gc: AtomicU64,
+    threshold: AtomicU64,
+    min_threshold: AtomicU64,
+    max_threshold: AtomicU64,
+    runs: AtomicU64,
+    examined_total: AtomicU64,
+    freed_total: AtomicU64,
+    last_examined: AtomicU64,
+    last_freed: AtomicU64,
+    skipped_single_flight: AtomicU64,
+    last_pause_ns: AtomicU64,
+    scratch: Mutex<GcScratch>,
+}
+
+impl GcState {
+    fn from_env() -> Self {
+        let enabled = std::env::var("KRELL_AUTO_GC")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let min_threshold = std::env::var("KRELL_GC_THRESHOLD")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or(DEFAULT_GC_THRESHOLD);
+        let max_threshold = std::env::var("KRELL_GC_MAX_THRESHOLD")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|n| n.max(min_threshold))
+            .unwrap_or_else(|| DEFAULT_GC_MAX_THRESHOLD.max(min_threshold));
+        Self::new(enabled, min_threshold, max_threshold)
+    }
+
+    fn new(enabled: bool, min_threshold: u64, max_threshold: u64) -> Self {
+        let min_t = min_threshold.max(1);
+        let max_t = max_threshold.max(min_t);
+        Self {
+            enabled: AtomicBool::new(enabled),
+            in_progress: AtomicBool::new(false),
+            allocs_since_gc: AtomicU64::new(0),
+            threshold: AtomicU64::new(min_t),
+            min_threshold: AtomicU64::new(min_t),
+            max_threshold: AtomicU64::new(max_t),
+            runs: AtomicU64::new(0),
+            examined_total: AtomicU64::new(0),
+            freed_total: AtomicU64::new(0),
+            last_examined: AtomicU64::new(0),
+            last_freed: AtomicU64::new(0),
+            skipped_single_flight: AtomicU64::new(0),
+            last_pause_ns: AtomicU64::new(0),
+            scratch: Mutex::new(GcScratch::default()),
+        }
+    }
+}
+
+struct GcInProgressGuard<'a>(&'a AtomicBool);
+
+impl Drop for GcInProgressGuard<'_> {
+    fn drop(&mut self) {
+        IN_GC_THREAD.with(|c| c.set(false));
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 #[inline]
@@ -84,6 +181,7 @@ pub struct ShardedStore {
     shards: [Mutex<SlabShard>; NUM_SHARDS],
     struct_metas: RwLock<Vec<StructMeta>>,
     live_total: AtomicI64,
+    gc: GcState,
 }
 
 impl Default for ShardedStore {
@@ -98,6 +196,35 @@ impl ShardedStore {
             shards: std::array::from_fn(|_| Mutex::new(SlabShard::new())),
             struct_metas: RwLock::new(Vec::new()),
             live_total: AtomicI64::new(0),
+            gc: GcState::from_env(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn configure_auto_gc(&self, enabled: bool, min_threshold: u64, max_threshold: u64) {
+        let min_t = min_threshold.max(1);
+        let max_t = max_threshold.max(min_t);
+        self.gc.min_threshold.store(min_t, Ordering::Relaxed);
+        self.gc.max_threshold.store(max_t, Ordering::Relaxed);
+        self.gc.threshold.store(min_t, Ordering::Relaxed);
+        self.gc.allocs_since_gc.store(0, Ordering::Relaxed);
+        TLS_CONTAINER_ALLOCS.with(|c| c.set(0));
+        self.gc.enabled.store(enabled, Ordering::Release);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn gc_telemetry(&self) -> GcTelemetry {
+        GcTelemetry {
+            enabled: self.gc.enabled.load(Ordering::Relaxed),
+            runs: self.gc.runs.load(Ordering::Relaxed),
+            examined_total: self.gc.examined_total.load(Ordering::Relaxed),
+            freed_total: self.gc.freed_total.load(Ordering::Relaxed),
+            last_examined: self.gc.last_examined.load(Ordering::Relaxed),
+            last_freed: self.gc.last_freed.load(Ordering::Relaxed),
+            skipped_single_flight: self.gc.skipped_single_flight.load(Ordering::Relaxed),
+            threshold: self.gc.threshold.load(Ordering::Relaxed),
+            allocs_since_gc: self.gc.allocs_since_gc.load(Ordering::Relaxed),
+            last_pause_ns: self.gc.last_pause_ns.load(Ordering::Relaxed),
         }
     }
 
@@ -338,6 +465,10 @@ impl ShardedStore {
         active_contracts: Vec<SharedContract>,
     ) -> i64 {
         let sidx = shard_idx & SHARD_MASK;
+        let is_container = matches!(
+            obj,
+            HeapObj::Array { .. } | HeapObj::Struct { .. } | HeapObj::Map { .. }
+        );
         let tracked_bytes = if active_contracts.is_empty() {
             0
         } else {
@@ -354,18 +485,84 @@ impl ShardedStore {
             tracked_bytes,
             alloc_contracts: active_contracts,
         };
-        let mut shard = self.lock_shard(sidx);
-        shard.live += 1;
-        self.live_total.fetch_add(1, Ordering::Relaxed);
-        if let Some(local_idx) = shard.free.pop() {
-            if let Some(slot) = shard.objects.get_mut(local_idx) {
-                *slot = Some(entry);
-                return encode_handle(sidx, local_idx);
+        let handle = {
+            let mut shard = self.lock_shard(sidx);
+            shard.live += 1;
+            self.live_total.fetch_add(1, Ordering::Relaxed);
+            if let Some(local_idx) = shard.free.pop() {
+                if let Some(slot) = shard.objects.get_mut(local_idx) {
+                    *slot = Some(entry);
+                    encode_handle(sidx, local_idx)
+                } else {
+                    let local_idx = shard.objects.len();
+                    shard.objects.push(Some(entry));
+                    encode_handle(sidx, local_idx)
+                }
+            } else {
+                let local_idx = shard.objects.len();
+                shard.objects.push(Some(entry));
+                encode_handle(sidx, local_idx)
             }
+        };
+        // Shard lock is now released. Newly allocated `handle` has `refs = 1`
+        // and zero incoming container edges, so `ext_refs(handle) >= 1` holds.
+        if is_container && self.gc.enabled.load(Ordering::Relaxed) {
+            self.record_container_alloc();
         }
-        let local_idx = shard.objects.len();
-        shard.objects.push(Some(entry));
-        encode_handle(sidx, local_idx)
+        handle
+    }
+
+    #[inline]
+    fn record_container_alloc(&self) {
+        let threshold = self.gc.threshold.load(Ordering::Relaxed).max(1);
+        let batch = if threshold <= 256 {
+            1
+        } else {
+            GC_ALLOC_BATCH.min((threshold / 4).max(1))
+        };
+        let pending = TLS_CONTAINER_ALLOCS.with(|cell| {
+            let next = cell.get().saturating_add(1);
+            if next >= batch {
+                cell.set(0);
+                next
+            } else {
+                cell.set(next);
+                0
+            }
+        });
+        if pending == 0 {
+            return;
+        }
+        let total = self
+            .gc
+            .allocs_since_gc
+            .fetch_add(pending, Ordering::Relaxed)
+            .saturating_add(pending);
+        if total >= threshold {
+            self.try_auto_collect();
+        }
+    }
+
+    /// Non-blocking single-flight automatic cycle collection trigger.
+    /// Must never be called while holding any shard mutex.
+    fn try_auto_collect(&self) {
+        if IN_GC_THREAD.with(|c| c.get()) {
+            return;
+        }
+        if self
+            .gc
+            .in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            self.gc
+                .skipped_single_flight
+                .fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        IN_GC_THREAD.with(|c| c.set(true));
+        let _guard = GcInProgressGuard(&self.gc.in_progress);
+        let _ = self.collect_cycles_inner();
     }
 
     #[inline]
@@ -885,39 +1082,81 @@ impl ShardedStore {
     }
 
     /// Reclaim unreachable reference cycles across ALL 16 shards (including
-    /// cross-shard cycles). Acquires shard locks in strict ascending order
-    /// (`0..NUM_SHARDS`) so concurrent cycle collection is deadlock-free.
+    /// cross-shard cycles). Acquires `in_progress` (waiting if an automatic
+    /// scan is currently active), then locks all 16 shards in strict ascending
+    /// order (`0..NUM_SHARDS`) so concurrent cycle collection is deadlock-free.
     pub fn collect_cycles(&self) -> i64 {
+        if IN_GC_THREAD.with(|c| c.get()) {
+            return 0;
+        }
+        while self
+            .gc
+            .in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            std::thread::yield_now();
+        }
+        IN_GC_THREAD.with(|c| c.set(true));
+        let _guard = GcInProgressGuard(&self.gc.in_progress);
+        self.collect_cycles_inner()
+    }
+
+    fn collect_cycles_inner(&self) -> i64 {
+        let start = Instant::now();
+        // Reset counter up front so allocations completed while/after this scan
+        // count cleanly toward the next threshold.
+        self.gc.allocs_since_gc.store(0, Ordering::Relaxed);
+
+        // Lock order: scratch -> shards[0..NUM_SHARDS] -> struct_metas.
+        let mut scratch = self.gc.scratch.lock().unwrap_or_else(|e| e.into_inner());
         let mut guards: Vec<MutexGuard<'_, SlabShard>> = Vec::with_capacity(NUM_SHARDS);
         for s in &self.shards {
             guards.push(s.lock().unwrap_or_else(|e| e.into_inner()));
         }
         let metas = self.struct_metas.read().unwrap_or_else(|e| e.into_inner());
 
-        // 1. Copy refcounts into per-shard `ext_refs`.
-        let mut ext_refs: Vec<Vec<i64>> = Vec::with_capacity(NUM_SHARDS);
-        let mut live_coords: Vec<(usize, usize)> = Vec::new();
+        // 1. Copy refcounts into reusable per-shard `ext_refs`.
+        let GcScratch {
+            ext_refs,
+            alive,
+            live_coords,
+            children,
+            stack,
+        } = &mut *scratch;
+        ext_refs.resize_with(NUM_SHARDS, Vec::new);
+        alive.resize_with(NUM_SHARDS, Vec::new);
+        live_coords.clear();
         for (sidx, g) in guards.iter().enumerate() {
-            let mut er = vec![0i64; g.objects.len()];
+            let slen = g.objects.len();
+            let er = &mut ext_refs[sidx];
+            er.clear();
+            er.resize(slen, 0);
+            let al = &mut alive[sidx];
+            al.clear();
+            al.resize(slen, false);
             for (lidx, slot) in g.objects.iter().enumerate().skip(1) {
                 if let Some(entry) = slot {
                     er[lidx] = entry.refs;
                     live_coords.push((sidx, lidx));
                 }
             }
-            ext_refs.push(er);
         }
-        if live_coords.is_empty() {
+        let examined = live_coords.len() as u64;
+        if examined == 0 {
+            drop(metas);
+            drop(guards);
+            drop(scratch);
+            self.record_gc_cycle(0, 0, start.elapsed().as_nanos() as u64);
             return 0;
         }
 
         // 2. Subtract all internal edges (including cross-shard edges).
-        let mut children = Vec::new();
-        for &(sidx, lidx) in &live_coords {
+        for &(sidx, lidx) in live_coords.iter() {
             if let Some(Some(entry)) = guards[sidx].objects.get(lidx) {
                 children.clear();
-                Self::push_children_ref(&metas, &entry.obj, &mut children);
-                for &c in &children {
+                Self::push_children_ref(&metas, &entry.obj, children);
+                for &c in children.iter() {
                     if let Some((cs, cl)) = decode_handle(c) {
                         if let Some(rc) = ext_refs[cs].get_mut(cl) {
                             *rc -= 1;
@@ -928,12 +1167,8 @@ impl ShardedStore {
         }
 
         // 3. Seed work stack with externally rooted objects (`ext_refs > 0`).
-        let mut alive: Vec<Vec<bool>> = guards
-            .iter()
-            .map(|g| vec![false; g.objects.len()])
-            .collect();
-        let mut stack: Vec<(usize, usize)> = Vec::new();
-        for &(sidx, lidx) in &live_coords {
+        stack.clear();
+        for &(sidx, lidx) in live_coords.iter() {
             if ext_refs[sidx][lidx] > 0 {
                 alive[sidx][lidx] = true;
                 stack.push((sidx, lidx));
@@ -944,8 +1179,8 @@ impl ShardedStore {
         while let Some((sidx, lidx)) = stack.pop() {
             if let Some(Some(entry)) = guards[sidx].objects.get(lidx) {
                 children.clear();
-                Self::push_children_ref(&metas, &entry.obj, &mut children);
-                for &c in &children {
+                Self::push_children_ref(&metas, &entry.obj, children);
+                for &c in children.iter() {
                     if let Some((cs, cl)) = decode_handle(c) {
                         if cl > 0
                             && cl < guards[cs].objects.len()
@@ -962,7 +1197,7 @@ impl ShardedStore {
 
         // 5. Free every unmarked object and refund `@limit(memory)` bytes exactly once.
         let mut freed = 0i64;
-        for &(sidx, lidx) in &live_coords {
+        for &(sidx, lidx) in live_coords.iter() {
             if !alive[sidx][lidx] {
                 if let Some(entry) = guards[sidx].objects[lidx].take() {
                     guards[sidx].live -= 1;
@@ -975,7 +1210,45 @@ impl ShardedStore {
         if freed > 0 {
             self.live_total.fetch_sub(freed, Ordering::Relaxed);
         }
+        drop(metas);
+        drop(guards);
+        drop(scratch);
+
+        self.record_gc_cycle(examined, freed as u64, start.elapsed().as_nanos() as u64);
         freed
+    }
+
+    fn record_gc_cycle(&self, examined: u64, freed: u64, pause_ns: u64) {
+        self.gc.runs.fetch_add(1, Ordering::Relaxed);
+        self.gc
+            .examined_total
+            .fetch_add(examined, Ordering::Relaxed);
+        self.gc.freed_total.fetch_add(freed, Ordering::Relaxed);
+        self.gc.last_examined.store(examined, Ordering::Relaxed);
+        self.gc.last_freed.store(freed, Ordering::Relaxed);
+        self.gc.last_pause_ns.store(pause_ns, Ordering::Relaxed);
+
+        let cur_live = self.live_total.load(Ordering::Relaxed).max(0) as u64;
+        let min_t = self.gc.min_threshold.load(Ordering::Relaxed).max(1);
+        let max_t = self.gc.max_threshold.load(Ordering::Relaxed).max(min_t);
+        let prev_t = self.gc.threshold.load(Ordering::Relaxed).max(min_t);
+
+        let next_t = if examined == 0 {
+            min_t
+        } else if freed.saturating_mul(4) >= examined {
+            // Productive (>= 25% reclaimed): keep responsive.
+            (cur_live / 2).clamp(min_t, max_t)
+        } else if freed == 0 || freed.saturating_mul(20) < examined {
+            // Unproductive (< 5% reclaimed): exponential backoff bounded by max_t.
+            prev_t.saturating_mul(2).clamp(min_t, max_t)
+        } else if cur_live < prev_t / 2 {
+            // Heap shrank significantly: decay toward min_t.
+            (prev_t / 2).clamp(min_t, max_t)
+        } else {
+            // Moderate reclaim (5%..25%): gentle 1.25x growth.
+            prev_t.saturating_add(prev_t / 4).clamp(min_t, max_t)
+        };
+        self.gc.threshold.store(next_t, Ordering::Relaxed);
     }
 }
 
@@ -1484,5 +1757,274 @@ mod tests {
         store.release(map_h);
         let _ = store.collect_cycles();
         assert_eq!(store.live_count(), 0);
+    }
+
+    #[test]
+    fn auto_gc_reclaims_struct_array_map_and_cross_shard_cycles() {
+        let store = ShardedStore::new();
+        store.register_struct(0, "Node".to_string(), 1);
+        store.register_struct_field(0, 0, "next".to_string(), ValKind::Heap);
+        store.configure_auto_gc(true, 16, 1024);
+
+        // 1. Struct self-cycles across shards
+        for i in 0..40usize {
+            let a = store.insert_in_shard(
+                i % NUM_SHARDS,
+                HeapObj::Struct {
+                    struct_id: 0,
+                    fields: vec![0],
+                },
+                Vec::new(),
+            );
+            let b = store.insert_in_shard(
+                (i + 7) % NUM_SHARDS,
+                HeapObj::Struct {
+                    struct_id: 0,
+                    fields: vec![a],
+                },
+                Vec::new(),
+            );
+            store.retain(b);
+            store.with_entry_mut(a, |e| {
+                if let HeapObj::Struct { fields, .. } = &mut e.obj {
+                    fields[0] = b;
+                }
+            });
+            store.release(b);
+        }
+
+        // 2. Array self-cycles
+        for i in 0..20usize {
+            let arr = store.insert_in_shard(
+                i % NUM_SHARDS,
+                HeapObj::Array {
+                    elem_kind: ValKind::Heap,
+                    items: Vec::new(),
+                },
+                Vec::new(),
+            );
+            store.retain(arr);
+            store.with_entry_mut(arr, |e| {
+                if let HeapObj::Array { items, .. } = &mut e.obj {
+                    items.push(arr);
+                }
+            });
+            store.release(arr);
+        }
+
+        // 3. Map self-cycles
+        for i in 0..20usize {
+            let m = store.insert_in_shard(
+                i % NUM_SHARDS,
+                HeapObj::Map {
+                    key_kind: ValKind::Int,
+                    val_kind: ValKind::Heap,
+                    entries: Vec::new(),
+                    index: std::collections::HashMap::new(),
+                    live: 0,
+                },
+                Vec::new(),
+            );
+            store.retain(m);
+            store.map_set_inner(m, 1, m, false, true);
+            store.release(m);
+        }
+
+        let tel = store.gc_telemetry();
+        assert!(tel.runs > 0, "expected auto GC to run, tel={tel:?}");
+        assert!(
+            tel.freed_total > 0,
+            "expected auto GC to reclaim cycles, tel={tel:?}"
+        );
+        // Any remaining cycle created after the last threshold trigger is freed by manual collect.
+        let _ = store.collect_cycles();
+        assert_eq!(store.live_count(), 0);
+    }
+
+    #[test]
+    fn auto_gc_disabled_preserves_manual_only_behavior() {
+        let store = ShardedStore::new();
+        store.register_struct(0, "Node".to_string(), 1);
+        store.register_struct_field(0, 0, "next".to_string(), ValKind::Heap);
+        store.configure_auto_gc(false, 8, 64);
+
+        for _ in 0..50 {
+            let n = store.insert_in_shard(
+                0,
+                HeapObj::Struct {
+                    struct_id: 0,
+                    fields: vec![0],
+                },
+                Vec::new(),
+            );
+            store.retain(n);
+            store.with_entry_mut(n, |e| {
+                if let HeapObj::Struct { fields, .. } = &mut e.obj {
+                    fields[0] = n;
+                }
+            });
+            store.release(n);
+        }
+        assert_eq!(store.gc_telemetry().runs, 0);
+        assert_eq!(store.live_count(), 50);
+        assert_eq!(store.collect_cycles(), 50);
+        assert_eq!(store.live_count(), 0);
+    }
+
+    #[test]
+    fn auto_gc_ignores_pure_string_and_json_allocations() {
+        let store = ShardedStore::new();
+        store.configure_auto_gc(true, 8, 64);
+
+        for i in 0..200 {
+            let s =
+                store.insert_in_shard(i % NUM_SHARDS, HeapObj::Str(format!("str-{i}")), Vec::new());
+            let j = store.insert_in_shard(
+                i % NUM_SHARDS,
+                HeapObj::Json(serde_json::json!({ "i": i })),
+                Vec::new(),
+            );
+            store.release(s);
+            store.release(j);
+        }
+        let tel = store.gc_telemetry();
+        assert_eq!(
+            tel.runs, 0,
+            "strings/json must not trigger cycle GC: {tel:?}"
+        );
+        assert_eq!(tel.allocs_since_gc, 0);
+        assert_eq!(store.live_count(), 0);
+    }
+
+    #[test]
+    fn auto_gc_adaptive_threshold_backoff_and_reachable_preservation() {
+        let store = ShardedStore::new();
+        store.register_struct(0, "Node".to_string(), 1);
+        store.register_struct_field(0, 0, "next".to_string(), ValKind::Heap);
+        store.configure_auto_gc(true, 8, 64);
+
+        // Keep 32 live rooted objects so scans are unproductive (freed = 0).
+        let mut roots = Vec::new();
+        for i in 0..32usize {
+            let h = store.insert_in_shard(
+                i % NUM_SHARDS,
+                HeapObj::Struct {
+                    struct_id: 0,
+                    fields: vec![0],
+                },
+                Vec::new(),
+            );
+            roots.push(h);
+        }
+
+        let tel_after = store.gc_telemetry();
+        assert!(tel_after.runs >= 1, "expected at least one scan");
+        assert!(
+            tel_after.threshold > 8,
+            "expected backoff to increase threshold: {tel_after:?}"
+        );
+        assert!(tel_after.threshold <= 64, "threshold exceeded max");
+        assert_eq!(store.live_count(), 32, "no reachable object may be freed");
+
+        // Release all roots and trigger empty scan -> threshold decays back to min_threshold.
+        for r in roots {
+            store.release(r);
+        }
+        assert_eq!(store.collect_cycles(), 0);
+        assert_eq!(store.gc_telemetry().threshold, 8);
+        assert_eq!(store.live_count(), 0);
+    }
+
+    #[test]
+    fn auto_gc_single_flight_prevents_concurrent_redundant_scans() {
+        let store = Arc::new(ShardedStore::new());
+        store.configure_auto_gc(true, 8, 128);
+
+        // Simulate an active collection in progress on another thread.
+        store.gc.in_progress.store(true, Ordering::Release);
+        store.try_auto_collect();
+        let tel = store.gc_telemetry();
+        assert_eq!(tel.runs, 0);
+        assert_eq!(tel.skipped_single_flight, 1);
+
+        // Reset and confirm guard clears properly and collection works again.
+        store.gc.in_progress.store(false, Ordering::Release);
+        let _ = store.collect_cycles();
+        assert!(!store.gc.in_progress.load(Ordering::Acquire));
+        assert_eq!(store.gc_telemetry().runs, 1);
+    }
+
+    #[test]
+    fn auto_gc_benchmark_and_multithreaded_cycles() {
+        use std::sync::Barrier;
+
+        let threads = 4usize;
+        let iters = 2_000usize;
+
+        for enabled in [false, true] {
+            let store = Arc::new(ShardedStore::new());
+            store.register_struct(0, "Node".to_string(), 1);
+            store.register_struct_field(0, 0, "next".to_string(), ValKind::Heap);
+            store.configure_auto_gc(enabled, 1024, 65_536);
+
+            let barrier = Arc::new(Barrier::new(threads));
+            let t0 = Instant::now();
+            let mut handles = Vec::new();
+            for tid in 0..threads {
+                let s = Arc::clone(&store);
+                let b = Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    b.wait();
+                    for i in 0..iters {
+                        let a = s.insert_in_shard(
+                            (tid + i) % NUM_SHARDS,
+                            HeapObj::Struct {
+                                struct_id: 0,
+                                fields: vec![0],
+                            },
+                            Vec::new(),
+                        );
+                        let c = s.insert_in_shard(
+                            (tid + i + 5) % NUM_SHARDS,
+                            HeapObj::Struct {
+                                struct_id: 0,
+                                fields: vec![a],
+                            },
+                            Vec::new(),
+                        );
+                        s.retain(c);
+                        s.with_entry_mut(a, |e| {
+                            if let HeapObj::Struct { fields, .. } = &mut e.obj {
+                                fields[0] = c;
+                            }
+                        });
+                        s.release(c);
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let live_before_manual = store.live_count();
+            let tel = store.gc_telemetry();
+            let remaining = store.collect_cycles();
+            assert_eq!(store.live_count(), 0);
+            println!(
+                "AutoGC={enabled}: elapsed={elapsed_ms:.2}ms live_before_final={live_before_manual} runs={} freed_auto={} skipped={} last_pause_us={:.1} threshold={} remaining_freed={remaining}",
+                tel.runs,
+                tel.freed_total,
+                tel.skipped_single_flight,
+                tel.last_pause_ns as f64 / 1000.0,
+                tel.threshold
+            );
+            if !enabled {
+                assert_eq!(tel.runs, 0);
+                assert_eq!(live_before_manual, (threads * iters * 2) as i64);
+            } else {
+                assert!(tel.runs > 0);
+                assert!(live_before_manual < (threads * iters * 2) as i64);
+            }
+        }
     }
 }
