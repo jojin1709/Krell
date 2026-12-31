@@ -501,6 +501,35 @@ fun main() {
 go</code></pre>
         </div>
 
+        <p class="lesson-intro" style="margin-top: 1.25rem;"><strong>Generic enum payloads (v0.13.0+):</strong> Enums can carry typed values (including nested structs) with <code>Option[T]</code> and <code>Result[T, E]</code>.</p>
+        <div class="lesson-code-card">
+          <div class="lesson-code-bar">
+            <span>Generic enum payloads</span>
+          </div>
+          <pre><code>struct Box[T] { value: T }
+enum Option[T] { Some(T), None }
+enum Result[T, E] { Ok(T), Err(E) }
+
+fun main() {
+    let wrapped: Option[Box[string]] = Option[Box[string]].Some(Box[string] { value: "nested" })
+    let res: Result[int, string] = Result[int, string].Ok(42)
+
+    match wrapped {
+        Option[Box[string]].Some(b) =&gt; say(b.value)
+        Option[Box[string]].None =&gt; say("empty")
+    }
+    match res {
+        Result[int, string].Ok(n) =&gt; say(n)
+        Result[int, string].Err(e) =&gt; say(e)
+    }
+}</code></pre>
+        </div>
+        <div class="lesson-output">
+          <span class="output-label">Expected output</span>
+          <pre><code>nested
+42</code></pre>
+        </div>
+
         <div class="lesson-exercise">
           <h3>Try it</h3>
           <p>Define <code>enum Day</code> with <code>Mon</code>, <code>Fri</code>, and <code>Sun</code>. Write <code>mood(d: Day) -&gt; string</code> returning <code>"start"</code>, <code>"almost"</code>, or <code>"rest"</code>, and print the moods for Friday and Sunday.</p>
