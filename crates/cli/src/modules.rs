@@ -48,8 +48,10 @@ const BUILTINS: &[&str] = &[
 struct LoadedMod {
     id: usize,
     struct_names: HashSet<String>,
+    enum_names: HashSet<String>,
     func_names: HashSet<String>,
     pub_structs: HashSet<String>,
+    pub_enums: HashSet<String>,
     pub_funcs: HashSet<String>,
     uses_pub: bool,
     structs: Vec<StructDef>,
@@ -110,10 +112,10 @@ impl Loader {
         let alias_map = self.load_imports(entry_p, &ast)?;
         self.stack.pop();
 
-        // Entry file keeps its own top-level struct/fun names; only alias references are rewritten.
+        // Entry file keeps its own top-level struct/enum/fun names; only alias references are rewritten.
         let empty_set = HashSet::new();
         self.rewrite_program_refs(
-            entry_path, &mut ast, None, &empty_set, &empty_set, &alias_map,
+            entry_path, &mut ast, None, &empty_set, &empty_set, &empty_set, &alias_map,
         )?;
 
         let mut merged_structs = Vec::new();
@@ -278,6 +280,7 @@ impl Loader {
         self.next_id += 1;
 
         let local_structs: HashSet<String> = ast.structs.iter().map(|s| s.name.clone()).collect();
+        let local_enums: HashSet<String> = ast.enums.iter().map(|e| e.name.clone()).collect();
         let local_funcs: HashSet<String> = ast
             .functions
             .iter()
@@ -290,13 +293,19 @@ impl Loader {
             .filter(|s| s.is_pub)
             .map(|s| s.name.clone())
             .collect();
+        let pub_enums: HashSet<String> = ast
+            .enums
+            .iter()
+            .filter(|e| e.is_pub)
+            .map(|e| e.name.clone())
+            .collect();
         let pub_funcs: HashSet<String> = ast
             .functions
             .iter()
             .filter(|f| f.name != "main" && f.is_pub)
             .map(|f| f.name.clone())
             .collect();
-        let uses_pub = !pub_structs.is_empty() || !pub_funcs.is_empty();
+        let uses_pub = !pub_structs.is_empty() || !pub_enums.is_empty() || !pub_funcs.is_empty();
 
         // Drop `main()` from imported modules so only entry file's `main()` runs.
         ast.functions.retain(|f| f.name != "main");
@@ -304,6 +313,9 @@ impl Loader {
         // Mangle definitions.
         for sd in &mut ast.structs {
             sd.name = mangle(mod_id, &sd.name);
+        }
+        for ed in &mut ast.enums {
+            ed.name = mangle(mod_id, &ed.name);
         }
         for f in &mut ast.functions {
             f.name = mangle(mod_id, &f.name);
@@ -315,6 +327,7 @@ impl Loader {
             &mut ast,
             Some(mod_id),
             &local_structs,
+            &local_enums,
             &local_funcs,
             &sub_aliases,
         )?;
@@ -322,8 +335,10 @@ impl Loader {
         self.mods.push(LoadedMod {
             id: mod_id,
             struct_names: local_structs,
+            enum_names: local_enums,
             func_names: local_funcs,
             pub_structs,
+            pub_enums,
             pub_funcs,
             uses_pub,
             structs: ast.structs,
@@ -339,6 +354,134 @@ impl Loader {
         self.mods.iter().find(|m| m.id == id)
     }
 
+    fn resolve_alias_type(
+        &self,
+        file: &str,
+        span: parser::Span,
+        alias: &str,
+        member: &str,
+        aliases: &HashMap<String, usize>,
+    ) -> Result<String, Diag> {
+        let Some(&target_id) = aliases.get(alias) else {
+            return Err(Diag {
+                file: file.to_string(),
+                line: span.line,
+                col: span.col,
+                message: format!("unknown module '{}'", alias),
+                help: format!("Import it first with `import \"{}.krl\"`.", alias),
+            });
+        };
+        let Some(tmod) = self.find_mod(target_id) else {
+            return Err(Diag {
+                file: file.to_string(),
+                line: span.line,
+                col: span.col,
+                message: format!("internal error: missing module '{}'", alias),
+                help: "Please report this compiler bug.".to_string(),
+            });
+        };
+        let is_struct = tmod.struct_names.contains(member);
+        let is_enum = tmod.enum_names.contains(member);
+        if !is_struct && !is_enum {
+            return Err(Diag {
+                file: file.to_string(),
+                line: span.line,
+                col: span.col,
+                message: format!("module '{}' has no type '{}'", alias, member),
+                help: "Check the struct or enum name in the imported file.".to_string(),
+            });
+        }
+        if tmod.uses_pub {
+            let is_pub = (is_struct && tmod.pub_structs.contains(member))
+                || (is_enum && tmod.pub_enums.contains(member));
+            if !is_pub {
+                let kind = if is_enum { "enum" } else { "struct" };
+                return Err(Diag {
+                    file: file.to_string(),
+                    line: span.line,
+                    col: span.col,
+                    message: format!("{kind} '{}' in module '{}' is private", member, alias),
+                    help: format!("Mark it with `pub {kind} {}` to export it.", member),
+                });
+            }
+        }
+        Ok(mangle(target_id, member))
+    }
+
+    fn rewrite_mangled_args(
+        &self,
+        args: &str,
+        self_mod: Option<usize>,
+        local_structs: &HashSet<String>,
+        local_enums: &HashSet<String>,
+        aliases: &HashMap<String, usize>,
+    ) -> String {
+        let mut out = args.to_string();
+        // Rewrite alias_Member tokens (from mangle_type_name_arg(TypeName::Qualified(alias, member))).
+        for (alias, &tid) in aliases {
+            if let Some(tmod) = self.find_mod(tid) {
+                let mut members: Vec<&String> = tmod
+                    .struct_names
+                    .iter()
+                    .chain(tmod.enum_names.iter())
+                    .collect();
+                members.sort_by_key(|a| std::cmp::Reverse(a.len()));
+                for member in members {
+                    let needle = format!("{alias}_{member}");
+                    let replacement = mangle(tid, member);
+                    out = replace_type_token(&out, &needle, &replacement);
+                }
+            }
+        }
+        // Rewrite local struct/enum tokens inside the current module.
+        if let Some(mid) = self_mod {
+            let mut locals: Vec<&String> = local_structs.iter().chain(local_enums.iter()).collect();
+            locals.sort_by_key(|a| std::cmp::Reverse(a.len()));
+            for name in locals {
+                let replacement = mangle(mid, name);
+                out = replace_type_token(&out, name, &replacement);
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rewrite_mangled_type_ref(
+        &self,
+        file: &str,
+        span: parser::Span,
+        name: &mut String,
+        self_mod: Option<usize>,
+        local_structs: &HashSet<String>,
+        local_enums: &HashSet<String>,
+        aliases: &HashMap<String, usize>,
+    ) -> Result<(), Diag> {
+        let (head, args_opt) = match name.split_once("__") {
+            Some((h, a)) => (h.to_string(), Some(a.to_string())),
+            None => (name.clone(), None),
+        };
+        let new_head = if let Some((alias, member)) = head.split_once('.') {
+            self.resolve_alias_type(file, span, alias, member, aliases)?
+        } else if let Some(mid) = self_mod {
+            if local_structs.contains(head.as_str()) || local_enums.contains(head.as_str()) {
+                mangle(mid, &head)
+            } else {
+                head
+            }
+        } else {
+            head
+        };
+        if let Some(args) = args_opt {
+            let new_args =
+                self.rewrite_mangled_args(&args, self_mod, local_structs, local_enums, aliases);
+            *name = format!("{new_head}__{new_args}");
+        } else {
+            *name = new_head;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn rewrite_type(
         &self,
         file: &str,
@@ -346,67 +489,56 @@ impl Loader {
         ty: &mut TypeName,
         self_mod: Option<usize>,
         local_structs: &HashSet<String>,
+        local_enums: &HashSet<String>,
         aliases: &HashMap<String, usize>,
     ) -> Result<(), Diag> {
         match ty {
             TypeName::Named(name) => {
                 if let Some(mid) = self_mod {
-                    if local_structs.contains(name.as_str()) {
+                    if local_structs.contains(name.as_str()) || local_enums.contains(name.as_str())
+                    {
                         *name = mangle(mid, name);
                     }
                 }
                 Ok(())
             }
             TypeName::Qualified(alias, member) => {
-                let Some(&target_id) = aliases.get(alias.as_str()) else {
-                    return Err(Diag {
-                        file: file.to_string(),
-                        line: span.line,
-                        col: span.col,
-                        message: format!("unknown module '{}'", alias),
-                        help: format!("Import it first with `import \"{}.krl\"`.", alias),
-                    });
-                };
-                let Some(tmod) = self.find_mod(target_id) else {
-                    return Err(Diag {
-                        file: file.to_string(),
-                        line: span.line,
-                        col: span.col,
-                        message: format!("internal error: missing module '{}'", alias),
-                        help: "Please report this compiler bug.".to_string(),
-                    });
-                };
-                if !tmod.struct_names.contains(member.as_str()) {
-                    return Err(Diag {
-                        file: file.to_string(),
-                        line: span.line,
-                        col: span.col,
-                        message: format!("module '{}' has no struct '{}'", alias, member),
-                        help: "Check the struct name in the imported file.".to_string(),
-                    });
-                }
-                if tmod.uses_pub && !tmod.pub_structs.contains(member.as_str()) {
-                    return Err(Diag {
-                        file: file.to_string(),
-                        line: span.line,
-                        col: span.col,
-                        message: format!("struct '{}' in module '{}' is private", member, alias),
-                        help: format!("Mark it with `pub struct {}` to export it.", member),
-                    });
-                }
-                *ty = TypeName::Named(mangle(target_id, member));
+                let mangled = self.resolve_alias_type(file, span, alias, member, aliases)?;
+                *ty = TypeName::Named(mangled);
                 Ok(())
             }
-            TypeName::Array(inner) => {
-                self.rewrite_type(file, span, inner, self_mod, local_structs, aliases)
-            }
+            TypeName::Array(inner) => self.rewrite_type(
+                file,
+                span,
+                inner,
+                self_mod,
+                local_structs,
+                local_enums,
+                aliases,
+            ),
             TypeName::Map(k, v) => {
-                self.rewrite_type(file, span, k, self_mod, local_structs, aliases)?;
-                self.rewrite_type(file, span, v, self_mod, local_structs, aliases)
+                self.rewrite_type(file, span, k, self_mod, local_structs, local_enums, aliases)?;
+                self.rewrite_type(file, span, v, self_mod, local_structs, local_enums, aliases)
             }
-            TypeName::Generic(_, args) => {
+            TypeName::Generic(name, args) => {
                 for a in args {
-                    self.rewrite_type(file, span, a, self_mod, local_structs, aliases)?;
+                    self.rewrite_type(
+                        file,
+                        span,
+                        a,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        aliases,
+                    )?;
+                }
+                if let Some((alias, member)) = name.split_once('.') {
+                    *name = self.resolve_alias_type(file, span, alias, member, aliases)?;
+                } else if let Some(mid) = self_mod {
+                    if local_structs.contains(name.as_str()) || local_enums.contains(name.as_str())
+                    {
+                        *name = mangle(mid, name);
+                    }
                 }
                 Ok(())
             }
@@ -414,12 +546,14 @@ impl Loader {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rewrite_program_refs(
         &self,
         file: &str,
         ast: &mut Program,
         self_mod: Option<usize>,
         local_structs: &HashSet<String>,
+        local_enums: &HashSet<String>,
         local_funcs: &HashSet<String>,
         aliases: &HashMap<String, usize>,
     ) -> Result<(), Diag> {
@@ -431,69 +565,181 @@ impl Loader {
                     &mut field.ty,
                     self_mod,
                     local_structs,
+                    local_enums,
                     aliases,
                 )?;
             }
         }
+        for ed in &mut ast.enums {
+            for v in &mut ed.variants {
+                if let Some(payload) = &mut v.payload {
+                    self.rewrite_type(
+                        file,
+                        v.span,
+                        payload,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        aliases,
+                    )?;
+                }
+            }
+        }
         for f in &mut ast.functions {
             for (_, ty, sp) in &mut f.params {
-                self.rewrite_type(file, *sp, ty, self_mod, local_structs, aliases)?;
+                self.rewrite_type(file, *sp, ty, self_mod, local_structs, local_enums, aliases)?;
             }
             if let Some(rt) = &mut f.ret {
-                self.rewrite_type(file, f.name_span, rt, self_mod, local_structs, aliases)?;
+                self.rewrite_type(
+                    file,
+                    f.name_span,
+                    rt,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    aliases,
+                )?;
             }
             for stmt in &mut f.body {
-                self.rewrite_stmt(file, stmt, self_mod, local_structs, local_funcs, aliases)?;
+                self.rewrite_stmt(
+                    file,
+                    stmt,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )?;
             }
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rewrite_stmt(
         &self,
         file: &str,
         s: &mut Stmt,
         self_mod: Option<usize>,
         local_structs: &HashSet<String>,
+        local_enums: &HashSet<String>,
         local_funcs: &HashSet<String>,
         aliases: &HashMap<String, usize>,
     ) -> Result<(), Diag> {
         match &mut s.kind {
             StmtKind::Let { ty, expr, .. } | StmtKind::VarDecl { ty, expr, .. } => {
                 if let Some(t) = ty {
-                    self.rewrite_type(file, s.span, t, self_mod, local_structs, aliases)?;
+                    self.rewrite_type(
+                        file,
+                        s.span,
+                        t,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        aliases,
+                    )?;
                 }
-                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)
+                self.rewrite_expr(
+                    file,
+                    expr,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )
             }
             StmtKind::Assign { expr, .. }
             | StmtKind::ExprStmt { expr }
-            | StmtKind::Fail { expr } => {
-                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)
-            }
+            | StmtKind::Fail { expr } => self.rewrite_expr(
+                file,
+                expr,
+                self_mod,
+                local_structs,
+                local_enums,
+                local_funcs,
+                aliases,
+            ),
             StmtKind::AssignPath { target, expr } => {
-                self.rewrite_expr(file, target, self_mod, local_structs, local_funcs, aliases)?;
-                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)
+                self.rewrite_expr(
+                    file,
+                    target,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )?;
+                self.rewrite_expr(
+                    file,
+                    expr,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )
             }
             StmtKind::If {
                 cond,
                 then,
                 else_branch,
             } => {
-                self.rewrite_expr(file, cond, self_mod, local_structs, local_funcs, aliases)?;
+                self.rewrite_expr(
+                    file,
+                    cond,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )?;
                 for st in then {
-                    self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                    self.rewrite_stmt(
+                        file,
+                        st,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        local_funcs,
+                        aliases,
+                    )?;
                 }
                 if let Some(eb) = else_branch {
                     for st in eb {
-                        self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                        self.rewrite_stmt(
+                            file,
+                            st,
+                            self_mod,
+                            local_structs,
+                            local_enums,
+                            local_funcs,
+                            aliases,
+                        )?;
                     }
                 }
                 Ok(())
             }
             StmtKind::While { cond, body } => {
-                self.rewrite_expr(file, cond, self_mod, local_structs, local_funcs, aliases)?;
+                self.rewrite_expr(
+                    file,
+                    cond,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )?;
                 for st in body {
-                    self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                    self.rewrite_stmt(
+                        file,
+                        st,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        local_funcs,
+                        aliases,
+                    )?;
                 }
                 Ok(())
             }
@@ -503,25 +749,69 @@ impl Loader {
                     iterable,
                     self_mod,
                     local_structs,
+                    local_enums,
                     local_funcs,
                     aliases,
                 )?;
                 for st in body {
-                    self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                    self.rewrite_stmt(
+                        file,
+                        st,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        local_funcs,
+                        aliases,
+                    )?;
                 }
                 Ok(())
             }
             StmtKind::Return { expr } => {
                 if let Some(e) = expr {
-                    self.rewrite_expr(file, e, self_mod, local_structs, local_funcs, aliases)?;
+                    self.rewrite_expr(
+                        file,
+                        e,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        local_funcs,
+                        aliases,
+                    )?;
                 }
                 Ok(())
             }
             StmtKind::Match { expr, arms } => {
-                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)?;
+                self.rewrite_expr(
+                    file,
+                    expr,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )?;
                 for arm in arms {
+                    if let parser::MatchPattern::EnumVariant { enum_name, .. } = &mut arm.pattern {
+                        self.rewrite_mangled_type_ref(
+                            file,
+                            arm.span,
+                            enum_name,
+                            self_mod,
+                            local_structs,
+                            local_enums,
+                            aliases,
+                        )?;
+                    }
                     for st in &mut arm.body {
-                        self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                        self.rewrite_stmt(
+                            file,
+                            st,
+                            self_mod,
+                            local_structs,
+                            local_enums,
+                            local_funcs,
+                            aliases,
+                        )?;
                     }
                 }
                 Ok(())
@@ -530,71 +820,53 @@ impl Loader {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rewrite_expr(
         &self,
         file: &str,
         e: &mut Expr,
         self_mod: Option<usize>,
         local_structs: &HashSet<String>,
+        local_enums: &HashSet<String>,
         local_funcs: &HashSet<String>,
         aliases: &HashMap<String, usize>,
     ) -> Result<(), Diag> {
+        let e_span = e.span;
         match &mut e.kind {
             ExprKind::StructLit { name, fields } => {
-                if let Some((alias, member)) = name.split_once('.') {
-                    let Some(&target_id) = aliases.get(alias) else {
-                        return Err(Diag {
-                            file: file.to_string(),
-                            line: e.span.line,
-                            col: e.span.col,
-                            message: format!("unknown module '{}'", alias),
-                            help: format!("Import it first with `import \"{}.krl\"`.", alias),
-                        });
-                    };
-                    let Some(tmod) = self.find_mod(target_id) else {
-                        return Err(Diag {
-                            file: file.to_string(),
-                            line: e.span.line,
-                            col: e.span.col,
-                            message: format!("internal error: missing module '{}'", alias),
-                            help: "Please report this compiler bug.".to_string(),
-                        });
-                    };
-                    if !tmod.struct_names.contains(member) {
-                        return Err(Diag {
-                            file: file.to_string(),
-                            line: e.span.line,
-                            col: e.span.col,
-                            message: format!("module '{}' has no struct '{}'", alias, member),
-                            help: "Check the struct name in the imported file.".to_string(),
-                        });
-                    }
-                    if tmod.uses_pub && !tmod.pub_structs.contains(member) {
-                        return Err(Diag {
-                            file: file.to_string(),
-                            line: e.span.line,
-                            col: e.span.col,
-                            message: format!(
-                                "struct '{}' in module '{}' is private",
-                                member, alias
-                            ),
-                            help: format!("Mark it with `pub struct {}` to export it.", member),
-                        });
-                    }
-                    *name = mangle(target_id, member);
-                } else if let Some(mid) = self_mod {
-                    if local_structs.contains(name.as_str()) {
-                        *name = mangle(mid, name);
-                    }
-                }
+                self.rewrite_mangled_type_ref(
+                    file,
+                    e_span,
+                    name,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    aliases,
+                )?;
                 for (_, fe, _) in fields {
-                    self.rewrite_expr(file, fe, self_mod, local_structs, local_funcs, aliases)?;
+                    self.rewrite_expr(
+                        file,
+                        fe,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        local_funcs,
+                        aliases,
+                    )?;
                 }
                 Ok(())
             }
             ExprKind::Call { callee, args } => {
                 for a in args {
-                    self.rewrite_expr(file, a, self_mod, local_structs, local_funcs, aliases)?;
+                    self.rewrite_expr(
+                        file,
+                        a,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        local_funcs,
+                        aliases,
+                    )?;
                 }
                 let sp = callee.span;
                 match &mut callee.kind {
@@ -648,9 +920,10 @@ impl Loader {
                         }
                         self.rewrite_expr(
                             file,
-                            object,
+                            callee,
                             self_mod,
                             local_structs,
+                            local_enums,
                             local_funcs,
                             aliases,
                         )
@@ -670,6 +943,7 @@ impl Loader {
                         callee,
                         self_mod,
                         local_structs,
+                        local_enums,
                         local_funcs,
                         aliases,
                     ),
@@ -677,55 +951,201 @@ impl Loader {
             }
             ExprKind::ArrayLit { elements } => {
                 for el in elements {
-                    self.rewrite_expr(file, el, self_mod, local_structs, local_funcs, aliases)?;
+                    self.rewrite_expr(
+                        file,
+                        el,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        local_funcs,
+                        aliases,
+                    )?;
                 }
                 Ok(())
             }
             ExprKind::MapLit { entries } => {
                 for (k, v) in entries {
-                    self.rewrite_expr(file, k, self_mod, local_structs, local_funcs, aliases)?;
-                    self.rewrite_expr(file, v, self_mod, local_structs, local_funcs, aliases)?;
+                    self.rewrite_expr(
+                        file,
+                        k,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        local_funcs,
+                        aliases,
+                    )?;
+                    self.rewrite_expr(
+                        file,
+                        v,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        local_funcs,
+                        aliases,
+                    )?;
                 }
                 Ok(())
             }
             ExprKind::Field { object, .. } => {
-                self.rewrite_expr(file, object, self_mod, local_structs, local_funcs, aliases)
+                if let ExprKind::Field {
+                    object: inner_obj,
+                    name: inner_name,
+                } = &object.kind
+                {
+                    if let ExprKind::Var(alias) = &inner_obj.kind {
+                        if aliases.contains_key(alias.as_str()) {
+                            let mangled =
+                                self.resolve_alias_type(file, e_span, alias, inner_name, aliases)?;
+                            **object = Expr {
+                                span: object.span,
+                                kind: ExprKind::Var(mangled),
+                            };
+                            return Ok(());
+                        }
+                    }
+                }
+                if let ExprKind::Var(vname) = &mut object.kind {
+                    if vname.contains('.') || vname.contains("__") {
+                        self.rewrite_mangled_type_ref(
+                            file,
+                            object.span,
+                            vname,
+                            self_mod,
+                            local_structs,
+                            local_enums,
+                            aliases,
+                        )?;
+                        return Ok(());
+                    }
+                    if let Some(mid) = self_mod {
+                        if local_enums.contains(vname.as_str()) {
+                            *vname = mangle(mid, vname);
+                            return Ok(());
+                        }
+                    }
+                }
+                self.rewrite_expr(
+                    file,
+                    object,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )
             }
             ExprKind::Index { object, index } => {
-                self.rewrite_expr(file, object, self_mod, local_structs, local_funcs, aliases)?;
-                self.rewrite_expr(file, index, self_mod, local_structs, local_funcs, aliases)
+                self.rewrite_expr(
+                    file,
+                    object,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )?;
+                self.rewrite_expr(
+                    file,
+                    index,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )
             }
-            ExprKind::Unary { operand, .. } => {
-                self.rewrite_expr(file, operand, self_mod, local_structs, local_funcs, aliases)
-            }
+            ExprKind::Unary { operand, .. } => self.rewrite_expr(
+                file,
+                operand,
+                self_mod,
+                local_structs,
+                local_enums,
+                local_funcs,
+                aliases,
+            ),
             ExprKind::Binary { lhs, rhs, .. } => {
-                self.rewrite_expr(file, lhs, self_mod, local_structs, local_funcs, aliases)?;
-                self.rewrite_expr(file, rhs, self_mod, local_structs, local_funcs, aliases)
+                self.rewrite_expr(
+                    file,
+                    lhs,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )?;
+                self.rewrite_expr(
+                    file,
+                    rhs,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )
             }
-            ExprKind::Try { expr } => {
-                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)
-            }
+            ExprKind::Try { expr } => self.rewrite_expr(
+                file,
+                expr,
+                self_mod,
+                local_structs,
+                local_enums,
+                local_funcs,
+                aliases,
+            ),
             ExprKind::Or { expr, fallback } => {
-                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)?;
+                self.rewrite_expr(
+                    file,
+                    expr,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )?;
                 self.rewrite_expr(
                     file,
                     fallback,
                     self_mod,
                     local_structs,
+                    local_enums,
                     local_funcs,
                     aliases,
                 )
             }
             ExprKind::Catch { expr, body, .. } => {
-                self.rewrite_expr(file, expr, self_mod, local_structs, local_funcs, aliases)?;
+                self.rewrite_expr(
+                    file,
+                    expr,
+                    self_mod,
+                    local_structs,
+                    local_enums,
+                    local_funcs,
+                    aliases,
+                )?;
                 for st in body {
-                    self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                    self.rewrite_stmt(
+                        file,
+                        st,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        local_funcs,
+                        aliases,
+                    )?;
                 }
                 Ok(())
             }
             ExprKind::Lambda { body, .. } => {
                 for st in body {
-                    self.rewrite_stmt(file, st, self_mod, local_structs, local_funcs, aliases)?;
+                    self.rewrite_stmt(
+                        file,
+                        st,
+                        self_mod,
+                        local_structs,
+                        local_enums,
+                        local_funcs,
+                        aliases,
+                    )?;
                 }
                 Ok(())
             }
@@ -736,6 +1156,44 @@ impl Loader {
             | ExprKind::Var(_) => Ok(()),
         }
     }
+}
+
+/// Replace whole-token occurrences of `needle` inside a mangled generic argument string,
+/// skipping anything already mangled as `__m<digits>_...`.
+fn replace_type_token(input: &str, needle: &str, replacement: &str) -> String {
+    let bytes = input.as_bytes();
+    let nbytes = needle.as_bytes();
+    if nbytes.is_empty() || bytes.len() < nbytes.len() {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + nbytes.len() <= bytes.len() && &bytes[i..i + nbytes.len()] == nbytes {
+            let left_ok = i == 0 || bytes[i - 1] == b'_';
+            let right_idx = i + nbytes.len();
+            let right_ok = right_idx == bytes.len() || bytes[right_idx] == b'_';
+            // Skip tokens already prefixed by `__m<digits>_`.
+            let already_mangled = if i >= 4 && bytes[i - 1] == b'_' {
+                let mut k = i - 1;
+                while k > 0 && bytes[k - 1].is_ascii_digit() {
+                    k -= 1;
+                }
+                k >= 3 && k < i - 1 && &bytes[k - 3..k] == b"__m"
+            } else {
+                false
+            };
+            if left_ok && right_ok && !already_mangled {
+                out.push_str(replacement);
+                i = right_idx;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn mangle(mod_id: usize, name: &str) -> String {

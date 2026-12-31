@@ -3718,6 +3718,409 @@ fun main() {
     assert!(out.contains("nb=nested"), "stdout: {out}");
 }
 
+#[test]
+fn e2e_cross_module_generic_enums_aliases_collisions_and_local_structs() {
+    let dir = std::env::temp_dir().join(format!(
+        "krell_xmod_gen_enum_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    fs::write(
+        dir.join("mod_a.krl"),
+        r#"
+pub struct Item {
+    label: string
+}
+
+pub enum Option[T] {
+    Some(T),
+    None
+}
+
+pub enum Wrapper {
+    Held(Item),
+    Empty
+}
+
+pub fun make_held(label: string) -> Wrapper {
+    return Wrapper.Held(Item { label: label })
+}
+
+pub fun read_held(w: Wrapper) -> string {
+    match w {
+        Wrapper.Held(it) => {
+            return it.label
+        }
+        Wrapper.Empty => {
+            return "empty"
+        }
+    }
+}
+
+pub fun make_opt_int(v: int) -> Option[int] {
+    return Option[int].Some(v)
+}
+
+pub fun read_opt_int(o: Option[int]) -> int {
+    match o {
+        Option[int].Some(v) => {
+            return v
+        }
+        Option[int].None => {
+            return -1
+        }
+    }
+}
+
+pub fun make_opt_item(label: string) -> Option[Item] {
+    return Option[Item].Some(Item { label: label })
+}
+
+pub fun read_opt_item(o: Option[Item]) -> string {
+    match o {
+        Option[Item].Some(it) => {
+            return it.label
+        }
+        Option[Item].None => {
+            return "none"
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.join("mod_b.krl"),
+        r#"
+pub struct Item {
+    code: int
+}
+
+pub enum Option[T] {
+    Some(T),
+    None
+}
+
+pub fun make_opt_item(code: int) -> Option[Item] {
+    return Option[Item].Some(Item { code: code })
+}
+
+pub fun read_opt_item(o: Option[Item]) -> int {
+    match o {
+        Option[Item].Some(it) => {
+            return it.code
+        }
+        Option[Item].None => {
+            return -1
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let main_krl = dir.join("main.krl");
+    fs::write(
+        &main_krl,
+        r#"
+import "mod_a.krl" as a
+import "mod_b.krl" as b
+
+fun main() {
+    let w = a.make_held("alpha")
+    say(f"held={a.read_held(w)}")
+
+    let oi: a.Option[int] = a.Option[int].Some(77)
+    say(f"a_oi={a.read_opt_int(oi)}")
+    match oi {
+        a.Option[int].Some(v) => say(f"match_a={v}")
+        a.Option[int].None => say("match_a=none")
+    }
+
+    let oa = a.make_opt_item("from-a")
+    say(f"oa={a.read_opt_item(oa)}")
+
+    let ob = b.make_opt_item(404)
+    say(f"ob={b.read_opt_item(ob)}")
+
+    let bi: b.Option[int] = b.Option[int].Some(9)
+    match bi {
+        b.Option[int].Some(v) => say(f"match_b={v}")
+        b.Option[int].None => say("match_b=none")
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(krell_bin())
+        .env("KRELL_CHECK_LEAKS", "1")
+        .args(["run", main_krl.to_str().unwrap()])
+        .output()
+        .expect("run cross-module generic enum test");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "cross-module generic enum failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("held=alpha"), "stdout: {stdout}");
+    assert!(stdout.contains("a_oi=77"), "stdout: {stdout}");
+    assert!(stdout.contains("match_a=77"), "stdout: {stdout}");
+    assert!(stdout.contains("oa=from-a"), "stdout: {stdout}");
+    assert!(stdout.contains("ob=404"), "stdout: {stdout}");
+    assert!(stdout.contains("match_b=9"), "stdout: {stdout}");
+}
+
+#[test]
+fn e2e_generic_enum_ownership_while_loops_break_continue_early_return() {
+    let src = r#"
+struct Box[T] { value: T }
+enum Option[T] { Some(T), None }
+enum Result[T, E] { Ok(T), Err(E) }
+
+fun early_ret_case(stop_at: int) -> string {
+    var i = 0
+    var cur: Option[Box[string]] = Option[Box[string]].None
+    while i < 20 {
+        i = i + 1
+        cur = Option[Box[string]].Some(Box[string] { value: f"step-{i}" })
+        if i % 2 == 0 {
+            match cur {
+                Option[Box[string]].Some(b) => {
+                    if i == stop_at {
+                        return b.value
+                    }
+                }
+                Option[Box[string]].None => {}
+            }
+            continue
+        }
+        cur = Option[Box[string]].None
+        if i == 15 {
+            break
+        }
+    }
+    match cur {
+        Option[Box[string]].Some(b) => {
+            return b.value
+        }
+        Option[Box[string]].None => {
+            return "stopped-none"
+        }
+    }
+}
+
+fun main() {
+    var acc = 0
+    var i = 0
+    var r: Result[Box[string], string] = Result[Box[string], string].Err("init")
+    while i < 100 {
+        i = i + 1
+        if i % 3 == 0 {
+            r = Result[Box[string], string].Err(f"err-{i}")
+            match r {
+                Result[Box[string], string].Ok(_b) => {
+                    acc = acc + 1000
+                }
+                Result[Box[string], string].Err(_e) => {
+                    acc = acc + 1
+                }
+            }
+            continue
+        }
+        r = Result[Box[string], string].Ok(Box[string] { value: f"ok-{i}" })
+        match r {
+            Result[Box[string], string].Ok(_b) => {
+                acc = acc + 2
+            }
+            Result[Box[string], string].Err(_e) => {
+                acc = acc + 1000
+            }
+        }
+        if i == 50 {
+            break
+        }
+    }
+    let er = early_ret_case(8)
+    let br = early_ret_case(99)
+    say(f"acc={acc} er={er} br={br}")
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(
+        out.contains("acc=84 er=step-8 br=stopped-none"),
+        "stdout: {out}"
+    );
+}
+
+#[test]
+fn e2e_wasm32_hardening_int_map_1024_page_ceiling_and_concat_overflow() {
+    let dir = std::env::temp_dir().join(format!(
+        "krell_wasm_hard_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let mod_krl = dir.join("hard.krl");
+    let mod_wasm = dir.join("hard.wasm");
+    fs::write(
+        &mod_krl,
+        r#"
+pub fun test_int_map() -> int {
+    let m: map[int, int] = { 1: 10, 2: 20 }
+    var i = 3
+    while i <= 25 {
+        m[i] = i * 10
+        i = i + 1
+    }
+    m[2] = 222
+    let _rm = remove(m, 5)
+    if has(m, 5) {
+        return -1
+    }
+    let v2 = m[2] or -99
+    let v25 = m[25] or -99
+    let miss = m[999] or 7
+    return v2 + v25 + miss + len(m)
+}
+
+pub fun test_concat(a: string, b: string) -> string {
+    return a + b
+}
+
+pub fun test_concat_ptr_pair(a_ptr: int, b_ptr: int) -> string {
+    let s1 = "x"
+    let s2 = "y"
+    return s1 + s2
+}
+
+fun main() -> int {
+    return 0
+}
+"#,
+    )
+    .unwrap();
+
+    let build = Command::new(krell_bin())
+        .args([
+            "build",
+            mod_krl.to_str().unwrap(),
+            "--target",
+            "wasm32",
+            "-o",
+            mod_wasm.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build hard.wasm");
+    assert!(
+        build.status.success(),
+        "hard.wasm build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let js_path = dir.join("run_hard.mjs");
+    fs::write(
+        &js_path,
+        format!(
+            r#"
+import fs from 'node:fs';
+
+const bytes = fs.readFileSync({});
+const {{ instance }} = await WebAssembly.instantiate(bytes);
+const e = instance.exports;
+
+// 1. Verify standalone wasm32 module has zero imports.
+const compiled = await WebAssembly.compile(bytes);
+if (WebAssembly.Module.imports(compiled).length !== 0) {{
+  throw new Error('standalone wasm32 must have zero imports');
+}}
+
+// 2. map[int, int] (insert, resize past 0.70, overwrite, tombstone remove, has, miss, len=24)
+const mres = e.test_int_map();
+// 222 + 250 + 7 + 24 = 503
+if (mres !== 503n) throw new Error('int map got: ' + mres);
+
+// 3. Exact 1,024-page ceiling (64 MiB = 67,108,864 bytes)
+const maxBytes = 1024 * 65536;
+// First grow close to ceiling (leaving < 64 KiB)
+const chunk = 60 * 1024 * 1024;
+const p1 = e.__krell_alloc(chunk);
+if (p1 <= 0) throw new Error('expected 60 MiB alloc to succeed');
+const remaining = maxBytes - e.memory.buffer.byteLength;
+// Next alloc grows right up to the exact 1,024-page ceiling.
+if (remaining > 0) {{
+  const p2 = e.__krell_alloc(remaining);
+  if (p2 <= 0) throw new Error('expected fill up to 1024 pages to succeed');
+}}
+if (e.memory.buffer.byteLength !== maxBytes) {{
+  throw new Error('expected exactly 1024 pages, got bytes=' + e.memory.buffer.byteLength);
+}}
+// Any allocation that needs page 1025 MUST trap cleanly.
+let trapped1025 = false;
+try {{ e.__krell_alloc(65536); }} catch {{ trapped1025 = true; }}
+if (!trapped1025) throw new Error('expected trap past 1024-page ceiling');
+
+// 4. Negative & overflow allocations trap cleanly.
+for (const bad of [-1, -100, 0x7ffffff8, 0x7fffffff]) {{
+  let trapped = false;
+  try {{ e.__krell_alloc(bad); }} catch {{ trapped = true; }}
+  if (!trapped) throw new Error('expected alloc trap for ' + bad);
+}}
+
+// 5. Explicit la + lb wrap-around guard in __krell_str_concat (0x80000000 + 0x80000000 wraps u32 to 0).
+const dv = new DataView(e.memory.buffer);
+const pA = 1024;
+const pB = 1040;
+dv.setUint32(pA, 0x80000000, true);
+dv.setUint32(pB, 0x80000000, true);
+let trappedWrap = false;
+try {{ e.test_concat(BigInt(pA), BigInt(pB)); }} catch {{ trappedWrap = true; }}
+if (!trappedWrap) throw new Error('expected concat wrap-around trap');
+
+// Also test la = 0x7ffffffc (exceeds i32::MAX - 4 = 0x7ffffffb)
+dv.setUint32(pA, 0x7ffffffc, true);
+dv.setUint32(pB, 0, true);
+let trappedMax = false;
+try {{ e.test_concat(BigInt(pA), BigInt(pB)); }} catch {{ trappedMax = true; }}
+if (!trappedMax) throw new Error('expected concat la > i32::MAX-4 trap');
+
+console.log('WASM_HARDENING_OK');
+"#,
+            serde_json_quote(&mod_wasm.to_string_lossy())
+        ),
+    )
+    .unwrap();
+
+    if let Ok(node) = Command::new("node").arg(&js_path).output() {
+        let out = String::from_utf8_lossy(&node.stdout);
+        let err = String::from_utf8_lossy(&node.stderr);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            node.status.success(),
+            "node WASM hardening failed:\nstdout: {out}\nstderr: {err}"
+        );
+        assert!(out.contains("WASM_HARDENING_OK"), "stdout: {out}");
+    } else {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 fn serde_json_quote(s: &str) -> String {
     let mut out = String::from("\"");
     for ch in s.chars() {

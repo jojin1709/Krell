@@ -218,6 +218,26 @@ pub fn encode_str_concat_body(alloc_fn: u32) -> Vec<u8> {
     push_uleb128(&mut b, 0);
     lset(&mut b, 5); // lb
 
+    // Explicit overflow guard before computing (4 + la + lb):
+    // if (la >u (i32::MAX - 4)) unreachable
+    lget(&mut b, 4);
+    i32c(&mut b, (i32::MAX - 4) as i64);
+    b.push(0x4B); // i32.gt_u
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    b.push(0x00); // unreachable
+    b.push(0x0B);
+    // if (lb >u ((i32::MAX - 4) - la)) unreachable
+    lget(&mut b, 5);
+    i32c(&mut b, (i32::MAX - 4) as i64);
+    lget(&mut b, 4);
+    b.push(0x6B); // i32.sub
+    b.push(0x4B); // i32.gt_u
+    b.push(0x04);
+    b.push(BLOCK_EMPTY);
+    b.push(0x00); // unreachable
+    b.push(0x0B);
+
     // dst = __krell_alloc(4 + la + lb)
     i32c(&mut b, 4);
     lget(&mut b, 4);
