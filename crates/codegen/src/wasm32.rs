@@ -45,6 +45,8 @@ fn host_builtin_name(instr: &Instr) -> Option<&'static str> {
         Instr::HttpStreamOpen { .. } => Some("http_stream_open"),
         Instr::HttpStreamNext { .. } => Some("http_stream_next"),
         Instr::HttpStreamClose => Some("http_stream_close"),
+        Instr::HttpLastStatus => Some("http_last_status"),
+        Instr::HttpRequestHeaders { .. } => Some("http_request_headers"),
         Instr::HttpServe { .. } => Some("http_serve"),
         Instr::TcpListen { .. } => Some("tcp_listen"),
         Instr::TcpAccept { .. } => Some("tcp_accept"),

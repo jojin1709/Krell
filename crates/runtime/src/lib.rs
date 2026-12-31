@@ -3104,6 +3104,205 @@ pub unsafe extern "C" fn krell_rt_http_post(url_h: i64, body_h: i64, err_out: *m
     }
 }
 
+// ---------- Custom HTTP headers & last status ----------
+
+thread_local! {
+    static LAST_HTTP_STATUS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn set_last_http_status(code: i64) {
+    LAST_HTTP_STATUS.with(|c| c.set(code));
+}
+
+/// Returns the HTTP status code of the most recent HTTP request on this thread (`0` if none).
+#[no_mangle]
+pub extern "C" fn krell_rt_http_last_status() -> i64 {
+    LAST_HTTP_STATUS.with(|c| c.get())
+}
+
+#[cfg(not(all(windows, target_env = "gnu")))]
+fn http_request_with_headers(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    headers: &[(String, String)],
+) -> Result<(i64, String), String> {
+    use std::time::Duration;
+
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(format!(
+            "unsupported URL '{url}' (expected http:// or https://)"
+        ));
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout_read(Duration::from_secs(15))
+        .timeout_write(Duration::from_secs(10))
+        .timeout_connect(Duration::from_secs(10))
+        .build();
+    let mut req = agent.request(method, url);
+    for (k, v) in headers {
+        req = req.set(k, v);
+    }
+    let resp = if let Some(b) = body {
+        req.send_string(b)
+    } else {
+        req.call()
+    };
+    match resp {
+        Ok(r) => {
+            let status = r.status() as i64;
+            let text = r
+                .into_string()
+                .map_err(|e| format!("HTTP read failed: {e}"))?;
+            Ok((status, text))
+        }
+        Err(ureq::Error::Status(code, r)) => {
+            let status = code as i64;
+            let text = r.into_string().unwrap_or_default();
+            Ok((status, text))
+        }
+        Err(ureq::Error::Transport(t)) => Err(format!("HTTP request failed: {t}")),
+    }
+}
+
+#[cfg(all(windows, target_env = "gnu"))]
+fn http_request_with_headers(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    headers: &[(String, String)],
+) -> Result<(i64, String), String> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let Some(rest) = url.strip_prefix("http://") else {
+        return Err(format!(
+            "unsupported URL '{url}' (HTTPS requires the windows-msvc build with native-tls)"
+        ));
+    };
+    let (host_port, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if host_port.is_empty() {
+        return Err(format!("invalid URL '{url}': missing host"));
+    }
+    let (host, addr) = if host_port.contains(':') {
+        (host_port, host_port.to_string())
+    } else {
+        (host_port, format!("{host_port}:80"))
+    };
+    let mut stream =
+        TcpStream::connect(&addr).map_err(|e| format!("cannot connect to '{addr}': {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+    let mut hdr_lines = String::new();
+    for (k, v) in headers {
+        let clean_k = k.replace(['\r', '\n'], "");
+        let clean_v = v.replace(['\r', '\n'], "");
+        hdr_lines.push_str(&format!("{clean_k}: {clean_v}\r\n"));
+    }
+    let req = if let Some(b) = body {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{hdr_lines}Content-Length: {}\r\n\r\n{b}",
+            b.len()
+        )
+    } else {
+        format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{hdr_lines}\r\n")
+    };
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("HTTP write failed: {e}"))?;
+    let _ = stream.flush();
+
+    let mut buf = String::new();
+    stream
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("HTTP read failed: {e}"))?;
+    let (head, body_part) = buf.split_once("\r\n\r\n").unwrap_or((&buf, ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(200);
+    Ok((status, body_part.to_string()))
+}
+
+/// Perform an HTTP/HTTPS request with custom headers (`map[string, string]`),
+/// enforcing `@allow(net: ...)` and recording the status code in `http_last_status()`.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_http_request_headers(
+    method_h: i64,
+    url_h: i64,
+    body_h: i64,
+    headers_h: i64,
+    err_out: *mut i64,
+) -> i64 {
+    let (method, url, body, headers, denied) = with_store(|s| {
+        let m = s.get_str(method_h).unwrap_or_default();
+        let u = s.get_str(url_h).unwrap_or_default();
+        let b = s.get_str(body_h).unwrap_or_default();
+        let hdrs = s.get_map_string_pairs(headers_h);
+        let d = s.check_net_perm(&u).err();
+        s.release(method_h);
+        s.release(url_h);
+        s.release(body_h);
+        s.release(headers_h);
+        (m, u, b, hdrs, d)
+    });
+    charge_builtin_step();
+    set_last_http_status(0);
+    if let Some(msg) = denied {
+        set_err(err_out, msg);
+        return 0;
+    }
+    let upper = method.to_ascii_uppercase();
+    if upper != "GET" && upper != "POST" && upper != "PUT" && upper != "DELETE" && upper != "PATCH"
+    {
+        set_err(
+            err_out,
+            format!("http_request_headers: unsupported method '{method}'"),
+        );
+        return 0;
+    }
+    if is_test_mode() {
+        let mocked = test_mocks()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .http
+            .get(&url)
+            .cloned();
+        if let Some(resp) = mocked {
+            set_last_http_status(200);
+            clear_err(err_out);
+            return with_store(|s| s.insert(HeapObj::Str(resp)));
+        }
+    }
+    let req_body = if upper == "GET" || upper == "DELETE" {
+        None
+    } else {
+        Some(body.as_str())
+    };
+    match http_request_with_headers(&upper, &url, req_body, &headers) {
+        Ok((status, resp)) => {
+            set_last_http_status(status);
+            clear_err(err_out);
+            with_store(|s| s.insert(HeapObj::Str(resp)))
+        }
+        Err(msg) => {
+            set_err(err_out, msg);
+            0
+        }
+    }
+}
+
 // ---------- Streaming HTTP / SSE client ----------
 
 const HTTP_STREAM_MAX_LINE: usize = 1024 * 1024; // 1 MiB safety cap per chunk/line

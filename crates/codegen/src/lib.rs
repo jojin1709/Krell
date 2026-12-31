@@ -112,6 +112,8 @@ struct RtFuncs {
     rt_http_stream_open: FuncId,
     rt_http_stream_next: FuncId,
     rt_http_stream_close: FuncId,
+    rt_http_last_status: FuncId,
+    rt_http_request_headers: FuncId,
     rt_http_serve: FuncId,
     rt_tcp_listen: FuncId,
     rt_tcp_accept: FuncId,
@@ -655,6 +657,13 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
             Some(i64t),
         )?,
         rt_http_stream_close: mk(module, "krell_rt_http_stream_close", &[i64t], None)?,
+        rt_http_last_status: mk(module, "krell_rt_http_last_status", &[], Some(i64t))?,
+        rt_http_request_headers: mk(
+            module,
+            "krell_rt_http_request_headers",
+            &[i64t, i64t, i64t, i64t, ptr],
+            Some(i64t),
+        )?,
         rt_http_serve: mk(
             module,
             "krell_rt_http_serve",
@@ -2612,6 +2621,35 @@ fn define_function(
                 let (hid, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
                 let f = module.declare_func_in_func(rt.rt_http_stream_close, builder.func);
                 builder.ins().call(f, &[hid]);
+            }
+            Instr::HttpLastStatus => {
+                let f = module.declare_func_in_func(rt.rt_http_last_status, builder.func);
+                let call = builder.ins().call(f, &[]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Int);
+            }
+            Instr::HttpRequestHeaders { err_slot } => {
+                let (headers_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (body_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (url_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (method_h, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_addr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.rt_http_request_headers, builder.func);
+                let call = builder
+                    .ins()
+                    .call(f, &[method_h, url_h, body_h, headers_h, err_addr]);
+                let val = builder.inst_results(call)[0];
+                let err_val = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], err_val);
+                stack.push(val);
+                tstack.push(Ty::Str);
             }
             Instr::JsonObject => {
                 let f = module.declare_func_in_func(rt.json_object, builder.func);

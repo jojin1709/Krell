@@ -275,6 +275,10 @@ pub enum Instr {
         err_slot: usize,
     },
     HttpStreamClose,
+    HttpLastStatus,
+    HttpRequestHeaders {
+        err_slot: usize,
+    },
     HttpServe {
         err_slot: usize,
     },
@@ -2460,6 +2464,10 @@ impl Lowerer {
                     self.emit(Instr::TimeMs);
                     return Ok((None, Some(ValType::Int)));
                 }
+                if name == "http_last_status" && args.is_empty() {
+                    self.emit(Instr::HttpLastStatus);
+                    return Ok((None, Some(ValType::Int)));
+                }
                 if name == "sleep" && args.len() == 1 {
                     self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
                     self.emit(Instr::Sleep);
@@ -2907,6 +2915,16 @@ impl Lowerer {
             self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
             let err_slot = self.fresh_slot(ValType::Int);
             self.emit(Instr::HttpPost { err_slot });
+            return Ok((err_slot, ValType::Str));
+        }
+        if name == "http_request_headers" && args.len() == 4 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+            self.lower_expr_expect(&args[2], Some(&ValType::Str))?;
+            let hdr_ty = ValType::Map(Box::new(ValType::Str), Box::new(ValType::Str));
+            self.lower_expr_expect(&args[3], Some(&hdr_ty))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::HttpRequestHeaders { err_slot });
             return Ok((err_slot, ValType::Str));
         }
         if name == "http_stream_open" && args.len() == 3 {

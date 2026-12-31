@@ -441,6 +441,30 @@ impl ShardedStore {
         }
     }
 
+    /// Snapshot string-to-string entries from a `map[string, string]` handle across shards.
+    pub fn get_map_string_pairs(&self, id: i64) -> Vec<(String, String)> {
+        let Some((sidx, local_idx)) = decode_handle(id) else {
+            return Vec::new();
+        };
+        let raw_pairs: Vec<(i64, i64)> = {
+            let shard = self.lock_shard(sidx);
+            match shard.objects.get(local_idx).and_then(|o| o.as_ref()) {
+                Some(entry) => match &entry.obj {
+                    HeapObj::Map { entries, .. } => entries.iter().filter_map(|e| *e).collect(),
+                    _ => Vec::new(),
+                },
+                None => Vec::new(),
+            }
+        };
+        let mut out = Vec::with_capacity(raw_pairs.len());
+        for (kh, vh) in raw_pairs {
+            if let (Some(k), Some(v)) = (self.get_str(kh), self.get_str(vh)) {
+                out.push((k, v));
+            }
+        }
+        out
+    }
+
     /// Cycle-safe formatter matching `Store::format_heap`, locking one shard per node.
     pub fn format_heap(&self, root_id: i64) -> String {
         use std::collections::HashSet;

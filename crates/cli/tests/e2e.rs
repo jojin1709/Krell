@@ -3399,6 +3399,79 @@ fun main() {
     assert!(out.contains("krell:42"), "stdout: {out}");
 }
 
+#[test]
+fn e2e_http_custom_headers_and_status() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind headers test server");
+    let addr = listener.local_addr().expect("headers addr");
+    let server = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 512];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                let n = match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                req.extend_from_slice(&chunk[..n]);
+                if expected_total.is_none() {
+                    if let Some(hdr_end) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let hdr_text = String::from_utf8_lossy(&req[..hdr_end]);
+                        let content_len = hdr_text
+                            .lines()
+                            .find_map(|l| {
+                                let lower = l.to_ascii_lowercase();
+                                lower
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        expected_total = Some(hdr_end + 4 + content_len);
+                    }
+                }
+                if let Some(total) = expected_total {
+                    if req.len() >= total {
+                        break;
+                    }
+                }
+            }
+            let req_text = String::from_utf8_lossy(&req);
+            assert!(
+                req_text
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer secret-token"),
+                "missing auth header: {req_text}"
+            );
+            let body = "created";
+            let resp = format!(
+                "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        }
+    });
+
+    let src = format!(
+        r#"
+fun main() -> ! {{
+    let hdrs = {{ "Authorization": "Bearer secret-token", "Content-Type": "application/json" }}
+    let body = try http_request_headers("POST", "http://{addr}/api", "{{\"ok\":true}}", hdrs)
+    let code = http_last_status()
+    say(f"status={{code}}:{{body}}")
+}}
+"#
+    );
+    let (out, err, code, _) = run_ks(&src);
+    let _ = server.join();
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("status=201:created"), "stdout: {out}");
+}
+
 fn serde_json_quote(s: &str) -> String {
     let mut out = String::from("\"");
     for ch in s.chars() {

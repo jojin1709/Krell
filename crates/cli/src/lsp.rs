@@ -86,6 +86,11 @@ const BUILTINS: &[(&str, &str)] = &[
     ),
     ("http_stream_next", "http_stream_next(handle) -> string !"),
     ("http_stream_close", "http_stream_close(handle)"),
+    ("http_last_status", "http_last_status() -> int"),
+    (
+        "http_request_headers",
+        "http_request_headers(method, url, body, headers) -> string !",
+    ),
     ("http_serve", "http_serve(addr, body, max_requests) -> !"),
     ("tcp_listen", "tcp_listen(addr) -> int !"),
     ("tcp_accept", "tcp_accept(listener) -> int !"),

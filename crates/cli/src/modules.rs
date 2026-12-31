@@ -26,6 +26,8 @@ const BUILTINS: &[&str] = &[
     "http_stream_open",
     "http_stream_next",
     "http_stream_close",
+    "http_last_status",
+    "http_request_headers",
     "spawn",
     "join",
     "join_timeout",

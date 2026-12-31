@@ -3423,6 +3423,48 @@ impl Checker {
                     }
                     return Ok(Type::None);
                 }
+                if name == "http_last_status" {
+                    if !args.is_empty() {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_last_status' expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            "Call it like `http_last_status()`.",
+                        ));
+                    }
+                    return Ok(Type::Int);
+                }
+                if name == "http_request_headers" {
+                    if args.len() != 4 {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_request_headers' expects 4 arguments, found {}",
+                                args.len()
+                            ),
+                            "Call it like `http_request_headers(\"POST\", url, body, headers)`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    let t2 = self.check_expr_expect(&args[2], Some(&Type::String))?;
+                    let expected_map = Type::Map(Box::new(Type::String), Box::new(Type::String));
+                    let t3 = self.check_expr_expect(&args[3], Some(&expected_map))?;
+                    if t0 != Type::String
+                        || t1 != Type::String
+                        || t2 != Type::String
+                        || t3 != expected_map
+                    {
+                        return Err(diag(
+                            e.span,
+                            "'http_request_headers' expects (string, string, string, map[string, string])",
+                            "Pass (method, url, body, headers).",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
                 if name == "http_stream_open" {
                     if args.len() != 3 {
                         return Err(diag(
@@ -3710,6 +3752,48 @@ impl Checker {
                         ));
                     }
                     return Ok(Type::None);
+                }
+                if name == "http_last_status" {
+                    if !args.is_empty() {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_last_status' expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            "Call it like `http_last_status()`.",
+                        ));
+                    }
+                    return Ok(Type::Int);
+                }
+                if name == "http_request_headers" {
+                    if args.len() != 4 {
+                        return Err(diag(
+                            e.span,
+                            format!(
+                                "'http_request_headers' expects 4 arguments, found {}",
+                                args.len()
+                            ),
+                            "Call it like `http_request_headers(\"POST\", url, body, headers)`.",
+                        ));
+                    }
+                    let t0 = self.check_expr_expect(&args[0], Some(&Type::String))?;
+                    let t1 = self.check_expr_expect(&args[1], Some(&Type::String))?;
+                    let t2 = self.check_expr_expect(&args[2], Some(&Type::String))?;
+                    let expected_map = Type::Map(Box::new(Type::String), Box::new(Type::String));
+                    let t3 = self.check_expr_expect(&args[3], Some(&expected_map))?;
+                    if t0 != Type::String
+                        || t1 != Type::String
+                        || t2 != Type::String
+                        || t3 != expected_map
+                    {
+                        return Err(diag(
+                            e.span,
+                            "'http_request_headers' expects (string, string, string, map[string, string])",
+                            "Pass (method, url, body, headers).",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
                 }
                 if name == "http_stream_open" {
                     if args.len() != 3 {
