@@ -305,11 +305,36 @@ pub struct ExternFun {
     pub span: Span,
 }
 
+#[derive(Debug, Clone)]
+pub struct InterfaceMethod {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<(String, TypeName, Span)>,
+    pub ret: Option<TypeName>,
+    pub is_fallible: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct InterfaceDef {
+    pub name: String,
+    pub name_span: Span,
+    pub methods: Vec<InterfaceMethod>,
+}
+
+#[derive(Debug, Clone)]
+pub struct InterfaceImpl {
+    pub iface: String,
+    pub target: String,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
+    pub interfaces: Vec<InterfaceDef>,
+    pub impl_checks: Vec<InterfaceImpl>,
     pub extern_funs: Vec<ExternFun>,
     pub functions: Vec<Function>,
 }
@@ -578,6 +603,8 @@ impl<'a> Parser<'a> {
         let mut imports = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
+        let mut interfaces = Vec::new();
+        let mut impl_checks = Vec::new();
         let mut extern_funs = Vec::new();
         let mut functions = Vec::new();
         while !self.at(&TokenKind::Eof) {
@@ -614,9 +641,26 @@ impl<'a> Parser<'a> {
                 structs.push(self.parse_struct_def()?);
             } else if self.at(&TokenKind::KwEnum) {
                 enums.push(self.parse_enum_def()?);
+            } else if matches!(
+                self.peek().map(|t| &t.kind),
+                Some(TokenKind::Ident(s)) if s == "interface"
+            ) {
+                interfaces.push(self.parse_interface_def()?);
             } else if self.at(&TokenKind::KwImpl) {
                 self.advance();
-                let (type_name, _) = self.expect_ident()?;
+                let (first_name, first_sp) = self.expect_ident()?;
+                let type_name = if self.eat(&TokenKind::KwFor) {
+                    let (target, target_sp) = self.expect_ident()?;
+                    impl_checks.push(InterfaceImpl {
+                        iface: first_name,
+                        target: target.clone(),
+                        span: target_sp,
+                    });
+                    target
+                } else {
+                    let _ = first_sp;
+                    first_name
+                };
                 self.expect(&TokenKind::LBrace)?;
                 while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
                     let is_pub = self.eat(&TokenKind::KwPub);
@@ -674,8 +718,62 @@ impl<'a> Parser<'a> {
             imports,
             structs,
             enums,
+            interfaces,
+            impl_checks,
             extern_funs,
             functions,
+        })
+    }
+
+    fn parse_interface_def(&mut self) -> Result<InterfaceDef, Diagnostic> {
+        let (_, _) = self.expect_ident()?; // contextual 'interface'
+        let (name, name_span) = self.expect_ident()?;
+        self.expect(&TokenKind::LBrace)?;
+        let mut methods = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            self.expect(&TokenKind::KwFun)?;
+            let (mname, mspan) = self.expect_ident()?;
+            self.expect(&TokenKind::LParen)?;
+            let mut params = Vec::new();
+            while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+                let (pname, pspan) = self.expect_ident()?;
+                let pty = if pname == "self" && !self.at(&TokenKind::Colon) {
+                    TypeName::Named("Self".to_string())
+                } else {
+                    self.expect(&TokenKind::Colon)?;
+                    self.expect_type()?
+                };
+                params.push((pname, pty, pspan));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RParen)?;
+            let mut ret = None;
+            let mut is_fallible = false;
+            if self.eat(&TokenKind::Arrow) {
+                if self.eat(&TokenKind::Not) {
+                    is_fallible = true;
+                } else {
+                    ret = Some(self.expect_type()?);
+                    if self.eat(&TokenKind::Not) {
+                        is_fallible = true;
+                    }
+                }
+            }
+            methods.push(InterfaceMethod {
+                name: mname,
+                name_span: mspan,
+                params,
+                ret,
+                is_fallible,
+            });
+        }
+        self.expect(&TokenKind::RBrace)?;
+        Ok(InterfaceDef {
+            name,
+            name_span,
+            methods,
         })
     }
 

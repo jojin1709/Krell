@@ -103,6 +103,8 @@ struct Checker {
     structs: HashMap<String, StructInfo>,
     enum_defs: Vec<EnumDef>,
     enums: HashMap<String, Vec<(String, Option<Type>)>>,
+    interface_defs: Vec<parser::InterfaceDef>,
+    impl_checks: Vec<parser::InterfaceImpl>,
     loop_depth: usize,
     cur_fn_fallible: bool,
     cur_fn_declared: Option<Type>,
@@ -120,6 +122,8 @@ impl Checker {
             structs: HashMap::new(),
             enum_defs: program.enums.clone(),
             enums: HashMap::new(),
+            interface_defs: program.interfaces.clone(),
+            impl_checks: program.impl_checks.clone(),
             loop_depth: 0,
             cur_fn_fallible: false,
             cur_fn_declared: None,
@@ -470,11 +474,117 @@ impl Checker {
         Ok(())
     }
 
+    fn check_interfaces(&self) -> Result<(), Diagnostic> {
+        let mut iface_map: HashMap<&str, &parser::InterfaceDef> = HashMap::new();
+        for idef in &self.interface_defs {
+            if iface_map.insert(idef.name.as_str(), idef).is_some() {
+                return Err(diag(
+                    idef.name_span,
+                    format!("duplicate interface '{}'", idef.name),
+                    "Give each interface a unique name.",
+                ));
+            }
+        }
+        for ic in &self.impl_checks {
+            let Some(idef) = iface_map.get(ic.iface.as_str()).copied() else {
+                return Err(diag(
+                    ic.span,
+                    format!("unknown interface '{}'", ic.iface),
+                    format!("Declare `interface {} {{ ... }}` first.", ic.iface),
+                ));
+            };
+            for m in &idef.methods {
+                let full_name = format!("{}__{}", ic.target, m.name);
+                let Some(f) = self.funcs.get(&full_name) else {
+                    return Err(diag(
+                        ic.span,
+                        format!(
+                            "type '{}' is missing method '{}' required by interface '{}'",
+                            ic.target, m.name, ic.iface
+                        ),
+                        format!(
+                            "Add `fun {}(...)` inside `impl {} for {}`.",
+                            m.name, ic.iface, ic.target
+                        ),
+                    ));
+                };
+                if f.params.len() != m.params.len() {
+                    return Err(diag(
+                        f.name_span,
+                        format!(
+                            "method '{}.{}' has {} parameter(s), but interface '{}' requires {}",
+                            ic.target,
+                            m.name,
+                            f.params.len(),
+                            ic.iface,
+                            m.params.len()
+                        ),
+                        "Match the parameter list declared in the interface.",
+                    ));
+                }
+                for (i, (_, expected_tn, _)) in m.params.iter().enumerate() {
+                    let expected_ty = match expected_tn {
+                        TypeName::Named(n) if n == "Self" => Type::Struct(ic.target.clone()),
+                        other => self.resolve_type(other, m.name_span)?,
+                    };
+                    let actual_ty = self.resolve_type(&f.params[i].1, f.params[i].2)?;
+                    if actual_ty != expected_ty
+                        && !(expected_tn == &TypeName::Named("Self".to_string())
+                            && actual_ty == Type::Enum(ic.target.clone()))
+                    {
+                        return Err(diag(
+                            f.params[i].2,
+                            format!(
+                                "method '{}.{}' parameter '{}' has type '{}', expected '{}'",
+                                ic.target,
+                                m.name,
+                                f.params[i].0,
+                                actual_ty.display_name(),
+                                expected_ty.display_name()
+                            ),
+                            "Match the parameter type declared in the interface.",
+                        ));
+                    }
+                }
+                if f.is_fallible != m.is_fallible {
+                    return Err(diag(
+                        f.name_span,
+                        format!(
+                            "method '{}.{}' fallibility does not match interface '{}'",
+                            ic.target, m.name, ic.iface
+                        ),
+                        "Include or omit `!` to match the interface signature.",
+                    ));
+                }
+                let expected_ret = match &m.ret {
+                    Some(rt) => Some(self.resolve_type(rt, m.name_span)?),
+                    None => None,
+                };
+                let actual_ret = match &f.ret {
+                    Some(rt) => Some(self.resolve_type(rt, f.name_span)?),
+                    None => None,
+                };
+                if actual_ret != expected_ret {
+                    return Err(diag(
+                        f.name_span,
+                        format!(
+                            "method '{}.{}' return type does not match interface '{}'",
+                            ic.target, m.name, ic.iface
+                        ),
+                        "Match the return type declared in the interface.",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_program(&mut self) -> Result<(), Diagnostic> {
         self.register_structs()?;
         self.register_enums()?;
         self.register_functions()?;
         self.register_extern_functions()?;
+        self.check_interfaces()?;
         let names: Vec<String> = self.funcs.keys().cloned().collect();
         for name in names {
             if let Some(f) = self.funcs.get(&name).cloned() {

@@ -632,6 +632,8 @@ fn monomorphize_functions(program: &Program) -> Result<Program, Diagnostic> {
         imports: program.imports.clone(),
         structs: program.structs.clone(),
         enums: program.enums.clone(),
+        interfaces: program.interfaces.clone(),
+        impl_checks: program.impl_checks.clone(),
         extern_funs: program.extern_funs.clone(),
         functions: ctx.output,
     })

@@ -4047,6 +4047,65 @@ fun main() -> ! {{
 }
 
 #[test]
+fn e2e_interfaces_and_protocols() {
+    let src = r#"
+interface Describable {
+    fun describe(self) -> string
+}
+
+struct Dog {
+    name: string
+}
+
+impl Describable for Dog {
+    fun describe(self) -> string {
+        return f"dog:{self.name}"
+    }
+}
+
+enum Light {
+    Red
+    Green
+}
+
+impl Describable for Light {
+    fun describe(self) -> string {
+        match self {
+            Light.Red => return "light:red"
+            Light.Green => return "light:green"
+        }
+    }
+}
+
+fun main() {
+    let d = Dog { name: "Rex" }
+    say(d.describe())
+    say(Light.Green.describe())
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("dog:Rex"), "stdout: {out}");
+    assert!(out.contains("light:green"), "stdout: {out}");
+
+    // Missing required method must fail type-checking with clear message.
+    let bad = r#"
+interface Describable {
+    fun describe(self) -> string
+}
+struct Cat { name: string }
+impl Describable for Cat {}
+fun main() {}
+"#;
+    let (_, bad_err, bad_code, _) = run_ks(bad);
+    assert_ne!(bad_code, 0);
+    assert!(
+        bad_err.contains("missing method 'describe'"),
+        "stderr: {bad_err}"
+    );
+}
+
+#[test]
 fn e2e_wasm32_hardening_int_map_1024_page_ceiling_and_concat_overflow() {
     let dir = std::env::temp_dir().join(format!(
         "krell_wasm_hard_{}_{}",
