@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode};
 use clap::{Parser, Subcommand};
 
 mod cache;
+mod dap;
 mod fmt;
 mod lsp;
 mod manifest;
@@ -96,6 +97,8 @@ enum Commands {
     },
     /// Run the minimal stdio Language Server Protocol (LSP) server for editors.
     Lsp,
+    /// Run the minimal stdio Debug Adapter Protocol (DAP) server for editors.
+    Dap,
     /// Add a local path or git dependency to `krell.toml` (and pin git commits in `krell.lock`).
     Add {
         /// Dependency name used in `import "<name>"`
@@ -187,6 +190,13 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("LSP server error: {e}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Dap => match dap::run_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("DAP server error: {e}");
                 ExitCode::from(1)
             }
         },
