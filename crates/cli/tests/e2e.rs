@@ -3372,6 +3372,33 @@ fun main() -> ! {
     );
 }
 
+#[test]
+fn e2e_generic_structs_and_enums_zero_leaks() {
+    let src = r#"
+struct Box[T] { value: T }
+struct Pair[A, B] { first: A, second: B }
+enum Option[T] { Some, None }
+
+fun unbox_int(b: Box[int]) -> int {
+    return b.value
+}
+
+fun main() {
+    let bi: Box[int] = Box[int] { value: 42 }
+    let bs: Box[string] = Box[string] { value: "krell" }
+    let p: Pair[int, string] = Pair[int, string] { first: unbox_int(bi), second: bs.value }
+    let opt: Option[string] = Option[string].Some
+    match opt {
+        Option[string].Some => say(f"{p.second}:{p.first}")
+        Option[string].None => say("none")
+    }
+}
+"#;
+    let (out, err, code, _) = run_ks(src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("krell:42"), "stdout: {out}");
+}
+
 fn serde_json_quote(s: &str) -> String {
     let mut out = String::from("\"");
     for ch in s.chars() {

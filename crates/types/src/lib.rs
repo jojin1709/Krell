@@ -187,6 +187,11 @@ impl Checker {
                 let vt = self.resolve_type(v, span)?;
                 Ok(Type::Map(Box::new(kt), Box::new(vt)))
             }
+            TypeName::Generic(name, args) => {
+                let parts: Vec<String> = args.iter().map(parser::mangle_type_name_arg).collect();
+                let mangled = format!("{name}__{}", parts.join("_"));
+                self.resolve_type(&TypeName::Named(mangled), span)
+            }
         }
     }
 

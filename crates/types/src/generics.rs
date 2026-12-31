@@ -20,6 +20,10 @@ fn mangle_type_name(t: &TypeName) -> String {
         TypeName::String => "string".to_string(),
         TypeName::Ptr => "ptr".to_string(),
         TypeName::Named(n) => n.clone(),
+        TypeName::Generic(n, args) => {
+            let parts: Vec<String> = args.iter().map(mangle_type_name).collect();
+            format!("{n}__{}", parts.join("_"))
+        }
         TypeName::Qualified(m, n) => format!("{m}_{n}"),
         TypeName::Array(inner) => format!("arr_{}", mangle_type_name(inner)),
         TypeName::Map(k, v) => format!("map_{}_{}", mangle_type_name(k), mangle_type_name(v)),
@@ -34,6 +38,10 @@ fn type_name_display(t: &TypeName) -> String {
         TypeName::String => "string".to_string(),
         TypeName::Ptr => "ptr".to_string(),
         TypeName::Named(n) => n.clone(),
+        TypeName::Generic(n, args) => {
+            let parts: Vec<String> = args.iter().map(type_name_display).collect();
+            format!("{n}[{}]", parts.join(", "))
+        }
         TypeName::Qualified(m, n) => format!("{m}.{n}"),
         TypeName::Array(inner) => format!("[{}]", type_name_display(inner)),
         TypeName::Map(k, v) => format!("map[{}, {}]", type_name_display(k), type_name_display(v)),
@@ -43,6 +51,10 @@ fn type_name_display(t: &TypeName) -> String {
 fn subst_type_name(t: &TypeName, subst: &HashMap<String, TypeName>) -> TypeName {
     match t {
         TypeName::Named(n) => subst.get(n).cloned().unwrap_or_else(|| t.clone()),
+        TypeName::Generic(n, args) => TypeName::Generic(
+            n.clone(),
+            args.iter().map(|a| subst_type_name(a, subst)).collect(),
+        ),
         TypeName::Array(inner) => TypeName::Array(Box::new(subst_type_name(inner, subst))),
         TypeName::Map(k, v) => TypeName::Map(
             Box::new(subst_type_name(k, subst)),
@@ -538,13 +550,32 @@ impl MonoCtx {
     }
 }
 
-/// Monomorphize all generic functions (`fun f[T](...) -> R`) in `program`.
+/// Monomorphize generic structs (`struct Box[T]`), generic enums (`enum Option[T]`),
+/// and generic functions (`fun f[T](...) -> R`) in `program`.
 /// Generic templates are removed and replaced with concrete Cranelift-ready
-/// instantiations (`f__int`, `f__string`, ...).
+/// instantiations (`Box__int`, `Option__string`, `f__int`, ...).
 pub fn monomorphize(program: &Program) -> Result<Program, Diagnostic> {
-    if !program.functions.iter().any(|f| !f.type_params.is_empty()) {
+    let has_gen_types = program.structs.iter().any(|s| !s.type_params.is_empty())
+        || program.enums.iter().any(|e| !e.type_params.is_empty());
+    let has_gen_fns = program.functions.iter().any(|f| !f.type_params.is_empty());
+    if !has_gen_types && !has_gen_fns {
         return Ok(program.clone());
     }
+
+    let mut out = if has_gen_fns {
+        monomorphize_functions(program)?
+    } else {
+        program.clone()
+    };
+
+    if has_gen_types {
+        monomorphize_types(&mut out)?;
+    }
+
+    Ok(out)
+}
+
+fn monomorphize_functions(program: &Program) -> Result<Program, Diagnostic> {
     let mut templates = HashMap::new();
     let mut fn_sigs = HashMap::new();
     let mut worklist = VecDeque::new();
@@ -604,4 +635,357 @@ pub fn monomorphize(program: &Program) -> Result<Program, Diagnostic> {
         extern_funs: program.extern_funs.clone(),
         functions: ctx.output,
     })
+}
+
+struct TypeMonoCtx {
+    struct_templates: HashMap<String, parser::StructDef>,
+    enum_templates: HashMap<String, parser::EnumDef>,
+    inst_structs: HashMap<String, parser::StructDef>,
+    inst_enums: HashMap<String, parser::EnumDef>,
+    total: usize,
+}
+
+impl TypeMonoCtx {
+    fn instantiate_type_name(&mut self, ty: &mut TypeName, span: Span) -> Result<(), Diagnostic> {
+        match ty {
+            TypeName::Array(inner) => self.instantiate_type_name(inner, span),
+            TypeName::Map(k, v) => {
+                self.instantiate_type_name(k, span)?;
+                self.instantiate_type_name(v, span)
+            }
+            TypeName::Generic(base, args) => {
+                let mut resolved_args = args.clone();
+                for a in &mut resolved_args {
+                    self.instantiate_type_name(a, span)?;
+                }
+                let mangled = self.ensure_instantiated(base, &resolved_args, span)?;
+                *ty = TypeName::Named(mangled);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn ensure_instantiated(
+        &mut self,
+        base: &str,
+        args: &[TypeName],
+        span: Span,
+    ) -> Result<String, Diagnostic> {
+        let parts: Vec<String> = args.iter().map(mangle_type_name).collect();
+        let mangled = format!("{base}__{}", parts.join("_"));
+
+        if let Some(tpl) = self.struct_templates.get(base).cloned() {
+            if tpl.type_params.len() != args.len() {
+                return Err(diag(
+                    span,
+                    format!(
+                        "generic struct '{base}' expects {} type argument(s), found {}",
+                        tpl.type_params.len(),
+                        args.len()
+                    ),
+                    format!(
+                        "Provide {} type argument(s), e.g. `{base}[int]`.",
+                        tpl.type_params.len()
+                    ),
+                ));
+            }
+            if !self.inst_structs.contains_key(&mangled) {
+                self.total += 1;
+                if self.total > MAX_INSTANTIATIONS {
+                    return Err(diag(
+                        span,
+                        "too many generic type instantiations (limit 512)",
+                        "Check for infinite recursive generic type instantiation.",
+                    ));
+                }
+                let subst: HashMap<String, TypeName> = tpl
+                    .type_params
+                    .iter()
+                    .cloned()
+                    .zip(args.iter().cloned())
+                    .collect();
+                let mut fields = tpl.fields.clone();
+                // Insert placeholder first to allow recursive `[Node[T]]` references.
+                self.inst_structs.insert(
+                    mangled.clone(),
+                    parser::StructDef {
+                        name: mangled.clone(),
+                        name_span: tpl.name_span,
+                        is_pub: tpl.is_pub,
+                        type_params: Vec::new(),
+                        annotations: tpl.annotations.clone(),
+                        fields: Vec::new(),
+                    },
+                );
+                for f in &mut fields {
+                    f.ty = subst_type_name(&f.ty, &subst);
+                    self.instantiate_type_name(&mut f.ty, f.span)?;
+                }
+                if let Some(slot) = self.inst_structs.get_mut(&mangled) {
+                    slot.fields = fields;
+                }
+            }
+            return Ok(mangled);
+        }
+
+        if let Some(tpl) = self.enum_templates.get(base).cloned() {
+            if tpl.type_params.len() != args.len() {
+                return Err(diag(
+                    span,
+                    format!(
+                        "generic enum '{base}' expects {} type argument(s), found {}",
+                        tpl.type_params.len(),
+                        args.len()
+                    ),
+                    format!(
+                        "Provide {} type argument(s), e.g. `{base}[int]`.",
+                        tpl.type_params.len()
+                    ),
+                ));
+            }
+            if !self.inst_enums.contains_key(&mangled) {
+                self.total += 1;
+                if self.total > MAX_INSTANTIATIONS {
+                    return Err(diag(
+                        span,
+                        "too many generic type instantiations (limit 512)",
+                        "Check for infinite recursive generic type instantiation.",
+                    ));
+                }
+                self.inst_enums.insert(
+                    mangled.clone(),
+                    parser::EnumDef {
+                        name: mangled.clone(),
+                        name_span: tpl.name_span,
+                        is_pub: tpl.is_pub,
+                        type_params: Vec::new(),
+                        variants: tpl.variants.clone(),
+                    },
+                );
+            }
+            return Ok(mangled);
+        }
+
+        Err(diag(
+            span,
+            format!("type '{base}' does not take generic type arguments"),
+            "Declare it with type parameters, e.g. `struct Box[T] { value: T }`.",
+        ))
+    }
+
+    fn ensure_mangled_name_if_generic(&mut self, name: &str, span: Span) -> Result<(), Diagnostic> {
+        let Some((base, rest)) = name.split_once("__") else {
+            return Ok(());
+        };
+        if !self.struct_templates.contains_key(base) && !self.enum_templates.contains_key(base) {
+            return Ok(());
+        }
+        let parts: Vec<TypeName> = rest.split('_').map(unmangle_simple_type).collect();
+        let _ = self.ensure_instantiated(base, &parts, span)?;
+        Ok(())
+    }
+
+    fn walk_expr(&mut self, expr: &mut Expr) -> Result<(), Diagnostic> {
+        match &mut expr.kind {
+            ExprKind::StructLit { name, fields } => {
+                self.ensure_mangled_name_if_generic(name, expr.span)?;
+                for (_, fe, _) in fields {
+                    self.walk_expr(fe)?;
+                }
+            }
+            ExprKind::ArrayLit { elements } => {
+                for el in elements {
+                    self.walk_expr(el)?;
+                }
+            }
+            ExprKind::MapLit { entries } => {
+                for (k, v) in entries {
+                    self.walk_expr(k)?;
+                    self.walk_expr(v)?;
+                }
+            }
+            ExprKind::Field { object, .. } => {
+                if let ExprKind::Var(name) = &object.kind {
+                    self.ensure_mangled_name_if_generic(name, object.span)?;
+                }
+                self.walk_expr(object)?;
+            }
+            ExprKind::Index { object, index } => {
+                self.walk_expr(object)?;
+                self.walk_expr(index)?;
+            }
+            ExprKind::Unary { operand, .. } => self.walk_expr(operand)?,
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.walk_expr(lhs)?;
+                self.walk_expr(rhs)?;
+            }
+            ExprKind::Call { callee, args } => {
+                self.walk_expr(callee)?;
+                for a in args {
+                    self.walk_expr(a)?;
+                }
+            }
+            ExprKind::Try { expr: inner } => self.walk_expr(inner)?,
+            ExprKind::Or {
+                expr: inner,
+                fallback,
+            } => {
+                self.walk_expr(inner)?;
+                self.walk_expr(fallback)?;
+            }
+            ExprKind::Catch {
+                expr: inner, body, ..
+            } => {
+                self.walk_expr(inner)?;
+                for st in body {
+                    self.walk_stmt(st)?;
+                }
+            }
+            ExprKind::Lambda {
+                params, ret, body, ..
+            } => {
+                for (_, pt, psp) in params {
+                    self.instantiate_type_name(pt, *psp)?;
+                }
+                if let Some(rt) = ret {
+                    self.instantiate_type_name(rt, expr.span)?;
+                }
+                for st in body {
+                    self.walk_stmt(st)?;
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Var(_) => {}
+        }
+        Ok(())
+    }
+
+    fn walk_stmt(&mut self, stmt: &mut Stmt) -> Result<(), Diagnostic> {
+        let sp = stmt.span;
+        match &mut stmt.kind {
+            StmtKind::Let { ty, expr, .. } | StmtKind::VarDecl { ty, expr, .. } => {
+                if let Some(t) = ty {
+                    self.instantiate_type_name(t, sp)?;
+                }
+                self.walk_expr(expr)?;
+            }
+            StmtKind::Assign { expr, .. }
+            | StmtKind::ExprStmt { expr }
+            | StmtKind::Fail { expr } => {
+                self.walk_expr(expr)?;
+            }
+            StmtKind::AssignPath { target, expr } => {
+                self.walk_expr(target)?;
+                self.walk_expr(expr)?;
+            }
+            StmtKind::If {
+                cond,
+                then,
+                else_branch,
+            } => {
+                self.walk_expr(cond)?;
+                for s in then {
+                    self.walk_stmt(s)?;
+                }
+                if let Some(eb) = else_branch {
+                    for s in eb {
+                        self.walk_stmt(s)?;
+                    }
+                }
+            }
+            StmtKind::Match { expr, arms } => {
+                self.walk_expr(expr)?;
+                for arm in arms {
+                    if let parser::MatchPattern::EnumVariant { enum_name, .. } = &arm.pattern {
+                        self.ensure_mangled_name_if_generic(enum_name, arm.span)?;
+                    }
+                    for s in &mut arm.body {
+                        self.walk_stmt(s)?;
+                    }
+                }
+            }
+            StmtKind::While { cond, body } => {
+                self.walk_expr(cond)?;
+                for s in body {
+                    self.walk_stmt(s)?;
+                }
+            }
+            StmtKind::ForIn { iterable, body, .. } => {
+                self.walk_expr(iterable)?;
+                for s in body {
+                    self.walk_stmt(s)?;
+                }
+            }
+            StmtKind::Return { expr: Some(expr) } => self.walk_expr(expr)?,
+            StmtKind::Return { expr: None } | StmtKind::Break | StmtKind::Continue => {}
+        }
+        Ok(())
+    }
+}
+
+fn unmangle_simple_type(s: &str) -> TypeName {
+    match s {
+        "int" => TypeName::Int,
+        "float" => TypeName::Float,
+        "bool" => TypeName::Bool,
+        "string" => TypeName::String,
+        "ptr" => TypeName::Ptr,
+        other => TypeName::Named(other.to_string()),
+    }
+}
+
+fn monomorphize_types(program: &mut Program) -> Result<(), Diagnostic> {
+    let mut struct_templates = HashMap::new();
+    let mut concrete_structs = Vec::new();
+    for s in program.structs.drain(..) {
+        if s.type_params.is_empty() {
+            concrete_structs.push(s);
+        } else {
+            struct_templates.insert(s.name.clone(), s);
+        }
+    }
+    let mut enum_templates = HashMap::new();
+    let mut concrete_enums = Vec::new();
+    for e in program.enums.drain(..) {
+        if e.type_params.is_empty() {
+            concrete_enums.push(e);
+        } else {
+            enum_templates.insert(e.name.clone(), e);
+        }
+    }
+
+    let mut ctx = TypeMonoCtx {
+        struct_templates,
+        enum_templates,
+        inst_structs: HashMap::new(),
+        inst_enums: HashMap::new(),
+        total: 0,
+    };
+
+    for s in &mut concrete_structs {
+        for f in &mut s.fields {
+            ctx.instantiate_type_name(&mut f.ty, f.span)?;
+        }
+    }
+    for f in &mut program.functions {
+        for (_, pt, psp) in &mut f.params {
+            ctx.instantiate_type_name(pt, *psp)?;
+        }
+        if let Some(rt) = &mut f.ret {
+            ctx.instantiate_type_name(rt, f.name_span)?;
+        }
+        for st in &mut f.body {
+            ctx.walk_stmt(st)?;
+        }
+    }
+
+    concrete_structs.extend(ctx.inst_structs.into_values());
+    concrete_enums.extend(ctx.inst_enums.into_values());
+    program.structs = concrete_structs;
+    program.enums = concrete_enums;
+    Ok(())
 }

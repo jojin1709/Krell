@@ -397,6 +397,12 @@ impl Loader {
                 self.rewrite_type(file, span, k, self_mod, local_structs, aliases)?;
                 self.rewrite_type(file, span, v, self_mod, local_structs, aliases)
             }
+            TypeName::Generic(_, args) => {
+                for a in args {
+                    self.rewrite_type(file, span, a, self_mod, local_structs, aliases)?;
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }

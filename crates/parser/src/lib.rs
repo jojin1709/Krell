@@ -32,6 +32,7 @@ pub enum TypeName {
     String,
     Ptr,
     Named(String),
+    Generic(String, Vec<TypeName>),
     Qualified(String, String),
     Array(Box<TypeName>),
     Map(Box<TypeName>, Box<TypeName>),
@@ -49,6 +50,7 @@ pub struct StructDef {
     pub name: String,
     pub name_span: Span,
     pub is_pub: bool,
+    pub type_params: Vec<String>,
     pub annotations: Vec<Annotation>,
     pub fields: Vec<StructField>,
 }
@@ -58,7 +60,31 @@ pub struct EnumDef {
     pub name: String,
     pub name_span: Span,
     pub is_pub: bool,
+    pub type_params: Vec<String>,
     pub variants: Vec<(String, Span)>,
+}
+
+/// Deterministic mangled name for generic type instantiations (e.g. `Box[int]` -> `Box__int`).
+pub fn mangle_type_name_arg(t: &TypeName) -> String {
+    match t {
+        TypeName::Int => "int".to_string(),
+        TypeName::Float => "float".to_string(),
+        TypeName::Bool => "bool".to_string(),
+        TypeName::String => "string".to_string(),
+        TypeName::Ptr => "ptr".to_string(),
+        TypeName::Named(n) => n.clone(),
+        TypeName::Generic(n, args) => {
+            let parts: Vec<String> = args.iter().map(mangle_type_name_arg).collect();
+            format!("{n}__{}", parts.join("_"))
+        }
+        TypeName::Qualified(m, n) => format!("{m}_{n}"),
+        TypeName::Array(inner) => format!("arr_{}", mangle_type_name_arg(inner)),
+        TypeName::Map(k, v) => format!(
+            "map_{}_{}",
+            mangle_type_name_arg(k),
+            mangle_type_name_arg(v)
+        ),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -490,6 +516,20 @@ impl<'a> Parser<'a> {
                         p.expect(&TokenKind::RBracket)?;
                         return Ok(TypeName::Map(Box::new(key_ty), Box::new(val_ty)));
                     }
+                    if p.eat(&TokenKind::LBracket) {
+                        if p.at(&TokenKind::RBracket) {
+                            return Err(p.err_at("generic type argument list cannot be empty"));
+                        }
+                        let mut args = Vec::new();
+                        while !p.at(&TokenKind::RBracket) && !p.at(&TokenKind::Eof) {
+                            args.push(p.expect_type()?);
+                            if !p.eat(&TokenKind::Comma) {
+                                break;
+                            }
+                        }
+                        p.expect(&TokenKind::RBracket)?;
+                        return Ok(TypeName::Generic(name, args));
+                    }
                     if p.eat(&TokenKind::Dot) {
                         let (member, _) = p.expect_ident()?;
                         return Ok(TypeName::Qualified(name, member));
@@ -678,9 +718,65 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_optional_type_params(&mut self) -> Result<Vec<String>, Diagnostic> {
+        let mut type_params = Vec::new();
+        if self.eat(&TokenKind::LBracket) {
+            if self.at(&TokenKind::RBracket) {
+                return Err(self.err_at("type parameter list cannot be empty"));
+            }
+            while !self.at(&TokenKind::RBracket) && !self.at(&TokenKind::Eof) {
+                let (tp, tpspan) = self.expect_ident()?;
+                if type_params.contains(&tp) {
+                    return Err(self.err_at_span(
+                        tpspan,
+                        &format!("duplicate type parameter '{}'", tp),
+                        "Give each type parameter a unique name.",
+                    ));
+                }
+                type_params.push(tp);
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBracket)?;
+        }
+        Ok(type_params)
+    }
+
+    fn try_parse_generic_args(&mut self) -> Option<Vec<TypeName>> {
+        if !self.at(&TokenKind::LBracket) {
+            return None;
+        }
+        let saved = self.pos;
+        self.advance(); // '['
+        if self.at(&TokenKind::RBracket) {
+            self.pos = saved;
+            return None;
+        }
+        let mut args = Vec::new();
+        while !self.at(&TokenKind::RBracket) && !self.at(&TokenKind::Eof) {
+            match self.expect_type() {
+                Ok(ty) => args.push(ty),
+                Err(_) => {
+                    self.pos = saved;
+                    return None;
+                }
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        if !self.eat(&TokenKind::RBracket) || args.is_empty() {
+            self.pos = saved;
+            return None;
+        }
+        Some(args)
+    }
+
     fn parse_enum_def(&mut self) -> Result<EnumDef, Diagnostic> {
         self.expect(&TokenKind::KwEnum)?;
         let (name, name_span) = self.expect_ident()?;
+        let type_params = self.parse_optional_type_params()?;
         self.expect(&TokenKind::LBrace)?;
         let mut variants = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
@@ -693,6 +789,7 @@ impl<'a> Parser<'a> {
             name,
             name_span,
             is_pub: false,
+            type_params,
             variants,
         })
     }
@@ -710,12 +807,15 @@ impl<'a> Parser<'a> {
                 } else {
                     let name = s;
                     self.advance();
+                    let enum_name = if let Some(args) = self.try_parse_generic_args() {
+                        let parts: Vec<String> = args.iter().map(mangle_type_name_arg).collect();
+                        format!("{name}__{}", parts.join("_"))
+                    } else {
+                        name
+                    };
                     self.expect(&TokenKind::Dot)?;
                     let (variant, _) = self.expect_ident()?;
-                    MatchPattern::EnumVariant {
-                        enum_name: name,
-                        variant,
-                    }
+                    MatchPattern::EnumVariant { enum_name, variant }
                 }
             } else if let Some(TokenKind::Int(n)) = self.peek().map(|t| t.kind.clone()) {
                 self.advance();
@@ -798,6 +898,7 @@ impl<'a> Parser<'a> {
     fn parse_struct_def(&mut self) -> Result<StructDef, Diagnostic> {
         self.expect(&TokenKind::KwStruct)?;
         let (name, name_span) = self.expect_ident()?;
+        let type_params = self.parse_optional_type_params()?;
         self.expect(&TokenKind::LBrace)?;
         let mut fields = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
@@ -818,6 +919,7 @@ impl<'a> Parser<'a> {
             name,
             name_span,
             is_pub: false,
+            type_params,
             annotations: Vec::new(),
             fields,
         })
@@ -1480,6 +1582,50 @@ impl<'a> Parser<'a> {
                             fields,
                         },
                     });
+                }
+                if self.allow_struct_lit
+                    && matches!(self.peek_next().map(|n| &n.kind), Some(TokenKind::LBracket))
+                {
+                    let saved = self.pos;
+                    self.advance(); // ident
+                    if let Some(args) = self.try_parse_generic_args() {
+                        let parts: Vec<String> = args.iter().map(mangle_type_name_arg).collect();
+                        let mangled = format!("{name}__{}", parts.join("_"));
+                        if self.eat(&TokenKind::LBrace) {
+                            let mut fields = Vec::new();
+                            while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+                                let (fname, fspan) = self.expect_ident()?;
+                                self.expect(&TokenKind::Colon)?;
+                                let fexpr = self.parse_expr()?;
+                                fields.push((fname, fexpr, fspan));
+                                if !self.eat(&TokenKind::Comma) {
+                                    break;
+                                }
+                            }
+                            self.expect(&TokenKind::RBrace)?;
+                            return Ok(Expr {
+                                span: sp,
+                                kind: ExprKind::StructLit {
+                                    name: mangled,
+                                    fields,
+                                },
+                            });
+                        }
+                        if self.eat(&TokenKind::Dot) {
+                            let (variant, _) = self.expect_ident()?;
+                            return Ok(Expr {
+                                span: sp,
+                                kind: ExprKind::Field {
+                                    object: Box::new(Expr {
+                                        span: sp,
+                                        kind: ExprKind::Var(mangled),
+                                    }),
+                                    name: variant,
+                                },
+                            });
+                        }
+                    }
+                    self.pos = saved;
                 }
                 if self.allow_struct_lit
                     && matches!(self.peek_next().map(|n| &n.kind), Some(TokenKind::LBrace))

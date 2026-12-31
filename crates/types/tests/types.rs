@@ -771,3 +771,47 @@ fun main() {
 "#;
     assert!(check_src(unrestricted).is_ok());
 }
+
+#[test]
+fn generic_structs_and_enums_monomorphize_and_check_arity() {
+    let ok = r#"
+struct Box[T] { value: T }
+struct Pair[A, B] { first: A, second: B }
+enum Option[T] { Some, None }
+enum Result[T, E] { Ok, Err }
+
+fun unbox_int(b: Box[int]) -> int {
+    return b.value
+}
+
+fun main() {
+    let bi: Box[int] = Box[int] { value: 42 }
+    let bs: Box[string] = Box[string] { value: "hi" }
+    let p: Pair[int, string] = Pair[int, string] { first: unbox_int(bi), second: bs.value }
+    let opt: Option[string] = Option[string].Some
+    let res: Result[int, string] = Result[int, string].Ok
+    match opt {
+        Option[string].Some => say(p.second)
+        Option[string].None => say("none")
+    }
+    match res {
+        Result[int, string].Ok => say(p.first)
+        Result[int, string].Err => say("err")
+    }
+}
+"#;
+    assert!(check_src(ok).is_ok(), "err: {:?}", check_src(ok));
+
+    let bad_arity = r#"
+struct Box[T] { value: T }
+fun main() {
+    let _b: Box[int, string] = Box[int, string] { value: 1 }
+}
+"#;
+    let err = check_src(bad_arity).unwrap_err();
+    assert!(
+        err.message.contains("expects 1 type argument"),
+        "got: {}",
+        err.message
+    );
+}
