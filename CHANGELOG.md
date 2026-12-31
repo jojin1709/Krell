@@ -8,6 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.11.1] — 2026-12-31
+
+Feature-freeze hardening, test isolation, and documentation accuracy release. No new features.
+
+### Fixed
+- **Block `extern "C"` inside restricted functions (`@allow` / `@limit`):** added static fixed-point reachability check (`crates/types/src/restrictions.rs`) rejecting `extern "C"` calls inside any function annotated with `@allow` or `@limit` — directly or transitively through helpers, inline lambdas, `spawn`/`scope`/`race`, `map`/`filter`/`reduce`, and imported modules.
+- **Test isolation in `krell-runtime`:** guarded all 21 `krell-runtime` unit tests with `test_store_guard()` and added a `Drop` guard to always clear `KRELL_TEST_MODE`, eliminating parallel test flakes.
+- **Docs accuracy:** updated `docs/learn.html`, `docs/playground.html`, `README.md`, `INSTALL.md`, `docs/index.html`, and `spec/grammar.md` for `v0.11.1`, explicitly listing what does **not** work in each target/surface.
+
+---
+
 ## [0.11.0] — 2026-12-30
 
 AI-agent streaming, incremental tooling, FFI module ergonomics, and pure-compute WebAssembly build release adding **streaming HTTP/SSE** (`http_stream_open/next/close`), **per-module caching & incremental `krell check` / LSP**, **imported `extern "C"` merging + SQLite FFI & retry/backoff examples**, and **`krell build --target wasm32`**.

@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Language-Rust-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Backend-Cranelift-30363d?style=flat-square" alt="Cranelift">
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D6?style=flat-square" alt="Windows, Linux, macOS">
-  <img src="https://img.shields.io/badge/Status-v0.11.0%20Latest-238636?style=flat-square" alt="Status">
+  <img src="https://img.shields.io/badge/Status-v0.11.1%20Latest-238636?style=flat-square" alt="Status">
   <a href="https://github.com/jojin1709/krell/actions/workflows/ci.yml"><img src="https://github.com/jojin1709/krell/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-30363d?style=flat-square" alt="License"></a>
   <br>
@@ -127,7 +127,7 @@ Nested `@limit` and `@allow` scopes are **tighten-only** (inner functions cannot
 
 ### Use Krell (no Rust, MinGW, or Visual Studio needed)
 
-Download **`krell-windows-x86_64.zip`** (or Linux/macOS `.tar.gz` + `.sha256` checksums) from the **[`v0.11.0` release](https://github.com/jojin1709/Krell/releases/tag/v0.11.0)** and unzip it — nothing else to install:
+Download **`krell-windows-x86_64.zip`** (or Linux/macOS `.tar.gz` + `.sha256` checksums) from the **[`v0.11.1` release](https://github.com/jojin1709/Krell/releases/tag/v0.11.1)** and unzip it — nothing else to install:
 
 ```powershell
 .\krell.exe --version
@@ -177,11 +177,11 @@ cargo run -p cli -- run examples/config.krl
 | `krell test [path]` | Discover and run `*_test.krl` files with `KRELL_CHECK_LEAKS=1`, reporting pass/fail timings. |
 | `krell fmt [--check] <file>` | Format a `.krl` source file in place (4-space indent, LF newlines, idempotent) or check formatting in CI. |
 | `krell lsp` | Run the stdio Language Server Protocol server (diagnostics, hover, definition, completion, formatting). |
-| `krell version` / `--version` | Print the Krell version (`krell 0.11.0`). |
+| `krell version` / `--version` | Print the Krell version (`krell 0.11.1`). |
 
 ### VS Code Extension
 
-Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** (or download `krell-lang-0.11.0.vsix` from [`editors/vscode/`](editors/vscode)):
+Install **`jojin1709.krell-lang`** from the **[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=jojin1709.krell-lang)** (or download `krell-lang-0.11.1.vsix` from [`editors/vscode/`](editors/vscode)):
 
 ```powershell
 code --install-extension jojin1709.krell-lang
@@ -199,6 +199,10 @@ Includes syntax highlighting, snippets, live errors, hover, go-to-definition, co
 - **`@allow` / `@limit` are safety limits, not a secure sandbox**: They guard against runaway budgets and accidental file/network access within a thread tree, but do not provide OS-level isolation (for example, filesystem checks have a check-then-open TOCTOU race). See [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md).
 - **`sqrt()` on negatives**: Returns `NaN` (standard IEEE 754 behavior).
 - **Platform & TLS**: Full native E2E tests pass on **Windows `x86_64`**, **Linux `x86_64`**, and **macOS `arm64`** on the production 16-shard `ShardedStore`. Prebuilt binaries ship for Windows `x86_64`, Linux `x86_64`, and macOS `arm64` via GitHub Releases (plus `krell build --target wasm32` for pure/compute `.wasm` modules). HTTPS/TLS uses `native-tls` (SChannel on Windows MSVC, OpenSSL on Linux, Security.framework on macOS); `windows-gnu` source builds fall back to plain `http://`.
+- **What does NOT work in each target**:
+  - **Restricted functions (`@allow` / `@limit`)**: cannot call `extern "C"` (directly or via helpers, lambdas, `spawn`/`scope`/`race`, or imported modules) — rejected at compile time.
+  - **`krell build --target wasm32`**: pure compute only (`int`, `float`, `bool`, `void`). No `fs`, `net`, threads, `extern "C"`, fallible `-> T !`, or heap types (`string`, `struct`, arrays, maps, `json`, `ptr`).
+  - **Browser Playground (`playground.html`)**: no `fs`, JSON, HTTP/HTTPS/SSE, TCP, threads, `extern "C"`, `mock_*`/`prop_*`, `csv_parse`/`regex_*`, multi-file imports, or runtime `@limit`/`@allow` enforcement.
 
 ---
 

@@ -5370,6 +5370,7 @@ mod tests {
 
     #[test]
     fn str_eq_works() {
+        let _g = test_store_guard();
         let a = unsafe { krell_rt_new_string(b"abc".as_ptr() as i64, 3) };
         let b = unsafe { krell_rt_new_string(b"abc".as_ptr() as i64, 3) };
         let c = unsafe { krell_rt_new_string(b"def".as_ptr() as i64, 3) };
@@ -5382,6 +5383,7 @@ mod tests {
 
     #[test]
     fn say_functions_do_not_panic() {
+        let _g = test_store_guard();
         krell_rt_say_int(42);
         krell_rt_say_bool(1);
         krell_rt_say_bool(0);
@@ -5393,6 +5395,7 @@ mod tests {
 
     #[test]
     fn m2_iterative_release_100k_deep_chain_reaches_zero() {
+        let _g = test_store_guard();
         let mut st = Store::new();
         st.register_struct(0, "Node".to_string(), 2);
         st.register_struct_field(0, 0, "val".to_string(), ValKind::Int);
@@ -5419,6 +5422,7 @@ mod tests {
 
     #[test]
     fn m2_self_assign_and_array_element_self_assign() {
+        let _g = test_store_guard();
         let mut st = Store::new();
         let s = st.insert(HeapObj::Str("hello".to_string()));
         let arr = st.insert(HeapObj::Array {
@@ -5458,6 +5462,7 @@ mod tests {
 
     #[test]
     fn m2_say_formats_structs_arrays_and_cycles() {
+        let _g = test_store_guard();
         let mut st = Store::new();
         st.register_struct(0, "Point".to_string(), 2);
         st.register_struct_field(0, 0, "x".to_string(), ValKind::Int);
@@ -5504,6 +5509,7 @@ mod tests {
 
     #[test]
     fn m2_error_messages_include_file_and_line() {
+        let _g = test_store_guard();
         let dz = format_div_zero_error("math.krl", 7);
         assert!(dz.contains("math.krl:7"));
         assert!(dz.contains("division by zero"));
@@ -5553,6 +5559,7 @@ mod tests {
 
     #[test]
     fn m5_contract_steps_memory_and_tighten_only_nesting() {
+        let _g = test_store_guard();
         let mut st = Store::new();
         st.push_limit("outer".to_string(), Some(1024), Some(10));
         assert!(st.charge_step("a.krl", 1).is_none()); // outer: 9
@@ -5578,6 +5585,7 @@ mod tests {
 
     #[test]
     fn m5_perm_prefix_traversal_and_tighten_only_nesting() {
+        let _g = test_store_guard();
         assert!(path_allowed_by_prefix("data/report.txt", "data/"));
         assert!(path_allowed_by_prefix("data/sub/a.json", "data/"));
         assert!(!path_allowed_by_prefix("data/../secret.txt", "data/"));
@@ -5610,6 +5618,7 @@ mod tests {
 
     #[test]
     fn m6_collect_cycles_frees_unreachable_cycles_only() {
+        let _g = test_store_guard();
         let mut st = Store::new();
         // Rooted object must survive.
         let keep = st.insert(HeapObj::Str("alive".to_string()));
@@ -5647,6 +5656,7 @@ mod tests {
 
     #[test]
     fn sec_allow_attacks_traversal_abs_unc_case_and_symlink() {
+        let _g = test_store_guard();
         // Traversal
         assert!(!path_allowed_by_prefix("data/../secret.txt", "data/"));
         assert!(!path_allowed_by_prefix(
@@ -5671,6 +5681,7 @@ mod tests {
 
     #[test]
     fn sec_thread_inherits_allow_and_cannot_escape() {
+        let _g = test_store_guard();
         unsafe {
             krell_rt_perm_push(
                 b"parent".as_ptr() as i64,
@@ -5784,6 +5795,7 @@ mod tests {
 
     #[test]
     fn sec_limit_per_thread_tree_1_100_nested_and_isolation() {
+        let _g = test_store_guard();
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         // 1. Single spawned thread shares parent's step budget (cannot pop or escape).
@@ -5886,6 +5898,7 @@ mod tests {
 
     #[test]
     fn scoped_concurrency_joins_races_timeouts_and_inherits_contracts() {
+        let _g = test_store_guard();
         use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
         // 1. scope() deterministically joins all spawned children (including nested scopes).
@@ -5963,6 +5976,14 @@ mod tests {
 
     #[test]
     fn test_scoped_mocks_respect_allow_and_test_mode() {
+        let _g = test_store_guard();
+        struct TestModeGuard;
+        impl Drop for TestModeGuard {
+            fn drop(&mut self) {
+                std::env::remove_var("KRELL_TEST_MODE");
+            }
+        }
+        let _tm = TestModeGuard;
         // Test-mode gated unit check using a fresh in-memory mock map.
         let path = "virtual/hello.txt";
         let url = "http://mock.local/ping";
@@ -6059,6 +6080,7 @@ mod tests {
 
     #[test]
     fn property_generators_are_deterministic_and_shrink_counterexamples() {
+        let _g = test_store_guard();
         // 1. Same seed yields identical sequence across int, float, bool, string, array.
         krell_rt_prop_seed(12345);
         let a_i = krell_rt_prop_int(-100, 100);
@@ -6111,6 +6133,13 @@ mod tests {
     #[test]
     fn http_stream_mock_chunks_perms_and_close() {
         let _guard = test_store_guard();
+        struct TestModeGuard;
+        impl Drop for TestModeGuard {
+            fn drop(&mut self) {
+                std::env::remove_var("KRELL_TEST_MODE");
+            }
+        }
+        let _tm = TestModeGuard;
         std::env::set_var("KRELL_TEST_MODE", "1");
         let url = "http://mock.krell.test/sse";
         let sse = "data: one\r\n\r\ndata: two\n\ndata: [DONE]";

@@ -692,3 +692,82 @@ fun main() -> ! {
         .message
         .contains("expects 1"));
 }
+
+#[test]
+fn rejects_extern_c_inside_restricted_functions_direct_helper_lambda_and_scope() {
+    // 1. Direct extern "C" inside @allow(net: false)
+    let direct_allow = r#"
+extern "C" fun llabs(x: int) -> int
+@allow(net: false)
+fun main() {
+    say(llabs(-5))
+}
+"#;
+    let err = check_src(direct_allow).expect_err("direct extern inside @allow must fail");
+    assert!(err.message.contains("extern"), "got: {}", err.message);
+
+    // 2. Direct extern "C" inside @limit(steps: 100)
+    let direct_limit = r#"
+extern "C" fun llabs(x: int) -> int
+@limit(steps: 100)
+fun main() {
+    say(llabs(-5))
+}
+"#;
+    let err = check_src(direct_limit).expect_err("direct extern inside @limit must fail");
+    assert!(err.message.contains("extern"), "got: {}", err.message);
+
+    // 3. Indirect extern "C" through a helper function
+    let via_helper = r#"
+extern "C" fun llabs(x: int) -> int
+fun wrap(v: int) -> int {
+    return llabs(v)
+}
+@allow(fs.read: false)
+fun main() {
+    say(wrap(-5))
+}
+"#;
+    let err = check_src(via_helper).expect_err("extern via helper inside @allow must fail");
+    assert!(err.message.contains("extern"), "got: {}", err.message);
+
+    // 4. Indirect extern "C" inside an inline lambda passed to scope()
+    let via_scope_lambda = r#"
+extern "C" fun llabs(x: int) -> int
+@limit(memory: 1MB)
+fun main() {
+    scope(fun() {
+        let _x = llabs(-9)
+    })
+}
+"#;
+    let err =
+        check_src(via_scope_lambda).expect_err("extern inside scope lambda under @limit must fail");
+    assert!(err.message.contains("extern"), "got: {}", err.message);
+
+    // 5. Indirect extern "C" through race()
+    let via_race = r#"
+extern "C" fun llabs(x: int) -> int
+fun a() {
+    let _x = llabs(-1)
+}
+fun b() {
+    let _y = 1
+}
+@allow(net: false)
+fun main() {
+    let _w = race(a, b)
+}
+"#;
+    let err = check_src(via_race).expect_err("extern via race under @allow must fail");
+    assert!(err.message.contains("extern"), "got: {}", err.message);
+
+    // 6. Unrestricted caller calling extern "C" must still succeed.
+    let unrestricted = r#"
+extern "C" fun llabs(x: int) -> int
+fun main() {
+    say(llabs(-5))
+}
+"#;
+    assert!(check_src(unrestricted).is_ok());
+}

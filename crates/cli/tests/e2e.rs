@@ -3257,6 +3257,90 @@ fun main() -> int {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn e2e_security_extern_c_import_and_scope_race_mock_isolation() {
+    let dir = std::env::temp_dir().join(format!(
+        "krell_sec_v0111_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Imported module calling extern "C" MUST be rejected inside restricted main.
+    std::fs::write(
+        dir.join("ffi_helper.krl"),
+        "extern \"C\" fun llabs(x: int) -> int\npub fun abs_c(v: int) -> int { return llabs(v) }\n",
+    )
+    .unwrap();
+    let entry = dir.join("main.krl");
+    std::fs::write(
+        &entry,
+        "import \"ffi_helper.krl\" as fh\n@allow(net: false)\nfun main() { say(fh.abs_c(-7)) }\n",
+    )
+    .unwrap();
+    let chk = std::process::Command::new(krell_bin())
+        .args(["check", entry.to_str().unwrap()])
+        .output()
+        .expect("check restricted import extern");
+    assert!(
+        !chk.status.success(),
+        "expected compile error for imported extern in @allow"
+    );
+    let stderr = String::from_utf8_lossy(&chk.stderr);
+    assert!(stderr.contains("extern"), "stderr: {stderr}");
+
+    // 2. scope / race / http_stream_open / mock_http cannot bypass @allow(net: false).
+    let scope_krl = dir.join("scope_stream_test.krl");
+    std::fs::write(
+        &scope_krl,
+        r#"
+fun try_stream_in_worker() {
+    let _h = http_stream_open("GET", "http://mock.krell.test/s", "") catch err {
+        if contains(err, "permission denied") {
+            say("worker_denied=ok")
+        } else {
+            say(f"worker_unexpected={err}")
+        }
+        return
+    }
+    say("worker_BYPASSED")
+}
+
+@allow(net: false)
+fun main() -> ! {
+    mock_http("http://mock.krell.test/s", "data: should_never_read\n")
+    scope(fun() {
+        let t = spawn(try_stream_in_worker)
+        join(t)
+    })
+    let _w = race(try_stream_in_worker, try_stream_in_worker)
+    mock_reset()
+}
+"#,
+    )
+    .unwrap();
+    let run = std::process::Command::new(krell_bin())
+        .args(["run", scope_krl.to_str().unwrap()])
+        .env("KRELL_TEST_MODE", "1")
+        .env("KRELL_CHECK_LEAKS", "1")
+        .output()
+        .expect("run scope/race mock denial test");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let rerr = String::from_utf8_lossy(&run.stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(run.status.success(), "stdout: {stdout}\nstderr: {rerr}");
+    assert!(!stdout.contains("BYPASSED"), "stdout: {stdout}");
+    assert_eq!(
+        stdout.matches("worker_denied=ok").count(),
+        3,
+        "expected all 3 workers (1 scope + 2 race) denied; stdout: {stdout}"
+    );
+}
+
 fn serde_json_quote(s: &str) -> String {
     let mut out = String::from("\"");
     for ch in s.chars() {

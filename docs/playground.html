@@ -77,7 +77,7 @@
       <div class="pg-head">
         <div>
           <h1 class="pg-title">Krell Playground</h1>
-          <p class="pg-note">Lightweight browser interpreter preview — for native speed, download Krell or run <code>cargo install krell-cli</code>.</p>
+          <p class="pg-note">Krell <strong>v0.11.1</strong> browser playground (WebAssembly) — for native speed and host APIs, download Krell or run <code>cargo install krell-cli</code>.</p>
         </div>
         <div class="pg-controls">
           <select id="preset" class="pg-select" aria-label="Example preset">
@@ -115,12 +115,18 @@
       </div>
 
       <p class="pg-meta">
-        Powered by real Krell compiled to WebAssembly: supports <code>fun</code>, <code>let</code>/<code>var</code>,
+        Powered by real Krell compiled to WebAssembly (<code>v0.11.1</code>): supports <code>fun</code>, <code>let</code>/<code>var</code>,
         <code>if</code>/<code>else if</code>/<code>else</code>, <code>while</code>, <code>for-in</code>,
         <code>struct</code>, <code>enum</code>/<code>match</code>, <code>impl</code> methods,
         <code>!</code>/<code>try</code>/<code>or</code>/<code>catch</code>, <code>f"..."</code>,
         arrays, maps, <code>map</code>/<code>filter</code>/<code>reduce</code>, and <code>say()</code>.
-        For file I/O, JSON, HTTP/HTTPS, threads, and <code>@limit</code>/<code>@allow</code>, run natively on your machine.
+        <br />
+        <strong>What does not work here:</strong> file I/O (<code>read_file</code>/<code>write_file</code>/etc.),
+        JSON, HTTP/HTTPS/SSE streaming (<code>http_stream_*</code>), TCP sockets, threads
+        (<code>spawn</code>/<code>scope</code>/<code>race</code>), <code>extern "C"</code> FFI,
+        <code>mock_*</code>/<code>prop_*</code>, <code>csv_parse</code>/<code>regex_*</code>,
+        multi-file imports, and runtime <code>@limit</code>/<code>@allow</code> enforcement.
+        For those, run natively on your machine.
       </p>
     </div>
   </main>

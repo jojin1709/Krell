@@ -4410,10 +4410,12 @@ impl Checker {
 }
 
 mod generics;
+mod restrictions;
 pub use generics::monomorphize;
 
 pub fn check(program: &Program) -> Result<(), Diagnostic> {
     let mono = monomorphize(program)?;
     let mut c = Checker::new(&mono);
-    c.check_program()
+    c.check_program()?;
+    restrictions::check_no_extern_in_restricted(&mono)
 }
