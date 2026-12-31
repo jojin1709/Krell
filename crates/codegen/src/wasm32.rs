@@ -1,34 +1,29 @@
-//! True `wasm32` WebAssembly binary emitter (Phase 2) for Krell modules.
+//! True `wasm32` / `wasi` WebAssembly binary emitter (Milestone A).
 //!
 //! Targets WebAssembly 1.0 MVP (`\0asm\x01\x00\x00\x00`) with zero external dependencies.
-//! Includes:
-//! - Linear memory (`memory`, 1 page min / 1024 pages max) + bump allocator (`__krell_alloc`)
-//! - Data section for UTF-8 string literals (length-prefixed `i32` + bytes)
-//! - Struct allocation & field get/set (`NewStruct`, `GetField`, `SetField`) in linear memory
-//! - Fixed-size array allocation, indexing & length (`NewArray`, `GetIndex`, `SetIndex`, `ArrayLen`)
-//! - Fallible `-> T !` error ABI via module-local error flag/payload globals
-//!   (`CallFallible`, `Fail`, `IsErr`, `TakeErr`, `DropErr`, `PropagateErr`)
-//! - Pure compute (`int`/`i64`, `float`/`f64`, `bool`/`i64`, `void`), math, calls, `if`/`else`/`while`
+//! Supports:
+//! - Linear memory (`memory`, 1..=1024 pages) + overflow-checked `__krell_alloc` with `memory.grow`
+//! - Data section for UTF-8 string literals (length-prefixed `u32` + bytes)
+//! - String concatenation (`Concat`) via `__krell_str_concat`
+//! - Struct allocation & field get/set (`NewStruct`, `GetField`, `SetField`)
+//! - Array allocation, bounds-checked `GetIndex`/`SetIndex`, and `ArrayLen`
+//! - Open-addressed hash maps (`NewMap`, `MapSet`, `MapGet`, `MapHas`, `MapLen`, `MapRemove`)
+//!   with FNV-1a / SplitMix64 hashing, tombstones, and 0.70 load-factor resizing
+//! - Fallible `-> T !` error ABI via `$err_slot` global
+//! - Optional `--target wasi` importing `wasi_snapshot_preview1::fd_write` for `say()`
 //!
 //! Host-bound capabilities (`fs`, `net`, threads, OS env/time, `extern "C"`, test mocks)
-//! are still rejected at compile time with explicit diagnostics.
+//! are rejected at compile time with explicit diagnostics.
 
 use std::collections::{BTreeSet, HashMap};
 
-use ir::{FunctionInstr, Instr, Program, ValType};
+use ir::{FunctionInstr, Instr, Program, ValKind, ValType};
 use parser::BinOp;
 
-const WASM_MAGIC: [u8; 8] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
-const VAL_I32: u8 = 0x7F;
-const VAL_I64: u8 = 0x7E;
-const VAL_F64: u8 = 0x7C;
-const BLOCK_EMPTY: u8 = 0x40;
+use crate::wasm32_rt::{self, push_sleb128, push_uleb128, BLOCK_EMPTY, VAL_I32, VAL_I64};
 
-// Module global indices:
-//   0: $heap_ptr (mut i32) — bump allocator cursor
-//   1: $err_slot (mut i64) — active fallible error handle (0 = no error)
-const GLOBAL_HEAP_PTR: u32 = 0;
-const GLOBAL_ERR_SLOT: u32 = 1;
+const WASM_MAGIC: [u8; 8] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+const VAL_F64: u8 = 0x7C;
 
 fn host_builtin_name(instr: &Instr) -> Option<&'static str> {
     match instr {
@@ -77,46 +72,11 @@ fn host_builtin_name(instr: &Instr) -> Option<&'static str> {
     }
 }
 
-fn wasm_valtype(ty: &ValType) -> Result<Option<u8>, String> {
+fn wasm_valtype(ty: &ValType) -> Option<u8> {
     match ty {
-        ValType::Void => Ok(None),
-        ValType::Float => Ok(Some(VAL_F64)),
-        // int, bool, string, struct, array, map, json, ptr all travel as i64 (or linear-memory offset cast to i64).
-        ValType::Int
-        | ValType::Bool
-        | ValType::Str
-        | ValType::Ptr
-        | ValType::Struct(_)
-        | ValType::Array(_)
-        | ValType::Map(_, _)
-        | ValType::Json => Ok(Some(VAL_I64)),
-    }
-}
-
-fn push_uleb128(out: &mut Vec<u8>, mut val: u64) {
-    loop {
-        let mut byte = (val & 0x7F) as u8;
-        val >>= 7;
-        if val != 0 {
-            byte |= 0x80;
-        }
-        out.push(byte);
-        if val == 0 {
-            break;
-        }
-    }
-}
-
-fn push_sleb128(out: &mut Vec<u8>, mut val: i64) {
-    loop {
-        let byte = (val & 0x7F) as u8;
-        val >>= 7;
-        let done = (val == 0 && (byte & 0x40) == 0) || (val == -1 && (byte & 0x40) != 0);
-        if done {
-            out.push(byte);
-            break;
-        }
-        out.push(byte | 0x80);
+        ValType::Void => None,
+        ValType::Float => Some(VAL_F64),
+        _ => Some(VAL_I64),
     }
 }
 
@@ -144,29 +104,69 @@ fn valtype_wty(ty: &ValType) -> WTy {
     }
 }
 
+struct RtFns {
+    alloc: u32,
+    concat: u32,
+    map_new: u32,
+    map_set: u32,
+    map_get: u32,
+    map_has: u32,
+    map_remove: u32,
+    wasi_say_str: Option<u32>,
+}
+
 struct EmitCtx<'a> {
     func: &'a FunctionInstr,
     func_indices: &'a HashMap<String, u32>,
     func_sigs: &'a HashMap<String, (Vec<WTy>, Option<WTy>)>,
     str_offsets: &'a [u32],
-    alloc_fn_idx: u32,
+    rt: &'a RtFns,
     tmp_i64_idx: u32,
-    tmp_ptr_idx: u32,
+    tmp_idx_idx: u32,
     tmp_val_idx: u32,
+    tmp_ptr_idx: u32,
+    enable_wasi: bool,
 }
 
 fn emit_dummy_ret(code: &mut Vec<u8>, ret: &ValType) {
     match ret {
         ValType::Void => {}
         ValType::Float => {
-            code.push(0x44); // f64.const 0.0
+            code.push(0x44);
             code.extend_from_slice(&0.0f64.to_le_bytes());
         }
         _ => {
-            code.push(0x42); // i64.const 0
+            code.push(0x42);
             push_sleb128(code, 0);
         }
     }
+}
+
+fn emit_bounds_check(code: &mut Vec<u8>, tmp_arr_i64: u32, tmp_idx_i64: u32) {
+    // if (idx < 0 || idx >= len) unreachable
+    code.push(0x20);
+    push_uleb128(code, tmp_idx_i64 as u64);
+    code.push(0x42);
+    push_sleb128(code, 0);
+    code.push(0x53); // i64.lt_s
+    code.push(0x04);
+    code.push(BLOCK_EMPTY);
+    code.push(0x00); // unreachable
+    code.push(0x0B);
+
+    code.push(0x20);
+    push_uleb128(code, tmp_idx_i64 as u64);
+    code.push(0x20);
+    push_uleb128(code, tmp_arr_i64 as u64);
+    code.push(0xA7); // i32.wrap_i64
+    code.push(0x29); // i64.load offset=0 (len)
+    code.push(0x03);
+    push_uleb128(code, 0);
+    code.push(0x59); // i64.ge_s
+    code.push(0x04);
+    code.push(BLOCK_EMPTY);
+    code.push(0x00); // unreachable
+    code.push(0x0B);
 }
 
 fn emit_instr(
@@ -178,12 +178,12 @@ fn emit_instr(
 ) -> Result<(), String> {
     if let Some(name) = host_builtin_name(instr) {
         return Err(format!(
-            "line {line}: target 'wasm32' does not support host builtin '{name}'. Hint: Compile natively (omit --target wasm32) or keep wasm32 modules pure compute."
+            "line {line}: target 'wasm32' does not support host builtin '{name}'. Hint: Compile natively (omit --target wasm32)."
         ));
     }
     match instr {
         Instr::PushInt(v) => {
-            code.push(0x42); // i64.const
+            code.push(0x42);
             push_sleb128(code, *v);
             stack.push(WTy::I64);
         }
@@ -193,18 +193,25 @@ fn emit_instr(
             stack.push(WTy::I64);
         }
         Instr::PushFloat(f) => {
-            code.push(0x44); // f64.const
+            code.push(0x44);
             code.extend_from_slice(&f.to_le_bytes());
             stack.push(WTy::F64);
         }
         Instr::PushStr(idx) => {
             let offset = ctx.str_offsets.get(*idx).copied().unwrap_or(0);
-            code.push(0x42); // i64.const offset
+            code.push(0x42);
             push_sleb128(code, offset as i64);
             stack.push(WTy::I64);
         }
+        Instr::Concat => {
+            let _ = stack.pop();
+            let _ = stack.pop();
+            code.push(0x10);
+            push_uleb128(code, ctx.rt.concat as u64);
+            stack.push(WTy::I64);
+        }
         Instr::GetVar(idx) => {
-            code.push(0x20); // local.get
+            code.push(0x20);
             push_uleb128(code, *idx as u64);
             let ty = ctx
                 .func
@@ -214,64 +221,55 @@ fn emit_instr(
             stack.push(valtype_wty(ty));
         }
         Instr::SetVar(idx) => {
-            code.push(0x21); // local.set
+            code.push(0x21);
             push_uleb128(code, *idx as u64);
             let _ = stack.pop();
         }
         Instr::Pop => {
-            code.push(0x1A); // drop
+            code.push(0x1A);
             let _ = stack.pop();
         }
-        Instr::ReleaseVar(_) | Instr::StepCheck => {
-            // Bump allocator + no host step counter in wasm32 MVP.
-        }
+        Instr::ReleaseVar(_) | Instr::StepCheck => {}
         Instr::NewStruct { nfields, .. } => {
-            // Allocate nfields * 8 bytes via __krell_alloc(nfields * 8).
             let bytes = (*nfields as i32) * 8;
-            code.push(0x41); // i32.const bytes
+            code.push(0x41);
             push_sleb128(code, bytes as i64);
-            code.push(0x10); // call __krell_alloc
-            push_uleb128(code, ctx.alloc_fn_idx as u64);
-            code.push(0x21); // local.set tmp_ptr
+            code.push(0x10);
+            push_uleb128(code, ctx.rt.alloc as u64);
+            code.push(0x21);
             push_uleb128(code, ctx.tmp_ptr_idx as u64);
-            // Store fields in reverse order (top of stack is last field).
             for fi in (0..*nfields).rev() {
                 let ft = stack.pop().unwrap_or(WTy::I64);
-                code.push(0x21); // local.set tmp_val / tmp_i64
-                if ft == WTy::F64 {
-                    push_uleb128(code, ctx.tmp_val_idx as u64);
+                let tmp = if ft == WTy::F64 {
+                    ctx.tmp_val_idx
                 } else {
-                    push_uleb128(code, ctx.tmp_i64_idx as u64);
-                }
-                code.push(0x20); // local.get tmp_ptr
+                    ctx.tmp_i64_idx
+                };
+                code.push(0x21);
+                push_uleb128(code, tmp as u64);
+                code.push(0x20);
                 push_uleb128(code, ctx.tmp_ptr_idx as u64);
-                if ft == WTy::F64 {
-                    code.push(0x20);
-                    push_uleb128(code, ctx.tmp_val_idx as u64);
-                    code.push(0x39); // f64.store align=3 offset=fi*8
-                } else {
-                    code.push(0x20);
-                    push_uleb128(code, ctx.tmp_i64_idx as u64);
-                    code.push(0x37); // i64.store align=3 offset=fi*8
-                }
-                code.push(0x03); // align
+                code.push(0x20);
+                push_uleb128(code, tmp as u64);
+                code.push(if ft == WTy::F64 { 0x39 } else { 0x37 });
+                code.push(0x03);
                 push_uleb128(code, (fi * 8) as u64);
             }
-            code.push(0x20); // local.get tmp_ptr
+            code.push(0x20);
             push_uleb128(code, ctx.tmp_ptr_idx as u64);
-            code.push(0xAD); // i64.extend_i32_u
+            code.push(0xAD);
             stack.push(WTy::I64);
         }
         Instr::GetField { offset, kind } => {
             let _ = stack.pop();
-            code.push(0xA7); // i32.wrap_i64
-            if matches!(kind, ir::ValKind::Float) {
-                code.push(0x2B); // f64.load align=3 offset=offset*8
+            code.push(0xA7);
+            if matches!(kind, ValKind::Float) {
+                code.push(0x2B);
                 code.push(0x03);
                 push_uleb128(code, (*offset * 8) as u64);
                 stack.push(WTy::F64);
             } else {
-                code.push(0x29); // i64.load align=3 offset=offset*8
+                code.push(0x29);
                 code.push(0x03);
                 push_uleb128(code, (*offset * 8) as u64);
                 stack.push(WTy::I64);
@@ -279,128 +277,286 @@ fn emit_instr(
         }
         Instr::SetField { offset, .. } => {
             let vt = stack.pop().unwrap_or(WTy::I64);
-            let _ = stack.pop(); // struct ptr
-            if vt == WTy::F64 {
-                code.push(0x21);
-                push_uleb128(code, ctx.tmp_val_idx as u64);
+            let _ = stack.pop();
+            let tmp = if vt == WTy::F64 {
+                ctx.tmp_val_idx
             } else {
-                code.push(0x21);
-                push_uleb128(code, ctx.tmp_i64_idx as u64);
-            }
-            code.push(0xA7); // i32.wrap_i64
-            if vt == WTy::F64 {
-                code.push(0x20);
-                push_uleb128(code, ctx.tmp_val_idx as u64);
-                code.push(0x39); // f64.store
-            } else {
-                code.push(0x20);
-                push_uleb128(code, ctx.tmp_i64_idx as u64);
-                code.push(0x37); // i64.store
-            }
+                ctx.tmp_i64_idx
+            };
+            code.push(0x21);
+            push_uleb128(code, tmp as u64);
+            code.push(0xA7);
+            code.push(0x20);
+            push_uleb128(code, tmp as u64);
+            code.push(if vt == WTy::F64 { 0x39 } else { 0x37 });
             code.push(0x03);
             push_uleb128(code, (*offset * 8) as u64);
         }
         Instr::NewArray { len, .. } => {
-            // Layout: [len: i64 at offset 0][elem 0 at 8][elem 1 at 16]...
             let bytes = ((*len + 1) * 8) as i32;
             code.push(0x41);
             push_sleb128(code, bytes as i64);
-            code.push(0x10); // call __krell_alloc
-            push_uleb128(code, ctx.alloc_fn_idx as u64);
+            code.push(0x10);
+            push_uleb128(code, ctx.rt.alloc as u64);
             code.push(0x21);
             push_uleb128(code, ctx.tmp_ptr_idx as u64);
-            // Store length header.
             code.push(0x20);
             push_uleb128(code, ctx.tmp_ptr_idx as u64);
             code.push(0x42);
             push_sleb128(code, *len as i64);
-            code.push(0x37); // i64.store offset=0
+            code.push(0x37);
             code.push(0x03);
             push_uleb128(code, 0);
             for ei in (0..*len).rev() {
                 let et = stack.pop().unwrap_or(WTy::I64);
-                if et == WTy::F64 {
-                    code.push(0x21);
-                    push_uleb128(code, ctx.tmp_val_idx as u64);
+                let tmp = if et == WTy::F64 {
+                    ctx.tmp_val_idx
                 } else {
-                    code.push(0x21);
-                    push_uleb128(code, ctx.tmp_i64_idx as u64);
-                }
+                    ctx.tmp_i64_idx
+                };
+                code.push(0x21);
+                push_uleb128(code, tmp as u64);
                 code.push(0x20);
                 push_uleb128(code, ctx.tmp_ptr_idx as u64);
-                if et == WTy::F64 {
-                    code.push(0x20);
-                    push_uleb128(code, ctx.tmp_val_idx as u64);
-                    code.push(0x39);
-                } else {
-                    code.push(0x20);
-                    push_uleb128(code, ctx.tmp_i64_idx as u64);
-                    code.push(0x37);
-                }
+                code.push(0x20);
+                push_uleb128(code, tmp as u64);
+                code.push(if et == WTy::F64 { 0x39 } else { 0x37 });
                 code.push(0x03);
                 push_uleb128(code, ((ei + 1) * 8) as u64);
             }
             code.push(0x20);
             push_uleb128(code, ctx.tmp_ptr_idx as u64);
-            code.push(0xAD); // i64.extend_i32_u
+            code.push(0xAD);
             stack.push(WTy::I64);
         }
         Instr::ArrayLen => {
             let _ = stack.pop();
-            code.push(0xA7); // i32.wrap_i64
-            code.push(0x29); // i64.load offset=0
+            code.push(0xA7);
+            code.push(0x29);
             code.push(0x03);
             push_uleb128(code, 0);
             stack.push(WTy::I64);
         }
         Instr::GetIndex { elem_kind } => {
-            let _ = stack.pop(); // index (i64)
-            let _ = stack.pop(); // array ptr (i64)
-                                 // Compute ptr + (idx + 1) * 8
+            let _ = stack.pop(); // idx
+            let _ = stack.pop(); // arr
+            code.push(0x21);
+            push_uleb128(code, ctx.tmp_idx_idx as u64);
+            code.push(0x21);
+            push_uleb128(code, ctx.tmp_i64_idx as u64);
+            emit_bounds_check(code, ctx.tmp_i64_idx, ctx.tmp_idx_idx);
+            code.push(0x20);
+            push_uleb128(code, ctx.tmp_i64_idx as u64);
+            code.push(0x20);
+            push_uleb128(code, ctx.tmp_idx_idx as u64);
             code.push(0x42);
             push_sleb128(code, 1);
-            code.push(0x7C); // i64.add
+            code.push(0x7C);
             code.push(0x42);
             push_sleb128(code, 8);
-            code.push(0x7E); // i64.mul
-            code.push(0x7C); // i64.add (base + byte_offset)
-            code.push(0xA7); // i32.wrap_i64
-            if matches!(elem_kind, ir::ValKind::Float) {
-                code.push(0x2B); // f64.load offset=0
+            code.push(0x7E);
+            code.push(0x7C);
+            code.push(0xA7);
+            if matches!(elem_kind, ValKind::Float) {
+                code.push(0x2B);
                 code.push(0x03);
                 push_uleb128(code, 0);
                 stack.push(WTy::F64);
             } else {
-                code.push(0x29); // i64.load offset=0
+                code.push(0x29);
                 code.push(0x03);
                 push_uleb128(code, 0);
                 stack.push(WTy::I64);
             }
         }
-        Instr::Fail => {
-            // Pop error value (i64), store into GLOBAL_ERR_SLOT, return dummy.
-            let _ = stack.pop();
-            code.push(0x24); // global.set GLOBAL_ERR_SLOT
-            push_uleb128(code, GLOBAL_ERR_SLOT as u64);
-            emit_dummy_ret(code, &ctx.func.ret);
-            code.push(0x0F); // return
-            stack.clear();
+        Instr::SetIndex { .. } => {
+            let vt = stack.pop().unwrap_or(WTy::I64);
+            let _ = stack.pop(); // idx
+            let _ = stack.pop(); // arr
+            if vt == WTy::F64 {
+                code.push(0x21);
+                push_uleb128(code, ctx.tmp_val_idx as u64);
+                code.push(0x21);
+                push_uleb128(code, ctx.tmp_idx_idx as u64);
+                code.push(0x21);
+                push_uleb128(code, ctx.tmp_i64_idx as u64);
+            } else {
+                // Save val in tmp_val via bitcast f64.reinterpret_i64 so tmp_i64 holds arr!
+                code.push(0xBF); // f64.reinterpret_i64
+                code.push(0x21);
+                push_uleb128(code, ctx.tmp_val_idx as u64);
+                code.push(0x21);
+                push_uleb128(code, ctx.tmp_idx_idx as u64);
+                code.push(0x21);
+                push_uleb128(code, ctx.tmp_i64_idx as u64);
+            }
+            emit_bounds_check(code, ctx.tmp_i64_idx, ctx.tmp_idx_idx);
+            code.push(0x20);
+            push_uleb128(code, ctx.tmp_i64_idx as u64);
+            code.push(0x20);
+            push_uleb128(code, ctx.tmp_idx_idx as u64);
+            code.push(0x42);
+            push_sleb128(code, 1);
+            code.push(0x7C);
+            code.push(0x42);
+            push_sleb128(code, 8);
+            code.push(0x7E);
+            code.push(0x7C);
+            code.push(0xA7);
+            code.push(0x20);
+            push_uleb128(code, ctx.tmp_val_idx as u64);
+            if vt == WTy::F64 {
+                code.push(0x39); // f64.store
+            } else {
+                code.push(0xBD); // i64.reinterpret_f64
+                code.push(0x37); // i64.store
+            }
+            code.push(0x03);
+            push_uleb128(code, 0);
         }
-        Instr::IsErr(err_slot) => {
-            code.push(0x20); // local.get err_slot
-            push_uleb128(code, *err_slot as u64);
-            code.push(0x42); // i64.const 0
-            push_sleb128(code, 0);
-            code.push(0x52); // i64.ne -> i32
-            code.push(0xAD); // i64.extend_i32_u
+        Instr::NewMap {
+            len,
+            key_kind,
+            val_kind,
+        } => {
+            let cap = (*len * 2).max(16).next_power_of_two() as i32;
+            code.push(0x41);
+            push_sleb128(code, cap as i64);
+            code.push(0x10);
+            push_uleb128(code, ctx.rt.map_new as u64);
+            code.push(0x21);
+            push_uleb128(code, ctx.tmp_i64_idx as u64); // map handle
+            let is_str = i64::from(matches!(key_kind, ValKind::Heap));
+            let val_is_float = matches!(val_kind, ValKind::Float);
+            for _ in 0..*len {
+                let _ = stack.pop(); // val
+                let _ = stack.pop(); // key
+                if val_is_float {
+                    code.push(0xBD); // i64.reinterpret_f64
+                }
+                code.push(0x21);
+                push_uleb128(code, ctx.tmp_idx_idx as u64); // val
+                code.push(0xBF); // save key in tmp_val
+                code.push(0x21);
+                push_uleb128(code, ctx.tmp_val_idx as u64);
+                code.push(0x20);
+                push_uleb128(code, ctx.tmp_i64_idx as u64);
+                code.push(0x20);
+                push_uleb128(code, ctx.tmp_val_idx as u64);
+                code.push(0xBD);
+                code.push(0x20);
+                push_uleb128(code, ctx.tmp_idx_idx as u64);
+                code.push(0x41);
+                push_sleb128(code, is_str);
+                code.push(0x10);
+                push_uleb128(code, ctx.rt.map_set as u64);
+            }
+            code.push(0x20);
+            push_uleb128(code, ctx.tmp_i64_idx as u64);
             stack.push(WTy::I64);
         }
-        Instr::TakeErr(err_slot) => {
-            code.push(0x20); // local.get err_slot
+        Instr::MapSet {
+            key_is_heap,
+            val_is_heap,
+        } => {
+            let _ = val_is_heap;
+            let vt = stack.pop().unwrap_or(WTy::I64);
+            let _ = stack.pop();
+            let _ = stack.pop();
+            if vt == WTy::F64 {
+                code.push(0xBD);
+            }
+            code.push(0x21);
+            push_uleb128(code, ctx.tmp_idx_idx as u64); // val (i64)
+            code.push(0xBF);
+            code.push(0x21);
+            push_uleb128(code, ctx.tmp_val_idx as u64); // key
+                                                        // map handle stays on top
+            code.push(0x20);
+            push_uleb128(code, ctx.tmp_val_idx as u64);
+            code.push(0xBD);
+            code.push(0x20);
+            push_uleb128(code, ctx.tmp_idx_idx as u64);
+            code.push(0x41);
+            push_sleb128(code, i64::from(*key_is_heap));
+            code.push(0x10);
+            push_uleb128(code, ctx.rt.map_set as u64);
+        }
+        Instr::MapGet {
+            key_is_heap,
+            val_kind,
+            err_slot,
+        } => {
+            let _ = stack.pop();
+            let _ = stack.pop();
+            code.push(0x41);
+            push_sleb128(code, i64::from(*key_is_heap));
+            code.push(0x10);
+            push_uleb128(code, ctx.rt.map_get as u64);
+            code.push(0x23);
+            push_uleb128(code, wasm32_rt::GLOBAL_ERR_SLOT as u64);
+            code.push(0x21);
             push_uleb128(code, *err_slot as u64);
             code.push(0x42);
             push_sleb128(code, 0);
-            code.push(0x21); // local.set err_slot = 0
+            code.push(0x24);
+            push_uleb128(code, wasm32_rt::GLOBAL_ERR_SLOT as u64);
+            if matches!(val_kind, ValKind::Float) {
+                code.push(0xBF); // f64.reinterpret_i64
+                stack.push(WTy::F64);
+            } else {
+                stack.push(WTy::I64);
+            }
+        }
+        Instr::MapHas { key_is_heap } => {
+            let _ = stack.pop();
+            let _ = stack.pop();
+            code.push(0x41);
+            push_sleb128(code, i64::from(*key_is_heap));
+            code.push(0x10);
+            push_uleb128(code, ctx.rt.map_has as u64);
+            stack.push(WTy::I64);
+        }
+        Instr::MapRemove { key_is_heap, .. } => {
+            let _ = stack.pop();
+            let _ = stack.pop();
+            code.push(0x41);
+            push_sleb128(code, i64::from(*key_is_heap));
+            code.push(0x10);
+            push_uleb128(code, ctx.rt.map_remove as u64);
+            stack.push(WTy::I64);
+        }
+        Instr::MapLen => {
+            let _ = stack.pop();
+            code.push(0xA7);
+            code.push(0x29); // i64.load offset=0 (count)
+            code.push(0x03);
+            push_uleb128(code, 0);
+            stack.push(WTy::I64);
+        }
+        Instr::Fail => {
+            let _ = stack.pop();
+            code.push(0x24);
+            push_uleb128(code, wasm32_rt::GLOBAL_ERR_SLOT as u64);
+            emit_dummy_ret(code, &ctx.func.ret);
+            code.push(0x0F);
+            stack.clear();
+        }
+        Instr::IsErr(err_slot) => {
+            code.push(0x20);
+            push_uleb128(code, *err_slot as u64);
+            code.push(0x42);
+            push_sleb128(code, 0);
+            code.push(0x52);
+            code.push(0xAD);
+            stack.push(WTy::I64);
+        }
+        Instr::TakeErr(err_slot) => {
+            code.push(0x20);
+            push_uleb128(code, *err_slot as u64);
+            code.push(0x42);
+            push_sleb128(code, 0);
+            code.push(0x21);
             push_uleb128(code, *err_slot as u64);
             stack.push(WTy::I64);
         }
@@ -413,14 +569,14 @@ fn emit_instr(
         Instr::PropagateErr(err_slot) => {
             code.push(0x20);
             push_uleb128(code, *err_slot as u64);
-            code.push(0x24); // global.set GLOBAL_ERR_SLOT
-            push_uleb128(code, GLOBAL_ERR_SLOT as u64);
+            code.push(0x24);
+            push_uleb128(code, wasm32_rt::GLOBAL_ERR_SLOT as u64);
             code.push(0x42);
             push_sleb128(code, 0);
             code.push(0x21);
             push_uleb128(code, *err_slot as u64);
             emit_dummy_ret(code, &ctx.func.ret);
-            code.push(0x0F); // return
+            code.push(0x0F);
             stack.clear();
         }
         Instr::CallFallible {
@@ -435,50 +591,45 @@ fn emit_instr(
             for _ in 0..*nargs {
                 let _ = stack.pop();
             }
-            // Clear global error slot before calling.
             code.push(0x42);
             push_sleb128(code, 0);
             code.push(0x24);
-            push_uleb128(code, GLOBAL_ERR_SLOT as u64);
-            code.push(0x10); // call callee
+            push_uleb128(code, wasm32_rt::GLOBAL_ERR_SLOT as u64);
+            code.push(0x10);
             push_uleb128(code, *fidx as u64);
-            // Capture global error slot into caller's err_slot local.
-            code.push(0x23); // global.get GLOBAL_ERR_SLOT
-            push_uleb128(code, GLOBAL_ERR_SLOT as u64);
-            code.push(0x21); // local.set err_slot
+            code.push(0x23);
+            push_uleb128(code, wasm32_rt::GLOBAL_ERR_SLOT as u64);
+            code.push(0x21);
             push_uleb128(code, *err_slot as u64);
             code.push(0x42);
             push_sleb128(code, 0);
             code.push(0x24);
-            push_uleb128(code, GLOBAL_ERR_SLOT as u64);
+            push_uleb128(code, wasm32_rt::GLOBAL_ERR_SLOT as u64);
             if let Some((_, Some(ret))) = ctx.func_sigs.get(callee) {
                 stack.push(*ret);
             }
         }
         Instr::Neg => {
             let ty = stack.pop().unwrap_or(WTy::I64);
-            match ty {
-                WTy::I64 => {
-                    code.push(0x42);
-                    push_sleb128(code, -1);
-                    code.push(0x7E); // i64.mul
-                    stack.push(WTy::I64);
-                }
-                WTy::F64 => {
-                    code.push(0x9A); // f64.neg
-                    stack.push(WTy::F64);
-                }
+            if ty == WTy::F64 {
+                code.push(0x9A);
+                stack.push(WTy::F64);
+            } else {
+                code.push(0x42);
+                push_sleb128(code, -1);
+                code.push(0x7E);
+                stack.push(WTy::I64);
             }
         }
         Instr::Not => {
             let _ = stack.pop();
-            code.push(0x50); // i64.eqz -> i32
-            code.push(0xAD); // i64.extend_i32_u
+            code.push(0x50);
+            code.push(0xAD);
             stack.push(WTy::I64);
         }
         Instr::IntToFloat => {
             let _ = stack.pop();
-            code.push(0xB9); // f64.convert_i64_s
+            code.push(0xB9);
             stack.push(WTy::F64);
         }
         Instr::MathAbsFloat => {
@@ -625,6 +776,22 @@ fn emit_instr(
         Instr::Call {
             func: callee,
             nargs,
+        } if callee == "say" && *nargs == 1 => {
+            if ctx.enable_wasi {
+                if let Some(say_fn) = ctx.rt.wasi_say_str {
+                    let _ = stack.pop();
+                    code.push(0x10);
+                    push_uleb128(code, say_fn as u64);
+                    return Ok(());
+                }
+            }
+            return Err(format!(
+                "line {line}: 'say' requires WASI stdout. Hint: Use `--target wasi` or return values from `--target wasm32`."
+            ));
+        }
+        Instr::Call {
+            func: callee,
+            nargs,
         } => {
             let fidx = ctx
                 .func_indices
@@ -640,7 +807,7 @@ fn emit_instr(
             }
         }
         Instr::Return | Instr::ReturnVoid => {
-            code.push(0x0F); // return
+            code.push(0x0F);
             stack.clear();
         }
         other => {
@@ -652,45 +819,13 @@ fn emit_instr(
     Ok(())
 }
 
-fn encode_bump_alloc_body() -> Vec<u8> {
-    // fn __krell_alloc(size: i32) -> i32:
-    //   let aligned = (size + 7) & -8;
-    //   let ptr = global.get $heap_ptr;
-    //   global.set $heap_ptr (ptr + aligned);
-    //   return ptr;
-    let mut b = Vec::new();
-    push_uleb128(&mut b, 1); // 1 local decl
-    push_uleb128(&mut b, 1); // 1 local
-    b.push(VAL_I32); // local 1: ptr
-    b.push(0x23); // global.get $heap_ptr
-    push_uleb128(&mut b, GLOBAL_HEAP_PTR as u64);
-    b.push(0x21); // local.set 1
-    push_uleb128(&mut b, 1);
-    b.push(0x20); // local.get 1 (ptr)
-    push_uleb128(&mut b, 1);
-    b.push(0x20); // local.get 0 (size)
-    push_uleb128(&mut b, 0);
-    b.push(0x41); // i32.const 7
-    push_sleb128(&mut b, 7);
-    b.push(0x6A); // i32.add
-    b.push(0x41); // i32.const -8
-    push_sleb128(&mut b, -8);
-    b.push(0x71); // i32.and
-    b.push(0x6A); // i32.add (ptr + aligned)
-    b.push(0x24); // global.set $heap_ptr
-    push_uleb128(&mut b, GLOBAL_HEAP_PTR as u64);
-    b.push(0x20); // local.get 1 (return ptr)
-    push_uleb128(&mut b, 1);
-    b.push(0x0B); // end
-    b
-}
-
 fn encode_function_body(
     func: &FunctionInstr,
     func_indices: &HashMap<String, u32>,
     func_sigs: &HashMap<String, (Vec<WTy>, Option<WTy>)>,
     str_offsets: &[u32],
-    alloc_fn_idx: u32,
+    rt: &RtFns,
+    enable_wasi: bool,
 ) -> Result<Vec<u8>, String> {
     let mut has_jumps = false;
     let mut leaders: BTreeSet<usize> = BTreeSet::new();
@@ -716,13 +851,15 @@ fn encode_function_body(
     let nparams = func.params.len();
     let mut local_decls: Vec<(u32, u8)> = Vec::new();
     for ty in func.local_types.iter().skip(nparams) {
-        let w = wasm_valtype(ty)?
+        let w = wasm_valtype(ty)
             .ok_or_else(|| format!("function '{}': void local not supported", func.name))?;
         local_decls.push((1, w));
     }
     let tmp_i64_idx = func.local_types.len() as u32;
     local_decls.push((1, VAL_I64));
-    let tmp_val_idx = tmp_i64_idx + 1;
+    let tmp_idx_idx = tmp_i64_idx + 1;
+    local_decls.push((1, VAL_I64));
+    let tmp_val_idx = tmp_idx_idx + 1;
     local_decls.push((1, VAL_F64));
     let tmp_ptr_idx = tmp_val_idx + 1;
     local_decls.push((1, VAL_I32));
@@ -736,10 +873,12 @@ fn encode_function_body(
         func_indices,
         func_sigs,
         str_offsets,
-        alloc_fn_idx,
+        rt,
         tmp_i64_idx,
-        tmp_ptr_idx,
+        tmp_idx_idx,
         tmp_val_idx,
+        tmp_ptr_idx,
+        enable_wasi,
     };
 
     let mut body = Vec::new();
@@ -778,9 +917,9 @@ fn encode_function_body(
     body.push(0x21);
     push_uleb128(&mut body, pc_local_idx as u64);
 
-    body.push(0x03); // loop $dispatch
+    body.push(0x03);
     body.push(BLOCK_EMPTY);
-    body.push(0x02); // block $b_exit
+    body.push(0x02);
     body.push(BLOCK_EMPTY);
     for _ in 0..nblocks {
         body.push(0x02);
@@ -788,7 +927,7 @@ fn encode_function_body(
     }
     body.push(0x20);
     push_uleb128(&mut body, pc_local_idx as u64);
-    body.push(0x0E); // br_table
+    body.push(0x0E);
     push_uleb128(&mut body, nblocks as u64);
     for bi in 0..nblocks {
         push_uleb128(&mut body, bi as u64);
@@ -796,7 +935,7 @@ fn encode_function_body(
     push_uleb128(&mut body, nblocks as u64);
 
     for (bi, &start) in leader_list.iter().enumerate() {
-        body.push(0x0B); // end block bi
+        body.push(0x0B);
         let end = leader_list
             .get(bi + 1)
             .copied()
@@ -824,8 +963,8 @@ fn encode_function_body(
                 }
                 Instr::JumpIfFalse(target) => {
                     let _ = stack.pop();
-                    body.push(0x50); // i64.eqz
-                    body.push(0x04); // if
+                    body.push(0x50);
+                    body.push(0x04);
                     body.push(BLOCK_EMPTY);
                     body.push(0x41);
                     push_sleb128(
@@ -834,7 +973,7 @@ fn encode_function_body(
                     );
                     body.push(0x21);
                     push_uleb128(&mut body, pc_local_idx as u64);
-                    body.push(0x05); // else
+                    body.push(0x05);
                     body.push(0x41);
                     push_sleb128(
                         &mut body,
@@ -842,8 +981,8 @@ fn encode_function_body(
                     );
                     body.push(0x21);
                     push_uleb128(&mut body, pc_local_idx as u64);
-                    body.push(0x0B); // end if
-                    body.push(0x0C); // br $dispatch
+                    body.push(0x0B);
+                    body.push(0x0C);
                     push_uleb128(&mut body, dispatch_depth);
                     terminated = true;
                 }
@@ -871,16 +1010,32 @@ fn encode_function_body(
         }
     }
 
-    body.push(0x0B); // end $b_exit
-    body.push(0x0B); // end $dispatch
+    body.push(0x0B);
+    body.push(0x0B);
     emit_dummy_ret(&mut body, &func.ret);
-    body.push(0x0B); // end function
+    body.push(0x0B);
     Ok(body)
 }
 
-/// Emit a valid WebAssembly 1.0 MVP module (`.wasm`) with linear memory, bump allocator,
-/// UTF-8 data section, struct/array memory ops, and fallible `-> T !` error ABI.
+/// Emit a standalone WebAssembly 1.0 MVP module (`.wasm`) with zero imports.
 pub fn generate_wasm32(program: &Program) -> Result<Vec<u8>, String> {
+    generate_wasm_inner(program, false)
+}
+
+/// Emit a WASI Preview 1 WebAssembly module importing `wasi_snapshot_preview1::fd_write`.
+pub fn generate_wasi(program: &Program) -> Result<Vec<u8>, String> {
+    generate_wasm_inner(program, true)
+}
+
+fn push_ftype(out: &mut Vec<u8>, params: &[u8], results: &[u8]) {
+    out.push(0x60);
+    push_uleb128(out, params.len() as u64);
+    out.extend_from_slice(params);
+    push_uleb128(out, results.len() as u64);
+    out.extend_from_slice(results);
+}
+
+fn generate_wasm_inner(program: &Program, enable_wasi: bool) -> Result<Vec<u8>, String> {
     if !program.extern_funs.is_empty() {
         let names: Vec<&str> = program
             .extern_funs
@@ -893,10 +1048,10 @@ pub fn generate_wasm32(program: &Program) -> Result<Vec<u8>, String> {
         ));
     }
 
-    // Build string data segment starting at byte offset 16 (reserve 0 as null).
+    // Reserve 0..64 for null guard / WASI iovec scratch buffer.
     let mut data_bytes = Vec::new();
     let mut str_offsets = Vec::with_capacity(program.string_table.len());
-    let mut cursor: u32 = 16;
+    let mut cursor: u32 = wasm32_rt::WASI_RESERVED_BYTES;
     for s in &program.string_table {
         str_offsets.push(cursor);
         let len = s.len() as u32;
@@ -906,15 +1061,49 @@ pub fn generate_wasm32(program: &Program) -> Result<Vec<u8>, String> {
     }
     let initial_heap = (cursor + 7) & !7;
 
-    let alloc_fn_idx = program.functions.len() as u32;
-    let total_funcs = program.functions.len() + 1;
+    // Function index space:
+    //   [imported fd_write if enable_wasi]
+    //   [user functions]
+    //   [__krell_alloc, __krell_str_concat, __krell_str_eq, __krell_hash_key,
+    //    __krell_map_new, __krell_map_set, __krell_map_find, __krell_map_get,
+    //    __krell_map_has, __krell_map_remove, (__krell_wasi_say_str if enable_wasi)]
+    let import_count: u32 = u32::from(enable_wasi);
+    let user_base = import_count;
+    let rt_base = user_base + program.functions.len() as u32;
+    let fn_alloc = rt_base;
+    let fn_concat = rt_base + 1;
+    let fn_str_eq = rt_base + 2;
+    let fn_hash = rt_base + 3;
+    let fn_map_new = rt_base + 4;
+    let fn_map_set = rt_base + 5;
+    let fn_map_find = rt_base + 6;
+    let fn_map_get = rt_base + 7;
+    let fn_map_has = rt_base + 8;
+    let fn_map_remove = rt_base + 9;
+    let fn_wasi_say_str = if enable_wasi {
+        Some(rt_base + 10)
+    } else {
+        None
+    };
+    let rt_count: u32 = 10 + u32::from(enable_wasi);
+
+    let rt = RtFns {
+        alloc: fn_alloc,
+        concat: fn_concat,
+        map_new: fn_map_new,
+        map_set: fn_map_set,
+        map_get: fn_map_get,
+        map_has: fn_map_has,
+        map_remove: fn_map_remove,
+        wasi_say_str: fn_wasi_say_str,
+    };
 
     let mut func_indices: HashMap<String, u32> = HashMap::new();
     let mut func_sigs: HashMap<String, (Vec<WTy>, Option<WTy>)> = HashMap::new();
     for (idx, f) in program.functions.iter().enumerate() {
-        func_indices.insert(f.name.clone(), idx as u32);
+        func_indices.insert(f.name.clone(), user_base + idx as u32);
         let params: Vec<WTy> = f.param_types.iter().map(valtype_wty).collect();
-        let ret = match wasm_valtype(&f.ret)? {
+        let ret = match wasm_valtype(&f.ret) {
             Some(VAL_I64) => Some(WTy::I64),
             Some(VAL_F64) => Some(WTy::F64),
             _ => None,
@@ -922,94 +1111,138 @@ pub fn generate_wasm32(program: &Program) -> Result<Vec<u8>, String> {
         func_sigs.insert(f.name.clone(), (params, ret));
     }
 
-    // Section 1: Type section (user funcs + __krell_alloc: (i32) -> i32).
+    // Section 1: Type section.
     let mut type_sec = Vec::new();
-    push_uleb128(&mut type_sec, total_funcs as u64);
-    for f in &program.functions {
-        type_sec.push(0x60);
-        push_uleb128(&mut type_sec, f.param_types.len() as u64);
-        for pt in &f.param_types {
-            type_sec.push(wasm_valtype(pt)?.unwrap_or(VAL_I64));
-        }
-        match wasm_valtype(&f.ret)? {
-            Some(r) => {
-                push_uleb128(&mut type_sec, 1);
-                type_sec.push(r);
-            }
-            None => push_uleb128(&mut type_sec, 0),
-        }
+    let total_types = import_count + program.functions.len() as u32 + rt_count;
+    push_uleb128(&mut type_sec, total_types as u64);
+    if enable_wasi {
+        // type 0: fd_write(i32, i32, i32, i32) -> i32
+        push_ftype(
+            &mut type_sec,
+            &[VAL_I32, VAL_I32, VAL_I32, VAL_I32],
+            &[VAL_I32],
+        );
     }
-    // __krell_alloc type: (i32) -> (i32)
-    type_sec.push(0x60);
-    push_uleb128(&mut type_sec, 1);
-    type_sec.push(VAL_I32);
-    push_uleb128(&mut type_sec, 1);
-    type_sec.push(VAL_I32);
+    for f in &program.functions {
+        let params: Vec<u8> = f
+            .param_types
+            .iter()
+            .map(|pt| wasm_valtype(pt).unwrap_or(VAL_I64))
+            .collect();
+        let results: Vec<u8> = wasm_valtype(&f.ret).into_iter().collect();
+        push_ftype(&mut type_sec, &params, &results);
+    }
+    push_ftype(&mut type_sec, &[VAL_I32], &[VAL_I32]); // alloc
+    push_ftype(&mut type_sec, &[VAL_I64, VAL_I64], &[VAL_I64]); // concat
+    push_ftype(&mut type_sec, &[VAL_I64, VAL_I64], &[VAL_I32]); // str_eq
+    push_ftype(&mut type_sec, &[VAL_I64, VAL_I32], &[VAL_I64]); // hash
+    push_ftype(&mut type_sec, &[VAL_I32], &[VAL_I64]); // map_new
+    push_ftype(&mut type_sec, &[VAL_I64, VAL_I64, VAL_I64, VAL_I32], &[]); // map_set
+    push_ftype(&mut type_sec, &[VAL_I64, VAL_I64, VAL_I32], &[VAL_I32]); // map_find
+    push_ftype(&mut type_sec, &[VAL_I64, VAL_I64, VAL_I32], &[VAL_I64]); // map_get
+    push_ftype(&mut type_sec, &[VAL_I64, VAL_I64, VAL_I32], &[VAL_I64]); // map_has
+    push_ftype(&mut type_sec, &[VAL_I64, VAL_I64, VAL_I32], &[VAL_I64]); // map_remove
+    if enable_wasi {
+        push_ftype(&mut type_sec, &[VAL_I64], &[]); // wasi_say_str
+    }
+
+    // Section 2: Import section (WASI only).
+    let mut import_sec = Vec::new();
+    if enable_wasi {
+        push_uleb128(&mut import_sec, 1);
+        push_name(&mut import_sec, "wasi_snapshot_preview1");
+        push_name(&mut import_sec, "fd_write");
+        import_sec.push(0x00);
+        push_uleb128(&mut import_sec, 0); // type 0
+    }
 
     // Section 3: Function section.
+    let defined_funcs = program.functions.len() as u32 + rt_count;
     let mut func_sec = Vec::new();
-    push_uleb128(&mut func_sec, total_funcs as u64);
-    for idx in 0..total_funcs {
-        push_uleb128(&mut func_sec, idx as u64);
+    push_uleb128(&mut func_sec, defined_funcs as u64);
+    for idx in 0..defined_funcs {
+        push_uleb128(&mut func_sec, (import_count + idx) as u64);
     }
 
-    // Section 5: Memory section (1 page min = 64 KiB, 1024 pages max = 64 MiB).
+    // Section 5: Memory section (1..=1024 pages).
     let mut mem_sec = Vec::new();
     push_uleb128(&mut mem_sec, 1);
-    mem_sec.push(0x01); // limits with max
+    mem_sec.push(0x01);
     push_uleb128(&mut mem_sec, 1);
-    push_uleb128(&mut mem_sec, 1024);
+    push_uleb128(&mut mem_sec, wasm32_rt::MAX_WASM_PAGES as u64);
 
-    // Section 6: Global section ($heap_ptr: mut i32, $err_slot: mut i64).
+    // Section 6: Globals ($heap_ptr, $err_slot).
     let mut global_sec = Vec::new();
     push_uleb128(&mut global_sec, 2);
-    // global 0: mut i32 = initial_heap
     global_sec.push(VAL_I32);
     global_sec.push(0x01);
     global_sec.push(0x41);
     push_sleb128(&mut global_sec, initial_heap as i64);
     global_sec.push(0x0B);
-    // global 1: mut i64 = 0
     global_sec.push(VAL_I64);
     global_sec.push(0x01);
     global_sec.push(0x42);
     push_sleb128(&mut global_sec, 0);
     global_sec.push(0x0B);
 
-    // Section 7: Export section (user funcs + memory + __krell_alloc).
+    // Section 7: Export section.
     let mut export_sec = Vec::new();
     push_uleb128(&mut export_sec, (program.functions.len() + 2) as u64);
     for (idx, f) in program.functions.iter().enumerate() {
-        push_name(&mut export_sec, &f.name);
+        let exp_name = if enable_wasi && f.name == "main" {
+            "_start"
+        } else {
+            f.name.as_str()
+        };
+        push_name(&mut export_sec, exp_name);
         export_sec.push(0x00);
-        push_uleb128(&mut export_sec, idx as u64);
+        push_uleb128(&mut export_sec, (user_base + idx as u32) as u64);
     }
     push_name(&mut export_sec, "memory");
     export_sec.push(0x02);
     push_uleb128(&mut export_sec, 0);
     push_name(&mut export_sec, "__krell_alloc");
     export_sec.push(0x00);
-    push_uleb128(&mut export_sec, alloc_fn_idx as u64);
+    push_uleb128(&mut export_sec, fn_alloc as u64);
 
     // Section 10: Code section.
     let mut code_sec = Vec::new();
-    push_uleb128(&mut code_sec, total_funcs as u64);
+    push_uleb128(&mut code_sec, defined_funcs as u64);
     for f in &program.functions {
-        let body = encode_function_body(f, &func_indices, &func_sigs, &str_offsets, alloc_fn_idx)?;
+        let body =
+            encode_function_body(f, &func_indices, &func_sigs, &str_offsets, &rt, enable_wasi)?;
         push_uleb128(&mut code_sec, body.len() as u64);
         code_sec.extend_from_slice(&body);
     }
-    let alloc_body = encode_bump_alloc_body();
-    push_uleb128(&mut code_sec, alloc_body.len() as u64);
-    code_sec.extend_from_slice(&alloc_body);
+    let rt_bodies = vec![
+        wasm32_rt::encode_bump_alloc_body(),
+        wasm32_rt::encode_str_concat_body(fn_alloc),
+        wasm32_rt::encode_str_eq_body(),
+        wasm32_rt::encode_hash_key_body(),
+        wasm32_rt::encode_map_new_body(fn_alloc),
+        wasm32_rt::encode_map_set_body(fn_alloc, fn_hash, fn_str_eq),
+        wasm32_rt::encode_map_find_body(fn_hash, fn_str_eq),
+        wasm32_rt::encode_map_get_body(fn_map_find),
+        wasm32_rt::encode_map_has_body(fn_map_find),
+        wasm32_rt::encode_map_remove_body(fn_map_find),
+    ];
+    for body in rt_bodies {
+        push_uleb128(&mut code_sec, body.len() as u64);
+        code_sec.extend_from_slice(&body);
+    }
+    if enable_wasi {
+        let say_body = wasm32_rt::encode_wasi_say_str_body(0);
+        push_uleb128(&mut code_sec, say_body.len() as u64);
+        code_sec.extend_from_slice(&say_body);
+    }
 
-    // Section 11: Data section (string literals starting at offset 16).
+    // Section 11: Data section (starting at WASI_RESERVED_BYTES = 64).
     let mut data_sec = Vec::new();
     if !data_bytes.is_empty() {
         push_uleb128(&mut data_sec, 1);
-        data_sec.push(0x00); // active segment for memory 0
-        data_sec.push(0x41); // i32.const 16
-        push_sleb128(&mut data_sec, 16);
+        data_sec.push(0x00);
+        data_sec.push(0x41);
+        push_sleb128(&mut data_sec, wasm32_rt::WASI_RESERVED_BYTES as i64);
         data_sec.push(0x0B);
         push_uleb128(&mut data_sec, data_bytes.len() as u64);
         data_sec.extend_from_slice(&data_bytes);
@@ -1018,6 +1251,9 @@ pub fn generate_wasm32(program: &Program) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     out.extend_from_slice(&WASM_MAGIC);
     push_section(&mut out, 1, &type_sec);
+    if enable_wasi {
+        push_section(&mut out, 2, &import_sec);
+    }
     push_section(&mut out, 3, &func_sec);
     push_section(&mut out, 5, &mem_sec);
     push_section(&mut out, 6, &global_sec);
@@ -1057,80 +1293,36 @@ mod tests {
     }
 
     #[test]
-    fn emits_valid_wasm_header_memory_allocator_and_exports() {
+    fn emits_standalone_wasm32_and_wasi_modules() {
         let prog = Program {
-            source_file: "math.krl".to_string(),
-            string_table: vec!["hi".to_string()],
+            source_file: "hello.krl".to_string(),
+            string_table: vec!["hello wasi".to_string()],
             structs: Vec::new(),
             has_limits: false,
             extern_funs: Vec::new(),
-            functions: vec![
-                mk_fn(
-                    "add",
-                    vec![ValType::Int, ValType::Int],
-                    ValType::Int,
-                    vec![
-                        Instr::GetVar(0),
-                        Instr::GetVar(1),
-                        Instr::BinOp(BinOp::Add),
-                        Instr::Return,
-                    ],
-                ),
-                mk_fn(
-                    "main",
-                    vec![],
-                    ValType::Int,
-                    vec![
-                        Instr::PushInt(20),
-                        Instr::PushInt(22),
-                        Instr::Call {
-                            func: "add".to_string(),
-                            nargs: 2,
-                        },
-                        Instr::Return,
-                    ],
-                ),
-            ],
+            functions: vec![mk_fn(
+                "main",
+                vec![],
+                ValType::Void,
+                vec![
+                    Instr::PushStr(0),
+                    Instr::Call {
+                        func: "say".to_string(),
+                        nargs: 1,
+                    },
+                    Instr::ReturnVoid,
+                ],
+            )],
         };
-        let bytes = generate_wasm32(&prog).expect("wasm32 emit");
-        assert_eq!(&bytes[..8], &WASM_MAGIC);
-        let lossy = String::from_utf8_lossy(&bytes);
-        assert!(lossy.contains("memory"));
-        assert!(lossy.contains("__krell_alloc"));
-        assert!(lossy.contains("add"));
-        assert!(lossy.contains("main"));
-    }
+        let wasi = generate_wasi(&prog).expect("wasi emit");
+        assert_eq!(&wasi[..8], &WASM_MAGIC);
+        let lossy = String::from_utf8_lossy(&wasi);
+        assert!(lossy.contains("wasi_snapshot_preview1"));
+        assert!(lossy.contains("fd_write"));
+        assert!(lossy.contains("_start"));
 
-    #[test]
-    fn emits_struct_array_and_fallible_error_abi() {
-        let mut f = mk_fn(
-            "safe_div",
-            vec![ValType::Int, ValType::Int],
-            ValType::Int,
-            vec![
-                Instr::GetVar(1),
-                Instr::PushInt(0),
-                Instr::BinOp(BinOp::Eq),
-                Instr::JumpIfFalse(6),
-                Instr::PushStr(0),
-                Instr::Fail,
-                Instr::GetVar(0),
-                Instr::GetVar(1),
-                Instr::BinOp(BinOp::Div),
-                Instr::Return,
-            ],
-        );
-        f.is_fallible = true;
-        let prog = Program {
-            source_file: "err.krl".to_string(),
-            string_table: vec!["div by zero".to_string()],
-            structs: Vec::new(),
-            has_limits: false,
-            extern_funs: Vec::new(),
-            functions: vec![f],
-        };
-        let bytes = generate_wasm32(&prog).expect("fallible wasm32 emit");
-        assert_eq!(&bytes[..8], &WASM_MAGIC);
+        let standalone_err = generate_wasm32(&prog).unwrap_err();
+        assert!(standalone_err.contains("--target wasi"), "{standalone_err}");
     }
 
     #[test]

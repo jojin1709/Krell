@@ -23,7 +23,8 @@ use cranelift_object::{ObjectBuilder, ObjectModule};
 use ir::{Instr, Program, ValKind, ValType};
 use parser::BinOp;
 pub mod wasm32;
-pub use wasm32::generate_wasm32;
+pub mod wasm32_rt;
+pub use wasm32::{generate_wasi, generate_wasm32};
 
 use std::collections::HashMap;
 

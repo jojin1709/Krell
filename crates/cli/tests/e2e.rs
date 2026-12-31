@@ -3472,6 +3472,188 @@ fun main() -> ! {{
     assert!(out.contains("status=201:created"), "stdout: {out}");
 }
 
+#[test]
+fn e2e_wasm32_milestone_a_concat_array_map_alloc_and_wasi() {
+    let dir = std::env::temp_dir().join(format!(
+        "krell_wasm_ma_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Standalone wasm32 module exercising Concat, SetIndex/GetIndex + OOB trap, and Map (resize + tombstone).
+    let mod_krl = dir.join("ma.krl");
+    let mod_wasm = dir.join("ma.wasm");
+    std::fs::write(
+        &mod_krl,
+        r#"
+pub fun test_concat() -> string {
+    let a = "hello "
+    let b = "wasm"
+    return a + b
+}
+
+pub fun test_arr_set_get(idx: int) -> int {
+    let xs = [10, 20, 30]
+    xs[1] = 99
+    return xs[idx]
+}
+
+pub fun test_map_ops() -> int {
+    let m = { "a": 1, "b": 2, "c": 3 }
+    m["d"] = 4
+    m["e"] = 5
+    m["f"] = 6
+    m["g"] = 7
+    m["h"] = 8
+    m["i"] = 9
+    m["j"] = 10
+    m["k"] = 11
+    m["l"] = 12
+    m["m"] = 13
+    m["n"] = 14
+    m["o"] = 15
+    m["p"] = 16
+    m["q"] = 17
+    m["r"] = 18
+    m["a"] = 100
+    let _rm = remove(m, "b")
+    let has_b = has(m, "b")
+    if has_b {
+        return -1
+    }
+    let va = m["a"] or -99
+    let vm = m["r"] or -99
+    let miss = m["missing"] or 7
+    return va + vm + miss + len(m)
+}
+
+fun main() -> int {
+    return 0
+}
+"#,
+    )
+    .unwrap();
+
+    let build = std::process::Command::new(krell_bin())
+        .args([
+            "build",
+            mod_krl.to_str().unwrap(),
+            "--target",
+            "wasm32",
+            "-o",
+            mod_wasm.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build ma.wasm");
+    assert!(
+        build.status.success(),
+        "ma.wasm build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    // 2. WASI module exercising fd_write stdout via Node.js node:wasi.
+    let wasi_krl = dir.join("hello_wasi.krl");
+    let wasi_wasm = dir.join("hello_wasi.wasm");
+    std::fs::write(
+        &wasi_krl,
+        "fun main() {\n    say(\"hello from krell wasi\")\n}\n",
+    )
+    .unwrap();
+    let wbuild = std::process::Command::new(krell_bin())
+        .args([
+            "build",
+            wasi_krl.to_str().unwrap(),
+            "--target",
+            "wasi",
+            "-o",
+            wasi_wasm.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build hello_wasi.wasm");
+    assert!(
+        wbuild.status.success(),
+        "hello_wasi.wasm build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&wbuild.stdout),
+        String::from_utf8_lossy(&wbuild.stderr)
+    );
+
+    let js_path = dir.join("run_ma.mjs");
+    std::fs::write(
+        &js_path,
+        format!(
+            r#"
+import fs from 'node:fs';
+import {{ WASI }} from 'node:wasi';
+
+const bytes = fs.readFileSync({});
+const {{ instance }} = await WebAssembly.instantiate(bytes);
+const e = instance.exports;
+
+// Concat check
+const sp = Number(e.test_concat());
+const dv = new DataView(e.memory.buffer);
+const slen = dv.getUint32(sp, true);
+const str = new TextDecoder().decode(new Uint8Array(e.memory.buffer, sp + 4, slen));
+if (str !== 'hello wasm') throw new Error('concat got: ' + JSON.stringify(str));
+
+// Array SetIndex + GetIndex + OOB trap
+if (e.test_arr_set_get(0n) !== 10n) throw new Error('arr[0]');
+if (e.test_arr_set_get(1n) !== 99n) throw new Error('arr[1]');
+if (e.test_arr_set_get(2n) !== 30n) throw new Error('arr[2]');
+for (const bad of [-1n, 3n, 99n]) {{
+  let trapped = false;
+  try {{ e.test_arr_set_get(bad); }} catch {{ trapped = true; }}
+  if (!trapped) throw new Error('expected OOB trap for ' + bad);
+}}
+
+// Allocator: grow past 64 KiB + reject negative / overflow
+const big = e.__krell_alloc(80000);
+if (big <= 0 || e.memory.buffer.byteLength < 131072) throw new Error('expected memory.grow');
+for (const badsz of [-1, 0x7fffffff]) {{
+  let trapped = false;
+  try {{ e.__krell_alloc(badsz); }} catch {{ trapped = true; }}
+  if (!trapped) throw new Error('expected alloc trap for ' + badsz);
+}}
+
+// Map (resize past 0.70, overwrite, tombstone remove, has, miss fallback, len=17)
+const mres = e.test_map_ops();
+if (mres !== 142n) throw new Error('map ops got: ' + mres);
+
+// WASI stdout execution via node:wasi
+const wasiBytes = fs.readFileSync({});
+const wasi = new WASI({{ version: 'preview1' }});
+const wmod = await WebAssembly.compile(wasiBytes);
+const winst = await WebAssembly.instantiate(wmod, wasi.getImportObject());
+wasi.start(winst);
+console.log('MILESTONE_A_OK');
+"#,
+            serde_json_quote(&mod_wasm.to_string_lossy()),
+            serde_json_quote(&wasi_wasm.to_string_lossy())
+        ),
+    )
+    .unwrap();
+
+    if let Ok(node) = std::process::Command::new("node").arg(&js_path).output() {
+        let out = String::from_utf8_lossy(&node.stdout);
+        let err = String::from_utf8_lossy(&node.stderr);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            node.status.success(),
+            "node Milestone A failed:\nstdout: {out}\nstderr: {err}"
+        );
+        assert!(out.contains("hello from krell wasi"), "stdout: {out}");
+        assert!(out.contains("MILESTONE_A_OK"), "stdout: {out}");
+    } else {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 fn serde_json_quote(s: &str) -> String {
     let mut out = String::from("\"");
     for ch in s.chars() {

@@ -127,9 +127,10 @@ fn main() -> ExitCode {
                 "native" => cmd_build(&path, output.as_deref(), release, &link, &link_path)
                     .map(|_| ())
                     .into_exit(),
-                "wasm32" => cmd_build_wasm32(&path, output.as_deref()).into_exit(),
+                "wasm32" => cmd_build_wasm(&path, output.as_deref(), false).into_exit(),
+                "wasi" => cmd_build_wasm(&path, output.as_deref(), true).into_exit(),
                 other => {
-                    eprintln!("unknown target '{other}' (expected 'native' or 'wasm32')");
+                    eprintln!("unknown target '{other}' (expected 'native', 'wasm32', or 'wasi')");
                     ExitCode::from(1)
                 }
             },
@@ -437,7 +438,7 @@ fn cmd_check(path: &str, json: bool, no_cache: bool) -> ExitCode {
     }
 }
 
-fn cmd_build_wasm32(path: &str, output: Option<&str>) -> Result<(), String> {
+fn cmd_build_wasm(path: &str, output: Option<&str>, enable_wasi: bool) -> Result<(), String> {
     let source = match read_source(path) {
         Ok(s) => s,
         Err(d) => {
@@ -472,8 +473,12 @@ fn cmd_build_wasm32(path: &str, output: Option<&str>) -> Result<(), String> {
     })?;
     let ir_program = ir::lower_with_file(&program, path)
         .map_err(|msg| format!("IR lowering failed for '{path}': {msg}"))?;
-    let wasm_bytes = codegen::generate_wasm32(&ir_program)
-        .map_err(|msg| format!("wasm32 build error in '{path}': {msg}"))?;
+    let wasm_bytes = if enable_wasi {
+        codegen::generate_wasi(&ir_program)
+    } else {
+        codegen::generate_wasm32(&ir_program)
+    }
+    .map_err(|msg| format!("wasm32 build error in '{path}': {msg}"))?;
     let out_path = match output {
         Some(o) => PathBuf::from(o),
         None => Path::new(path).with_extension("wasm"),
@@ -485,9 +490,10 @@ fn cmd_build_wasm32(path: &str, output: Option<&str>) -> Result<(), String> {
     fs::write(&out_path, &wasm_bytes)
         .map_err(|e| format!("could not write '{}': {e}", out_path.display()))?;
     println!(
-        "Built {} ({} bytes, wasm32)",
+        "Built {} ({} bytes, {})",
         out_path.display(),
-        wasm_bytes.len()
+        wasm_bytes.len(),
+        if enable_wasi { "wasi" } else { "wasm32" }
     );
     Ok(())
 }
