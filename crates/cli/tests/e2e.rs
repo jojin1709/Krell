@@ -2789,8 +2789,38 @@ fn e2e_http_stream_live_sse_and_leaks() {
     let addr = listener.local_addr().expect("sse addr");
     let server = std::thread::spawn(move || {
         if let Ok((mut stream, _)) = listener.accept() {
-            let mut req = [0u8; 2048];
-            let _ = stream.read(&mut req);
+            // Read request headers + body so Windows Winsock never sends TCP RST (os error 10053)
+            // due to unread bytes left in the receive buffer on close.
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 512];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                let n = match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                req.extend_from_slice(&chunk[..n]);
+                if expected_total.is_none() {
+                    if let Some(hdr_end) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let hdr_text = String::from_utf8_lossy(&req[..hdr_end]);
+                        let content_len = hdr_text
+                            .lines()
+                            .find_map(|l| {
+                                let lower = l.to_ascii_lowercase();
+                                lower
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        expected_total = Some(hdr_end + 4 + content_len);
+                    }
+                }
+                if let Some(total) = expected_total {
+                    if req.len() >= total {
+                        break;
+                    }
+                }
+            }
             let req_text = String::from_utf8_lossy(&req);
             assert!(
                 req_text.starts_with("POST /sse "),
@@ -2803,6 +2833,7 @@ fn e2e_http_stream_live_sse_and_leaks() {
             );
             let _ = stream.write_all(resp.as_bytes());
             let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         }
     });
 
