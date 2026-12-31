@@ -80,7 +80,7 @@
       <div class="container hero-content">
         <div class="hero-status reveal">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>v0.12.0 (formerly Kestrel) · streaming HTTP/SSE, incremental check, SQLite FFI &amp; wasm32</span>
+          <span>v0.12.0 (formerly Kestrel) · generic enum payloads, wasm32/wasi &amp; 16-shard ShardedStore</span>
         </div>
 
         <h1 class="hero-title reveal">Native speed,<br /><em>calm syntax.</em></h1>
@@ -384,15 +384,16 @@
             <span class="feature-num">02</span>
             <h3 class="feature-title">Calm Memory</h3>
             <p class="feature-body">
-              There is no garbage collector. Heap values (<code>string</code>,
+              No stop-the-world GC by default. Heap values (<code>string</code>,
               <code>struct</code>, <code>[T]</code>, <code>map[K, V]</code>, <code>json</code>)
-              share a single <code>thread_local!</code> reference-counted slab store inside
-              <code>krell_runtime.dll</code> with <strong>iterative release</strong> — tested
-              on a 100,000-deep chain without overflowing the stack.
+              live in a production 16-shard reference-counted <code>ShardedStore</code> inside
+              <code>krell_runtime.dll</code> with <strong>atomic getter retain</strong>,
+              <strong>iterative release</strong> (verified at 100,000+ depth), manual
+              <code>collect_cycles()</code>, and opt-in auto-GC (<code>KRELL_AUTO_GC=1</code>).
             </p>
             <div class="feature-meta">
               <span>Zero-leak CI checks</span>
-              <span>Cycles not yet collected</span>
+              <span>7.72× sharded speedup</span>
             </div>
           </article>
 
@@ -527,7 +528,7 @@
           <div class="pipeline-stage" role="listitem">
             <span class="stage-index">6</span>
             <h3 class="stage-name">runtime</h3>
-            <p class="stage-desc"><code>krell_runtime.dll</code>: slab store, iterative release, tombstone maps &amp; <code>serde_json</code>.</p>
+            <p class="stage-desc"><code>krell_runtime.dll</code>: 16-shard <code>ShardedStore</code>, iterative release, auto-GC (opt-in) &amp; <code>serde_json</code>.</p>
           </div>
           <span class="pipeline-arrow" aria-hidden="true">→</span>
 
@@ -567,6 +568,7 @@
               <li><span><code>extern &quot;C&quot;</code> FFI, generics &amp; 16-shard <code>ShardedStore</code></span><span class="status-pill status-done">Done</span></li>
               <li><span>Streaming HTTP/SSE, incremental <code>krell check</code> &amp; <code>--target wasm32</code></span><span class="status-pill status-done">Done</span></li>
               <li><span>Generic structs/enums, LSP v3, <code>--release</code> &amp; HTTP headers</span><span class="status-pill status-done">Done</span></li>
+              <li><span>WASM/WASI completion, enum payloads &amp; opt-in auto-GC (<code>master</code>)</span><span class="status-pill status-done">Done</span></li>
               <li><span>Debugger</span><span class="status-pill status-planned">Planned</span></li>
             </ul>
           </div>
@@ -576,8 +578,8 @@
             <ul class="limits-list">
               <li><strong>Latest release:</strong> download Windows, Linux, or macOS binaries from <a href="https://github.com/jojin1709/Krell/releases/tag/v0.12.0" target="_blank" rel="noopener noreferrer">v0.12.0</a>.</li>
               <li><strong>Safety limits, not a secure sandbox:</strong> <code>@allow</code> and <code>@limit</code> are inherited per thread tree (shared remaining budget) as guardrails against accidental bugs, not OS-level isolation (file checks have a check-then-open TOCTOU race).</li>
-              <li><strong>Cross-platform native &amp; TLS:</strong> full native E2E tests pass on Windows <code>x86_64</code>, Linux <code>x86_64</code>, and macOS <code>arm64</code> on the production 16-shard <code>ShardedStore</code>. Prebuilt archives ship for all three on GitHub Releases (plus <code>krell build --target wasm32</code> for pure/compute modules). HTTPS/TLS uses <code>native-tls</code> (SChannel/OpenSSL/Security.framework); <code>windows-gnu</code> falls back to plain <code>http://</code>.</li>
-              <li><strong>Reference cycles:</strong> pure reference counting frees acyclic data immediately; call <code>collect_cycles()</code> to reclaim unreachable cycles. <code>say()</code> prints <code>&lt;cycle&gt;</code> safely.</li>
+              <li><strong>Cross-platform native &amp; TLS:</strong> full native E2E tests pass on Windows <code>x86_64</code>, Linux <code>x86_64</code>, and macOS <code>arm64</code> on the production 16-shard <code>ShardedStore</code>. Prebuilt archives ship for all three on GitHub Releases (plus <code>krell build --target wasm32</code> / <code>--target wasi</code> with linear memory, concat, structs, arrays, maps, and fallible ABI). HTTPS/TLS uses <code>native-tls</code> (SChannel/OpenSSL/Security.framework); <code>windows-gnu</code> falls back to plain <code>http://</code>.</li>
+              <li><strong>Reference cycles:</strong> pure reference counting frees acyclic data immediately; reclaim unreachable cycles with <code>collect_cycles()</code> or opt-in <code>KRELL_AUTO_GC=1</code> (<code>KRELL_GC_THRESHOLD</code>, <code>KRELL_GC_MAX_THRESHOLD</code>; default <code>0</code>). <code>say()</code> prints <code>&lt;cycle&gt;</code> safely.</li>
               <li><strong>Recursion limit:</strong> user programs run on a 128 MB stack; calls deeper than <code>100,000</code> frames exit cleanly with code <code>1</code> and a friendly runtime error.</li>
               <li><strong><code>sqrt()</code> on negatives:</strong> returns <code>NaN</code> (IEEE 754).</li>
               <li><strong>Distributing built apps:</strong> keep <code>krell_runtime.dll</code> next to any compiled <code>.exe</code>.</li>
