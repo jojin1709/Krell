@@ -3998,6 +3998,55 @@ fun main() {
 }
 
 #[test]
+fn e2e_stdlib_crypto_base64_time_and_cli_flags() {
+    let cli_mod = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../stdlib/cli.krl")
+        .canonicalize()
+        .expect("stdlib/cli.krl");
+    let src = format!(
+        r#"
+import "{}" as cli
+
+fun main() -> ! {{
+    let h = sha256("abc")
+    let mac = hmac_sha256("key", "The quick brown fox jumps over the lazy dog")
+    let enc = base64_encode("foobar")
+    let dec = try base64_decode(enc)
+    let bad = base64_decode("abc") or "INVALID"
+    let ts = format_time_iso(1700000000000)
+
+    let argv = ["serve", "--host", "0.0.0.0", "--port=8080", "--verbose"]
+    let flags = cli.parse_flags(argv)
+    let host = cli.flag_or(flags, "host", "localhost")
+    let port = cli.flag_or(flags, "port", "80")
+    let verb = cli.has_flag(argv, "verbose")
+    let pos = cli.positional_args(argv)
+
+    say(f"h={{h}}")
+    say(f"mac={{mac}}")
+    say(f"b64={{enc}}:{{dec}}:{{bad}}")
+    say(f"ts={{ts}}")
+    say(f"cli={{host}}:{{port}}:{{verb}}:{{pos[0]}}")
+}}
+"#,
+        cli_mod.to_string_lossy().replace('\\', "/")
+    );
+    let (out, err, code, _) = run_ks(&src);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(
+        out.contains("h=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+        "stdout: {out}"
+    );
+    assert!(
+        out.contains("mac=f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"),
+        "stdout: {out}"
+    );
+    assert!(out.contains("b64=Zm9vYmFy:foobar:INVALID"), "stdout: {out}");
+    assert!(out.contains("ts=2023-11-14T22:13:20Z"), "stdout: {out}");
+    assert!(out.contains("cli=0.0.0.0:8080:true:serve"), "stdout: {out}");
+}
+
+#[test]
 fn e2e_wasm32_hardening_int_map_1024_page_ceiling_and_concat_overflow() {
     let dir = std::env::temp_dir().join(format!(
         "krell_wasm_hard_{}_{}",

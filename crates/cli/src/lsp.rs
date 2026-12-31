@@ -126,6 +126,20 @@ const BUILTINS: &[(&str, &str)] = &[
     ),
     ("collect_cycles", "collect_cycles() -> int"),
     ("gc_stats", "gc_stats() -> map[string, int]"),
+    ("sha256", "sha256(text: string) -> string"),
+    (
+        "hmac_sha256",
+        "hmac_sha256(key: string, msg: string) -> string",
+    ),
+    ("base64_encode", "base64_encode(text: string) -> string"),
+    (
+        "base64_decode",
+        "base64_decode(encoded: string) -> string !",
+    ),
+    (
+        "format_time_iso",
+        "format_time_iso(epoch_ms: int) -> string",
+    ),
 ];
 
 /// In-memory document state for the LSP session.

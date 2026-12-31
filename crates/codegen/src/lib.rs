@@ -84,6 +84,11 @@ struct RtFuncs {
     json_object: FuncId,
     collect_cycles: FuncId,
     gc_stats: FuncId,
+    sha256: FuncId,
+    hmac_sha256: FuncId,
+    base64_encode: FuncId,
+    base64_decode: FuncId,
+    format_time_iso: FuncId,
     rt_spawn: FuncId,
     rt_join: FuncId,
     rt_join_timeout: FuncId,
@@ -600,6 +605,11 @@ fn declare_runtime(module: &mut ObjectModule) -> Result<RtFuncs, String> {
         json_object: mk(module, "krell_rt_json_object", &[], Some(i64t))?,
         collect_cycles: mk(module, "krell_rt_collect_cycles", &[], Some(i64t))?,
         gc_stats: mk(module, "krell_rt_gc_stats", &[], Some(i64t))?,
+        sha256: mk(module, "krell_rt_sha256", &[i64t], Some(i64t))?,
+        hmac_sha256: mk(module, "krell_rt_hmac_sha256", &[i64t, i64t], Some(i64t))?,
+        base64_encode: mk(module, "krell_rt_base64_encode", &[i64t], Some(i64t))?,
+        base64_decode: mk(module, "krell_rt_base64_decode", &[i64t, ptr], Some(i64t))?,
+        format_time_iso: mk(module, "krell_rt_format_time_iso", &[i64t], Some(i64t))?,
         rt_spawn: mk(module, "krell_rt_spawn", &[ptr], Some(i64t))?,
         rt_join: mk(module, "krell_rt_join", &[i64t], None)?,
         rt_join_timeout: mk(
@@ -2204,6 +2214,53 @@ fn define_function(
             Instr::GcStats => {
                 let f = module.declare_func_in_func(rt.gc_stats, builder.func);
                 let call = builder.ins().call(f, &[]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::Sha256 => {
+                let (sh, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.sha256, builder.func);
+                let call = builder.ins().call(f, &[sh]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::HmacSha256 => {
+                let (mh, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let (kh, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.hmac_sha256, builder.func);
+                let call = builder.ins().call(f, &[kh, mh]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::Base64Encode => {
+                let (sh, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.base64_encode, builder.func);
+                let call = builder.ins().call(f, &[sh]);
+                stack.push(builder.inst_results(call)[0]);
+                tstack.push(Ty::Heap);
+            }
+            Instr::Base64Decode { err_slot } => {
+                let (sh, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let ss = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(ptr_type, zero, ss, 0);
+                let err_ptr = builder.ins().stack_addr(ptr_type, ss, 0);
+                let f = module.declare_func_in_func(rt.base64_decode, builder.func);
+                let call = builder.ins().call(f, &[sh, err_ptr]);
+                let res = builder.inst_results(call)[0];
+                let ev = builder.ins().stack_load(ptr_type, types::I64, ss, 0);
+                builder.def_var(vars[*err_slot], ev);
+                stack.push(res);
+                tstack.push(Ty::Heap);
+            }
+            Instr::FormatTimeIso => {
+                let (ms, _) = pop_typed(&mut stack, &mut tstack, &mut builder);
+                let f = module.declare_func_in_func(rt.format_time_iso, builder.func);
+                let call = builder.ins().call(f, &[ms]);
                 stack.push(builder.inst_results(call)[0]);
                 tstack.push(Ty::Heap);
             }

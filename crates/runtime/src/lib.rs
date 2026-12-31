@@ -7,6 +7,7 @@
 //! `release(0)` are no-ops). Nested objects are released **iteratively**
 //! using an explicit work stack, never recursion.
 
+mod crypto_util;
 mod sharded;
 
 use std::cell::RefCell;
@@ -1730,6 +1731,73 @@ pub extern "C" fn krell_rt_live_count() -> i64 {
 #[no_mangle]
 pub extern "C" fn krell_rt_collect_cycles() -> i64 {
     with_store(|s| s.collect_cycles())
+}
+
+#[no_mangle]
+pub extern "C" fn krell_rt_sha256(s_h: i64) -> i64 {
+    with_store(|s| {
+        let input = s.get_str(s_h).unwrap_or_default();
+        s.release(s_h);
+        let hex = crypto_util::sha256_hex(&input);
+        s.insert(HeapObj::Str(hex))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn krell_rt_hmac_sha256(key_h: i64, msg_h: i64) -> i64 {
+    with_store(|s| {
+        let key = s.get_str(key_h).unwrap_or_default();
+        let msg = s.get_str(msg_h).unwrap_or_default();
+        s.release(key_h);
+        s.release(msg_h);
+        let hex = crypto_util::hmac_sha256_hex(&key, &msg);
+        s.insert(HeapObj::Str(hex))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn krell_rt_base64_encode(s_h: i64) -> i64 {
+    with_store(|s| {
+        let input = s.get_str(s_h).unwrap_or_default();
+        s.release(s_h);
+        let encoded = crypto_util::base64_encode(input.as_bytes());
+        s.insert(HeapObj::Str(encoded))
+    })
+}
+
+/// Decode Base64 to UTF-8 string. Writes error handle to `*err_out` on invalid input.
+///
+/// # Safety
+/// `err_out` must be a valid writable pointer to an `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn krell_rt_base64_decode(s_h: i64, err_out: *mut i64) -> i64 {
+    with_store(|s| {
+        let input = s.get_str(s_h).unwrap_or_default();
+        s.release(s_h);
+        match crypto_util::base64_decode_utf8(&input) {
+            Ok(decoded) => {
+                if !err_out.is_null() {
+                    unsafe { *err_out = 0 };
+                }
+                s.insert(HeapObj::Str(decoded))
+            }
+            Err(msg) => {
+                if !err_out.is_null() {
+                    let eh = s.insert(HeapObj::Str(msg));
+                    unsafe { *err_out = eh };
+                }
+                0
+            }
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn krell_rt_format_time_iso(epoch_ms: i64) -> i64 {
+    with_store(|s| {
+        let formatted = crypto_util::format_iso_utc(epoch_ms);
+        s.insert(HeapObj::Str(formatted))
+    })
 }
 
 #[no_mangle]

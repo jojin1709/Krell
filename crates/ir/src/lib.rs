@@ -222,6 +222,13 @@ pub enum Instr {
     JsonArray,
     CollectCycles,
     GcStats,
+    Sha256,
+    HmacSha256,
+    Base64Encode,
+    Base64Decode {
+        err_slot: usize,
+    },
+    FormatTimeIso,
     Spawn {
         func: String,
     },
@@ -2598,6 +2605,27 @@ impl Lowerer {
                         Some(ValType::Map(Box::new(ValType::Str), Box::new(ValType::Int))),
                     ));
                 }
+                if name == "sha256" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.emit(Instr::Sha256);
+                    return Ok((None, Some(ValType::Str)));
+                }
+                if name == "hmac_sha256" && args.len() == 2 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
+                    self.emit(Instr::HmacSha256);
+                    return Ok((None, Some(ValType::Str)));
+                }
+                if name == "base64_encode" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+                    self.emit(Instr::Base64Encode);
+                    return Ok((None, Some(ValType::Str)));
+                }
+                if name == "format_time_iso" && args.len() == 1 {
+                    self.lower_expr_expect(&args[0], Some(&ValType::Int))?;
+                    self.emit(Instr::FormatTimeIso);
+                    return Ok((None, Some(ValType::Str)));
+                }
                 if name == "mock_fs" && args.len() == 2 {
                     self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
                     self.lower_expr_expect(&args[1], Some(&ValType::Str))?;
@@ -3036,6 +3064,12 @@ impl Lowerer {
             let err_slot = self.fresh_slot(ValType::Int);
             self.emit(Instr::StrParseInt { err_slot });
             return Ok((err_slot, ValType::Int));
+        }
+        if name == "base64_decode" && args.len() == 1 {
+            self.lower_expr_expect(&args[0], Some(&ValType::Str))?;
+            let err_slot = self.fresh_slot(ValType::Int);
+            self.emit(Instr::Base64Decode { err_slot });
+            return Ok((err_slot, ValType::Str));
         }
         if name == "json_parse" && args.len() == 1 {
             self.lower_expr_expect(&args[0], Some(&ValType::Str))?;

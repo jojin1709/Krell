@@ -2997,6 +2997,85 @@ impl Checker {
                     }
                     return Ok(Type::Map(Box::new(Type::String), Box::new(Type::Int)));
                 }
+                if name == "sha256" || name == "base64_encode" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'{name}' expects 1 argument, found {}", args.len()),
+                            format!("Call it like `{name}(text)`."),
+                        ));
+                    }
+                    let t = self.check_expr(&args[0])?;
+                    if t != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!("'{name}' expects a string, found {}", t.display_name()),
+                            "Pass a string value.",
+                        ));
+                    }
+                    return Ok(Type::String);
+                }
+                if name == "base64_decode" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'base64_decode' expects 1 argument, found {}", args.len()),
+                            "Call it like `try base64_decode(encoded)`.",
+                        ));
+                    }
+                    let t = self.check_expr(&args[0])?;
+                    if t != Type::String {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'base64_decode' expects a string, found {}",
+                                t.display_name()
+                            ),
+                            "Pass a Base64 string.",
+                        ));
+                    }
+                    return Ok(Type::Fallible(Box::new(Type::String)));
+                }
+                if name == "hmac_sha256" {
+                    if args.len() != 2 {
+                        return Err(diag(
+                            e.span,
+                            format!("'hmac_sha256' expects 2 arguments, found {}", args.len()),
+                            "Call it like `hmac_sha256(key, message)`.",
+                        ));
+                    }
+                    let kt = self.check_expr(&args[0])?;
+                    let mt = self.check_expr(&args[1])?;
+                    if kt != Type::String || mt != Type::String {
+                        return Err(diag(
+                            e.span,
+                            "'hmac_sha256' expects (string, string)",
+                            "Pass both key and message as strings.",
+                        ));
+                    }
+                    return Ok(Type::String);
+                }
+                if name == "format_time_iso" {
+                    if args.len() != 1 {
+                        return Err(diag(
+                            e.span,
+                            format!("'format_time_iso' expects 1 argument, found {}", args.len()),
+                            "Call it like `format_time_iso(time_ms())`.",
+                        ));
+                    }
+                    let t = self.check_expr(&args[0])?;
+                    if t != Type::Int {
+                        return Err(diag(
+                            args[0].span,
+                            format!(
+                                "'format_time_iso' expects an int, found {}",
+                                t.display_name()
+                            ),
+                            "Pass Unix epoch milliseconds as an int.",
+                        ));
+                    }
+                    return Ok(Type::String);
+                }
                 if name == "mock_fs" || name == "mock_http" {
                     if args.len() != 2 {
                         return Err(diag(
