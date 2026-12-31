@@ -309,6 +309,8 @@ fn collect_symbols(text: &str) -> Vec<SymbolDecl> {
             ("fun", r, 4)
         } else if let Some(r) = after_pub.strip_prefix("struct ") {
             ("struct", r, 7)
+        } else if let Some(r) = after_pub.strip_prefix("enum ") {
+            ("enum", r, 5)
         } else {
             continue;
         };
@@ -404,7 +406,97 @@ fn handle_hover(id: &str, text: &str, line: usize, col: usize) -> String {
     }
 }
 
+fn path_to_uri(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
+}
+
+fn find_import_alias(text: &str, alias: &str) -> Option<String> {
+    if let Ok(tokens) = lexer::lex(text) {
+        if let Ok(ast) = parser::parse(&tokens) {
+            for imp in ast.imports {
+                if imp.alias == alias {
+                    return Some(imp.path);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn qualified_word_at(text: &str, line_idx: usize, col_idx: usize) -> Option<(String, String)> {
+    let line = text.lines().nth(line_idx)?;
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let mut pos = col_idx.min(chars.len() - 1);
+    if !is_ident_char(chars[pos]) && col_idx > 0 && is_ident_char(chars[col_idx - 1]) {
+        pos = col_idx - 1;
+    }
+    if !is_ident_char(chars[pos]) {
+        return None;
+    }
+    let mut start = pos;
+    while start > 0 && is_ident_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = pos;
+    while end + 1 < chars.len() && is_ident_char(chars[end + 1]) {
+        end += 1;
+    }
+    if start >= 2 && chars[start - 1] == '.' && is_ident_char(chars[start - 2]) {
+        let mut astart = start - 2;
+        while astart > 0 && is_ident_char(chars[astart - 1]) {
+            astart -= 1;
+        }
+        let alias: String = chars[astart..start - 1].iter().collect();
+        let member: String = chars[start..=end].iter().collect();
+        return Some((alias, member));
+    }
+    None
+}
+
 fn handle_definition(id: &str, uri: &str, text: &str, line: usize, col: usize) -> String {
+    // 1. Cross-module go-to-definition (`m.foo` -> imported file).
+    if let Some((alias, member)) = qualified_word_at(text, line, col) {
+        if let (Some(imp_path), Some(doc_path)) =
+            (find_import_alias(text, &alias), uri_to_path(uri))
+        {
+            let base_dir = doc_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let mut candidate = base_dir.join(&imp_path);
+            if !candidate.exists() {
+                if let Some(dep) = crate::manifest::resolve_dependency_entry(&imp_path, base_dir) {
+                    candidate = dep;
+                }
+            }
+            if let Ok(mod_src) = std::fs::read_to_string(&candidate) {
+                if let Some(sym) = collect_symbols(&mod_src)
+                    .into_iter()
+                    .find(|s| s.name == member)
+                {
+                    let target_uri = path_to_uri(&candidate);
+                    let end_col = sym.col + sym.name.len();
+                    return format!(
+                        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"uri\":\"{}\",\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{end_col}}}}}}}}}",
+                        json_escape(&target_uri),
+                        sym.line,
+                        sym.col,
+                        sym.line,
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Local symbol go-to-definition.
     let Some(word) = word_at(text, line, col) else {
         return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
     };
@@ -418,6 +510,165 @@ fn handle_definition(id: &str, uri: &str, text: &str, line: usize, col: usize) -
         sym.line,
         sym.col,
         sym.line,
+    )
+}
+
+fn handle_document_symbols(id: &str, text: &str) -> String {
+    let mut items = Vec::new();
+    for sym in collect_symbols(text) {
+        let kind = match sym.kind {
+            "struct" => 23,
+            "enum" => 10,
+            _ => 12,
+        };
+        let end_col = sym.col + sym.name.len();
+        items.push(format!(
+            "{{\"name\":\"{}\",\"kind\":{kind},\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{end_col}}}}},\"selectionRange\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{end_col}}}}}}}",
+            json_escape(&sym.name),
+            sym.line,
+            sym.col,
+            sym.line,
+            sym.line,
+            sym.col,
+            sym.line,
+        ));
+    }
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[{}]}}",
+        items.join(",")
+    )
+}
+
+fn handle_signature_help(id: &str, text: &str, line: usize, col: usize) -> String {
+    let Some(raw) = text.lines().nth(line) else {
+        return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
+    };
+    let prefix: String = raw.chars().take(col).collect();
+    let Some(open_pos) = prefix.rfind('(') else {
+        return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
+    };
+    let active_param = prefix[open_pos + 1..].chars().filter(|&c| c == ',').count();
+    let before = prefix[..open_pos].trim_end();
+    let fn_name: String = before
+        .chars()
+        .rev()
+        .take_while(|&c| is_ident_char(c))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if fn_name.is_empty() {
+        return format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}");
+    }
+    let sig = collect_symbols(text)
+        .into_iter()
+        .find(|s| s.name == fn_name && s.kind == "fun")
+        .map(|s| s.signature)
+        .or_else(|| {
+            BUILTINS
+                .iter()
+                .find(|(n, _)| *n == fn_name)
+                .map(|(_, doc)| (*doc).to_string())
+        });
+    match sig {
+        Some(label) => format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"signatures\":[{{\"label\":\"{}\"}}],\"activeSignature\":0,\"activeParameter\":{active_param}}}}}",
+            json_escape(&label)
+        ),
+        None => format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":null}}"),
+    }
+}
+
+fn infer_simple_hint(rhs: &str) -> Option<&'static str> {
+    let r = rhs.trim();
+    if r.starts_with('"') || r.starts_with("f\"") {
+        Some(": string")
+    } else if r == "true" || r == "false" {
+        Some(": bool")
+    } else if r.starts_with('[') {
+        Some(": array")
+    } else if r.starts_with('{') {
+        Some(": map")
+    } else if r.parse::<i64>().is_ok() {
+        Some(": int")
+    } else if r.parse::<f64>().is_ok() {
+        Some(": float")
+    } else {
+        None
+    }
+}
+
+fn handle_inlay_hints(id: &str, text: &str) -> String {
+    let mut hints = Vec::new();
+    for (line_idx, raw) in text.lines().enumerate() {
+        let trimmed = raw.trim_start();
+        let leading = raw.len() - trimmed.len();
+        let (kw_len, rest) = if let Some(r) = trimmed.strip_prefix("let ") {
+            (4, r)
+        } else if let Some(r) = trimmed.strip_prefix("var ") {
+            (4, r)
+        } else {
+            continue;
+        };
+        let Some((lhs, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        let lhs_trim = lhs.trim();
+        // Skip bindings that already have an explicit `: Type` annotation.
+        if lhs_trim.contains(':') || lhs_trim.is_empty() || !lhs_trim.chars().all(is_ident_char) {
+            continue;
+        }
+        if let Some(label) = infer_simple_hint(rhs) {
+            let col = leading + kw_len + lhs_trim.len();
+            hints.push(format!(
+                "{{\"position\":{{\"line\":{line_idx},\"character\":{col}}},\"label\":\"{label}\",\"kind\":1}}"
+            ));
+        }
+    }
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[{}]}}",
+        hints.join(",")
+    )
+}
+
+fn handle_code_action(id: &str, uri: &str, text: &str, line: usize, msg: &str) -> String {
+    let mut actions = Vec::new();
+    if let Some(raw) = text.lines().nth(line) {
+        if msg.contains("fallible") || msg.contains("unhandled") {
+            let trimmed = raw.trim_start();
+            let leading = raw.len() - trimmed.len();
+            let new_text = if let Some((lhs, rhs)) = trimmed.split_once('=') {
+                format!("{}= try {}", lhs, rhs.trim_start())
+            } else {
+                format!("try {trimmed}")
+            };
+            actions.push(format!(
+                "{{\"title\":\"Wrap with `try`\",\"kind\":\"quickfix\",\"edit\":{{\"changes\":{{\"{}\":[{{\"range\":{{\"start\":{{\"line\":{line},\"character\":{leading}}},\"end\":{{\"line\":{line},\"character\":{}}}}},\"newText\":\"{}\"}}]}}}}}}",
+                json_escape(uri),
+                raw.len(),
+                json_escape(&new_text),
+            ));
+        }
+        if msg.contains("immutable") {
+            actions.push(format!(
+                "{{\"title\":\"Change `let` to `var`\",\"kind\":\"quickfix\",\"edit\":{{\"changes\":{{\"{}\":[{{\"range\":{{\"start\":{{\"line\":{line},\"character\":0}},\"end\":{{\"line\":{line},\"character\":{}}}}},\"newText\":\"{}\"}}]}}}}}}",
+                json_escape(uri),
+                raw.len(),
+                json_escape(&raw.replacen("let ", "var ", 1)),
+            ));
+        }
+        if msg.contains("private") || msg.contains("not pub") {
+            actions.push(format!(
+                "{{\"title\":\"Make declaration `pub`\",\"kind\":\"quickfix\",\"edit\":{{\"changes\":{{\"{}\":[{{\"range\":{{\"start\":{{\"line\":{line},\"character\":0}},\"end\":{{\"line\":{line},\"character\":{}}}}},\"newText\":\"{}\"}}]}}}}}}",
+                json_escape(uri),
+                raw.len(),
+                json_escape(&format!("pub {}", raw.trim_start())),
+            ));
+        }
+    }
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":[{}]}}",
+        actions.join(",")
     )
 }
 
@@ -501,7 +752,7 @@ impl LspState {
                 let id = extract_json_id(msg).unwrap_or_else(|| "null".to_string());
                 let ver = env!("CARGO_PKG_VERSION");
                 replies.push(format!(
-                    "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\",\"@\"]}},\"documentFormattingProvider\":true}},\"serverInfo\":{{\"name\":\"krell-lsp\",\"version\":\"{ver}\"}}}}}}"
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}},\"inlayHintProvider\":true,\"codeActionProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\",\"@\"]}},\"documentFormattingProvider\":true}},\"serverInfo\":{{\"name\":\"krell-lsp\",\"version\":\"{ver}\"}}}}}}"
                 ));
             }
             "textDocument/didOpen" | "textDocument/didChange" => {
@@ -576,6 +827,34 @@ impl LspState {
                 let uri = extract_json_string(msg, "uri").unwrap_or_default();
                 let text = self.docs.get(&uri).map(String::as_str).unwrap_or("");
                 replies.push(handle_formatting(&id, text));
+            }
+            "textDocument/documentSymbol" => {
+                let id = extract_json_id(msg).unwrap_or_else(|| "null".to_string());
+                let uri = extract_json_string(msg, "uri").unwrap_or_default();
+                let text = self.docs.get(&uri).map(String::as_str).unwrap_or("");
+                replies.push(handle_document_symbols(&id, text));
+            }
+            "textDocument/signatureHelp" => {
+                let id = extract_json_id(msg).unwrap_or_else(|| "null".to_string());
+                let uri = extract_json_string(msg, "uri").unwrap_or_default();
+                let line = extract_json_usize(msg, "line").unwrap_or(0);
+                let col = extract_json_usize(msg, "character").unwrap_or(0);
+                let text = self.docs.get(&uri).map(String::as_str).unwrap_or("");
+                replies.push(handle_signature_help(&id, text, line, col));
+            }
+            "textDocument/inlayHint" => {
+                let id = extract_json_id(msg).unwrap_or_else(|| "null".to_string());
+                let uri = extract_json_string(msg, "uri").unwrap_or_default();
+                let text = self.docs.get(&uri).map(String::as_str).unwrap_or("");
+                replies.push(handle_inlay_hints(&id, text));
+            }
+            "textDocument/codeAction" => {
+                let id = extract_json_id(msg).unwrap_or_else(|| "null".to_string());
+                let uri = extract_json_string(msg, "uri").unwrap_or_default();
+                let line = extract_json_usize(msg, "line").unwrap_or(0);
+                let diag_msg = extract_json_string(msg, "message").unwrap_or_default();
+                let text = self.docs.get(&uri).map(String::as_str).unwrap_or("");
+                replies.push(handle_code_action(&id, &uri, text, line, &diag_msg));
             }
             "shutdown" => {
                 let id = extract_json_id(msg).unwrap_or_else(|| "null".to_string());
@@ -701,5 +980,77 @@ mod tests {
         let (r3, _) = state.handle_message(close);
         assert!(r3[0].contains("\"diagnostics\":[]"), "got: {}", r3[0]);
         assert!(!state.docs.contains_key("file:///c.krl"));
+    }
+
+    #[test]
+    fn lsp_v3_cross_module_def_symbols_sighelp_inlay_and_quickfixes() {
+        let dir = std::env::temp_dir().join(format!("krell_lsp_v3_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper = dir.join("helper.krl");
+        std::fs::write(&helper, "pub fun triple(x: int) -> int { return x * 3 }\n").unwrap();
+        let main_file = dir.join("main.krl");
+        let main_src =
+            "import \"helper.krl\" as h\nfun main() {\n    let n = 7\n    say(h.triple(n))\n}\n";
+        std::fs::write(&main_file, main_src).unwrap();
+        let main_uri = path_to_uri(&main_file);
+
+        let mut state = LspState::default();
+        let open = format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{}","text":"{}"}}}}}}"#,
+            json_escape(&main_uri),
+            json_escape(main_src)
+        );
+        state.handle_message(&open);
+
+        // Cross-module go-to-definition: `h.triple` jumps into `helper.krl`.
+        let def_req = format!(
+            r#"{{"jsonrpc":"2.0","id":10,"method":"textDocument/definition","params":{{"textDocument":{{"uri":"{}"}},"position":{{"line":3,"character":11}}}}}}"#,
+            json_escape(&main_uri)
+        );
+        let (def_rep, _) = state.handle_message(&def_req);
+        assert!(def_rep[0].contains("helper.krl"), "got: {}", def_rep[0]);
+
+        // Document outline symbols.
+        let sym_req = format!(
+            r#"{{"jsonrpc":"2.0","id":11,"method":"textDocument/documentSymbol","params":{{"textDocument":{{"uri":"{}"}}}}}}"#,
+            json_escape(&main_uri)
+        );
+        let (sym_rep, _) = state.handle_message(&sym_req);
+        assert!(
+            sym_rep[0].contains("\"name\":\"main\""),
+            "got: {}",
+            sym_rep[0]
+        );
+
+        // Signature help (`say(...)`).
+        let sig_req = format!(
+            r#"{{"jsonrpc":"2.0","id":12,"method":"textDocument/signatureHelp","params":{{"textDocument":{{"uri":"{}"}},"position":{{"line":3,"character":15}}}}}}"#,
+            json_escape(&main_uri)
+        );
+        let (sig_rep, _) = state.handle_message(&sig_req);
+        assert!(sig_rep[0].contains("say(value)"), "got: {}", sig_rep[0]);
+
+        // Inlay hints (`let n = 7` -> `: int`).
+        let hint_req = format!(
+            r#"{{"jsonrpc":"2.0","id":13,"method":"textDocument/inlayHint","params":{{"textDocument":{{"uri":"{}"}}}}}}"#,
+            json_escape(&main_uri)
+        );
+        let (hint_rep, _) = state.handle_message(&hint_req);
+        assert!(hint_rep[0].contains(": int"), "got: {}", hint_rep[0]);
+
+        // Quick fix: immutable -> `let` to `var`.
+        let act_req = format!(
+            r#"{{"jsonrpc":"2.0","id":14,"method":"textDocument/codeAction","params":{{"textDocument":{{"uri":"{}"}},"range":{{"start":{{"line":2,"character":4}}}},"context":{{"diagnostics":[{{"message":"cannot assign to immutable variable 'n'"}}]}}}}}}"#,
+            json_escape(&main_uri)
+        );
+        let (act_rep, _) = state.handle_message(&act_req);
+        assert!(
+            act_rep[0].contains("Change `let` to `var`"),
+            "got: {}",
+            act_rep[0]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
